@@ -19,6 +19,8 @@ jobs:
         run: npm ci
       - name: Install extension dependencies
         run: npm ci --prefix vscode-extension
+      - name: Lint
+        run: npm run lint
       # Backend (node:test), web app (type check + Vitest), VS Code extension.
       - name: Test
         run: |

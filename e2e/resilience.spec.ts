@@ -25,7 +25,7 @@ async function editorValue(page: Page): Promise<string> {
     return lines
       .map((line) => ({
         top: (line as HTMLElement).offsetTop,
-        text: (line.textContent || "").replace(/ /g, " "),
+        text: (line.textContent || "").replace(/\u00a0/g, " "),
       }))
       .sort((a, b) => a.top - b.top)
       .map((line) => line.text)

@@ -11,12 +11,18 @@
     "build": "npm run build -w backend && npm run build -w web",
     "start": "npm start -w backend",
     "test": "npm test -w backend && npm test -w web && npm run test:extension",
+    "lint": "eslint .",
     "test:extension": "npm --prefix vscode-extension test",
     "test:e2e": "npm run build && playwright test",
     "test:vscode": "npm run build -w backend && npm --prefix vscode-extension run test:vscode",
     "package:extension": "npm --prefix vscode-extension run package"
   },
   "devDependencies": {
-    "@playwright/test": "^1.65.1"
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
+    "eslint": "^10.15.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.14.0",
+    "typescript-eslint": "^8.73.0"
   }
 }

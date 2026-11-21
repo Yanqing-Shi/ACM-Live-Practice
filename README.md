@@ -44,6 +44,7 @@ Open http://localhost:5173.
 
 ```sh
 npm test                               # backend, web app, VS Code extension (unit)
+npm run lint                           # ESLint over the whole repository
 npx playwright install chromium        # once
 npm run test:e2e                       # real browsers against the built app
 npm run test:vscode                    # the extension inside a real VS Code

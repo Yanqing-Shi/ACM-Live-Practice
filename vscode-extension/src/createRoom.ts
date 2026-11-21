@@ -85,7 +85,8 @@ export async function createRoom(
     throw new Error(
       `Could not create ICPC Live room: ${
         error instanceof Error ? error.message : String(error)
-      }`
+      }`,
+      { cause: error }
     );
   }
 

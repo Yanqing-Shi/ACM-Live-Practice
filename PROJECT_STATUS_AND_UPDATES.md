@@ -1,6 +1,6 @@
 # ICPC Live: project status
 
-Last updated: 2026-11-14
+Last updated: 2026-11-21
 
 ## Where things stand
 
@@ -16,7 +16,8 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | Runner | Reworked behind an executor interface with output caps, a run queue, and verdicts. |
 | Sandbox (nsjail) | **Written, not yet run.** See below. |
 | Deployment | Docker Compose + Caddy files written. **Never built.** |
-| VS Code extension | Rebuilt (0.2.0): the room opens as the window's folder in the Explorer. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. |
+| VS Code extension | Rebuilt in 0.2.0 (now 0.2.3): the room opens as the window's folder in the Explorer. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. |
+| CI | Runs on every pull request and on pushes to `main`: unit tests, end-to-end tests in Chromium, and the extension inside a real VS Code. Green since 2026-11-16. |
 
 ## Not verified yet
 
@@ -25,8 +26,7 @@ These are the things to check before relying on them:
 1. **The sandbox and the Docker image.** Docker was not available where this was built. Follow the checklist in [docs/sandbox.md](./docs/sandbox.md). Until it passes, code execution is effectively unsandboxed.
 2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run and Join Room are tested inside VS Code 1.146 on Linux. Not covered: the input prompts and menus, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
 3. **Tunnels.** Cloudflare Quick Tunnel and Tailscale Funnel are documented as free hosting options but have not been tried with this app.
-4. **Java and Kotlin runs.** Their tests are skipped on machines without `javac` / `kotlinc`, including the one this was built on.
-5. **CI.** `.github/workflows/ci.yml` has not run on GitHub yet.
+4. **Java and Kotlin runs.** Their tests are skipped on machines without `javac` / `kotlinc`, including the one this was built on. GitHub's Ubuntu runners list both compilers in their installed software, so CI should run these tests (outside the sandbox) rather than skip them. Not confirmed: the job log, visible only to the repository owner, says which. Running them inside the sandbox is part of item 1.
 
 ## Decisions on record
 
@@ -41,14 +41,48 @@ These are the things to check before relying on them:
 - Hosting: no spend for now. Own PC plus a free tunnel; a paid host is chosen later.
 - The extension stays outside the npm workspace (it has its own `package-lock.json`) because VS Code packaging does not handle hoisted dependencies.
 
-## Possible next steps
+## Roadmap
 
-- Run the sandbox checklist and fix whatever it finds.
-- Show the controller's cursor and selection to observers.
-- Sample tests per problem (paste input and expected output, run all, show diffs).
-- Accounts and saved team history, if the tool gets regular use.
-- Publishing the extension to the Marketplace.
-- Importing a contest (for example from a Codeforces link), if a problem list is wanted again.
+Planned on 2026-11-21. Each item is reviewed and merged as its own pull request (or a few, where noted); the order is a suggestion.
+
+Foundations
+
+- A1. Refresh this document.
+- A2. Run the sandbox's hostile-program suite in CI, inside the real container, and fix what it finds.
+- A3. Move the image to Debian trixie (GCC 14, Python 3.13, OpenJDK 21).
+- A4. Capability handshake between clients and server, and a permission rule for every message type.
+- A5. Lint in CI.
+- A6. Release workflow that attaches the extension's `.vsix` to a GitHub Release.
+- A7. End-to-end tests on Firefox and WebKit as well as Chromium.
+
+The run loop
+
+- B1. Compile cache, and a precompiled `bits/stdc++.h` in the image.
+- B2. Sample tests as plain files (`1.in`, `1.ans`): run all, verdict and difference per test.
+- B3. Import samples from the Competitive Companion browser extension (VS Code).
+- B4. Stop a run.
+- B5. Stress testing: generator, brute force and solution in a loop until the outputs differ.
+- B6. Run settings per room: C++ standard, debug build with sanitizers, PyPy, time limit.
+- B7. Live output while a program runs.
+- B8. Interactive problems: the solution against a team-written interactor.
+
+Teamwork
+
+- C1. Hand control to a teammate without waiting for a request.
+- C2. Smaller room updates: run summaries instead of full outputs.
+- C3. Show the controller's cursor; let anyone point at lines.
+- C4. Hand control over automatically when the controller is idle and someone asks.
+- C5. Lock a room against new members.
+- C6. A read-only coach seat.
+- C7. Review after a contest: keyboard time per member, runs over time, restore a file as of a run.
+
+Smaller improvements
+
+- D1. Editor settings per user (font size, tab size, word wrap, Vim keys).
+- D2. File tree: upload, duplicate, download, drag to move.
+- D3. Clock alerts and the remaining time in the browser tab title.
+
+Not planned: accounts, a problem board (see the decision above), Marketplace publishing.
 
 ## Working on it
 

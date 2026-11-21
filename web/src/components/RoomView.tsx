@@ -6,9 +6,11 @@ import {
   getEditorDisplayState,
 } from "../lib/permissions";
 import type { RoomStateMessage, RunRecord } from "../protocol";
+import { useEditorPrefs } from "../state/useEditorPrefs";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
 import { ConfirmDialog } from "./Dialogs";
+import { EditorSettingsDialog } from "./EditorSettings";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
 import { PlayIcon } from "./icons";
 import { TopBar } from "./TopBar";
@@ -19,6 +21,7 @@ type Dialog =
   | { kind: "delete"; item: TreeItem }
   | { kind: "import"; file: File }
   | { kind: "leave" }
+  | { kind: "editorSettings" }
   | null;
 
 export function RoomView({
@@ -30,6 +33,7 @@ export function RoomView({
 }) {
   const { userName, roomId, sessionToken, send, state, phase, addNotice } = connection;
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [editorPrefs, setEditorPrefs] = useEditorPrefs();
   // An observer may look at a file of their own choice instead of following.
   const [localPath, setLocalPath] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -138,6 +142,7 @@ export function RoomView({
         onExportZip={() => runExport(() => downloadWorkspaceZip(roomId, sessionToken))}
         onExportSnapshot={() => runExport(() => downloadSnapshot(roomId, sessionToken))}
         onImportSnapshot={() => fileInput.current?.click()}
+        onEditorSettings={() => setDialog({ kind: "editorSettings" })}
         onLeave={() => setDialog({ kind: "leave" })}
       />
 
@@ -252,8 +257,10 @@ export function RoomView({
                     remoteRev={state.remoteRevs[display.path] || 0}
                     language={editorLanguageForPath(display.path)}
                     readOnly={!canEdit}
+                    prefs={editorPrefs}
                     onChange={connection.editFile}
                     onRun={run}
+                    onVimError={(message) => addNotice("error", message)}
                   />
                 </Suspense>
               ) : (
@@ -347,6 +354,14 @@ export function RoomView({
               addNotice("info", "Snapshot imported");
             });
           }}
+        />
+      ) : null}
+
+      {dialog?.kind === "editorSettings" ? (
+        <EditorSettingsDialog
+          prefs={editorPrefs}
+          onChange={setEditorPrefs}
+          onClose={() => setDialog(null)}
         />
       ) : null}
 

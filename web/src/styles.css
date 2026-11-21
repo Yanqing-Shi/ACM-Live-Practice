@@ -854,9 +854,40 @@ select {
   position: relative;
 }
 
-.editor-host {
+.code-editor {
   position: absolute;
   inset: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.editor-host {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Vim's mode and command line, under the editor while Vim keys are on. */
+.vim-status {
+  flex: none;
+  min-height: 24px;
+  padding: 3px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--muted);
+  font: 12px/18px var(--mono);
+}
+
+.vim-status input {
+  padding: 0 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font: inherit;
+  color: var(--text);
+}
+
+.vim-status input:focus-visible {
+  outline: none;
 }
 
 /* --- tabs and console ----------------------------------------------------- */
@@ -1186,6 +1217,49 @@ select {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
+}
+
+/* Editor settings: a label and its control per row. */
+.settings {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 10px 16px;
+}
+
+.settings > label {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.settings select {
+  justify-self: start;
+}
+
+.settings-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-control input {
+  width: 72px;
+}
+
+.settings-wide {
+  grid-column: 1 / -1;
+}
+
+.settings > .settings-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  font-size: 14px;
+}
+
+.settings-check .muted {
+  font-size: 13px;
 }
 
 .toasts {

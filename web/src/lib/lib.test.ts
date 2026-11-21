@@ -8,6 +8,11 @@ import {
 } from "../state/roomReducer";
 import { readServerCaps, WEB_CLIENT } from "./capabilities";
 import { formatClock, formatDuration, getContestClock, parseDuration } from "./contest";
+import {
+  createEditorPrefsStore,
+  DEFAULT_EDITOR_PREFS,
+  sanitizeEditorPrefs,
+} from "./editorPrefs";
 import { editorLanguageForPath, isRunnablePath } from "./language";
 import {
   getActionAvailabilityState,
@@ -639,6 +644,92 @@ describe("session store", () => {
     expect(() => store.saveToken("ABCDEF", "Alice", "t")).not.toThrow();
     expect(store.getTabUser("ABCDEF")).toBe("");
     expect(store.getLastName()).toBe("");
+  });
+});
+
+describe("editor settings", () => {
+  function memoryStorage(initial: Record<string, string> = {}) {
+    const data = new Map(Object.entries(initial));
+
+    return {
+      data,
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    };
+  }
+
+  test("nothing stored gives the defaults", () => {
+    expect(DEFAULT_EDITOR_PREFS).toEqual({
+      fontSize: 14,
+      tabSize: 4,
+      wordWrap: false,
+      vimKeys: false,
+    });
+    expect(createEditorPrefsStore(memoryStorage()).load()).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(createEditorPrefsStore(null).load()).toEqual(DEFAULT_EDITOR_PREFS);
+  });
+
+  test("settings are saved under an icpc key and read back", () => {
+    const storage = memoryStorage();
+    const prefs = { fontSize: 18, tabSize: 2, wordWrap: true, vimKeys: true };
+
+    expect(createEditorPrefsStore(storage).save(prefs)).toEqual(prefs);
+    expect([...storage.data.keys()]).toEqual(["icpc.editorPrefs"]);
+    expect(createEditorPrefsStore(storage).load()).toEqual(prefs);
+  });
+
+  test("bad stored values fall back to the default, field by field", () => {
+    const load = (stored: string) =>
+      createEditorPrefsStore(memoryStorage({ "icpc.editorPrefs": stored })).load();
+
+    expect(load("not json")).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load("null")).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load("[18, 2]")).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load('"big"')).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load('{"fontSize": 18, "tabSize": 3, "wordWrap": "yes", "vimKeys": true}')).toEqual({
+      fontSize: 18,
+      tabSize: 4,
+      wordWrap: false,
+      vimKeys: true,
+    });
+
+    for (const fontSize of [9, 33, 14.5, "16", null, Number.NaN]) {
+      expect(sanitizeEditorPrefs({ fontSize }).fontSize).toBe(14);
+    }
+
+    expect(sanitizeEditorPrefs({ fontSize: 10 }).fontSize).toBe(10);
+    expect(sanitizeEditorPrefs({ fontSize: 32 }).fontSize).toBe(32);
+    expect(sanitizeEditorPrefs({ tabSize: 8 }).tabSize).toBe(8);
+  });
+
+  test("saving cleans the values first", () => {
+    const storage = memoryStorage();
+    const saved = createEditorPrefsStore(storage).save({
+      fontSize: 500,
+      tabSize: 4,
+      wordWrap: true,
+      vimKeys: false,
+    });
+
+    expect(saved.fontSize).toBe(14);
+    expect(JSON.parse(storage.data.get("icpc.editorPrefs") as string)).toEqual(saved);
+  });
+
+  test("blocked storage degrades to the defaults instead of throwing", () => {
+    const broken = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    const store = createEditorPrefsStore(broken);
+    const prefs = { fontSize: 20, tabSize: 8, wordWrap: true, vimKeys: false };
+
+    expect(store.load()).toEqual(DEFAULT_EDITOR_PREFS);
+    // The choice still applies for this visit; it just is not remembered.
+    expect(store.save(prefs)).toEqual(prefs);
   });
 });
 

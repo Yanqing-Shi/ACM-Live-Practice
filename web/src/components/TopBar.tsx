@@ -10,12 +10,14 @@ function MenuButton({
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
+  onEditorSettings,
   onLeave,
 }: {
   canImport: boolean;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
+  onEditorSettings: () => void;
   onLeave: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -77,6 +79,8 @@ function MenuButton({
             title: canImport ? undefined : "Only the member with control can import",
           })}
           <hr />
+          {item("Editor settings…", onEditorSettings)}
+          <hr />
           {item("Leave room", onLeave, { danger: true })}
         </div>
       ) : null}
@@ -98,6 +102,7 @@ export function TopBar({
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
+  onEditorSettings,
   onLeave,
 }: {
   roomId: string;
@@ -113,6 +118,7 @@ export function TopBar({
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
+  onEditorSettings: () => void;
   onLeave: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -216,6 +222,7 @@ export function TopBar({
           onExportZip={onExportZip}
           onExportSnapshot={onExportSnapshot}
           onImportSnapshot={onImportSnapshot}
+          onEditorSettings={onEditorSettings}
           onLeave={onLeave}
         />
       </div>

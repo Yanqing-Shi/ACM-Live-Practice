@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
+- With a server that has the compile cache, running unchanged code again skips the compiler, and the run's output says so.
 
 ## 0.2.3
 

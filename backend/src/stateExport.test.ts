@@ -179,6 +179,34 @@ test("snapshot restore sanitizes run history and ignores auditEvents", () => {
   assert.deepEqual(room.auditEvents, []);
 });
 
+test("compileCached survives saving and snapshot import; a malformed value is dropped", () => {
+  const roomId = uniqueRoomId("compile-cached");
+  const room = createDefaultRoom();
+  const malformed = { ...createRunRecord({ id: "run-2" }), compileCached: "yes" };
+
+  room.runHistory = [createRunRecord({ compileCached: true }), malformed as unknown as RunRecord];
+
+  try {
+    saveRoomToDisk(roomId, room);
+
+    const loaded = loadRoomFromDisk(roomId) as Room;
+
+    assert.equal(loaded.runHistory[0].compileCached, true);
+    assert.equal("compileCached" in loaded.runHistory[1], false);
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
+
+  const restored = createDefaultRoom();
+
+  restoreRoomFromSnapshot(restored, {
+    files: [],
+    runHistory: JSON.parse(JSON.stringify(room.runHistory)),
+  });
+  assert.equal(restored.runHistory[0].compileCached, true);
+  assert.equal("compileCached" in restored.runHistory[1], false);
+});
+
 test("persisted room saves and loads state without auditEvents", () => {
   const roomId = uniqueRoomId("persist");
   const room = createDefaultRoom();

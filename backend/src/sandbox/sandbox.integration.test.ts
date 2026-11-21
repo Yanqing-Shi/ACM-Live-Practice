@@ -251,6 +251,19 @@ test("sandbox: the program cannot overwrite the binary it runs from", options, a
   assert.doesNotMatch(result.stdout, /WRITABLE/, result.output);
 });
 
+test("sandbox: a reused build is still read-only to the program", options, async () => {
+  const target = room(
+    [{ path: "main.c", content: c('  FILE *f = fopen("/build/program", "w"); puts(f ? "WRITABLE" : "read-only");') }],
+    "main.c"
+  );
+  const first = await run(target);
+  const second = await run(target);
+
+  assert.equal(first.compileCached, false, first.output);
+  assert.equal(second.compileCached, true, second.output);
+  assert.match(second.stdout, /read-only/, second.output);
+});
+
 test("sandbox: namespace and tracing syscalls are refused", options, async () => {
   const result = await runC(
     "  printf(\"unshare:%s\\n\", unshare(CLONE_NEWUSER) == 0 ? \"ALLOWED\" : \"refused\");\n  FILE *f = fopen(\"/proc/self/status\", \"r\"); char line[256];\n  while (f && fgets(line, sizeof line, f)) if (!strncmp(line, \"NoNewPrivs\", 10) || !strncmp(line, \"Seccomp:\", 8) || !strncmp(line, \"CapEff\", 6)) fputs(line, stdout);"

@@ -43,6 +43,17 @@ function programPath(context: LanguageContext): string {
   return context.join(context.buildDir, name);
 }
 
+/**
+ * Written by C and C++ compiles next to the program: the files the compiler
+ * read, in make's syntax. It decides whether a cached build is still valid.
+ */
+export const DEPENDENCY_FILE = "program.d";
+
+function dependencyFileArgs(context: LanguageContext): string[] {
+  // -MMD leaves out system headers, which cannot change while the server runs.
+  return ["-MMD", "-MF", context.join(context.buildDir, DEPENDENCY_FILE)];
+}
+
 function jvmFlags(context: LanguageContext): string[] {
   if (!context.sandboxed) {
     return [];
@@ -68,13 +79,22 @@ export function compileCommand(context: LanguageContext): Command | null {
         "-Wall",
         "-o",
         programPath(context),
+        ...dependencyFileArgs(context),
       ],
     };
   }
 
   if (language === "c") {
     return {
-      argv: [tool(context, "gcc"), sourcePath, "-O2", "-Wall", "-o", programPath(context)],
+      argv: [
+        tool(context, "gcc"),
+        sourcePath,
+        "-O2",
+        "-Wall",
+        "-o",
+        programPath(context),
+        ...dependencyFileArgs(context),
+      ],
     };
   }
 

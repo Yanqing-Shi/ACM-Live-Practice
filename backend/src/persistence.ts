@@ -95,7 +95,7 @@ export function sanitizeRunExtras(
   item: Partial<RunRecord>
 ): Pick<
   RunRecord,
-  "status" | "cpuTimeMs" | "wallTimeMs" | "memoryKb" | "outputTruncated"
+  "status" | "cpuTimeMs" | "wallTimeMs" | "memoryKb" | "outputTruncated" | "compileCached"
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
 
@@ -111,8 +111,12 @@ export function sanitizeRunExtras(
     }
   }
 
-  if (typeof item.outputTruncated === "boolean") {
-    extras.outputTruncated = item.outputTruncated;
+  for (const key of ["outputTruncated", "compileCached"] as const) {
+    const value = item[key];
+
+    if (typeof value === "boolean") {
+      extras[key] = value;
+    }
   }
 
   return extras;

@@ -1,16 +1,19 @@
 import assert from "assert/strict";
+import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import test, { after } from "node:test";
 import WebSocket from "ws";
 import { createRateLimiter } from "./rateLimit";
+import { getDefaultBuildCache } from "./sandbox/buildCache";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
   ClientMessage,
   ErrorMessage,
   FileUpdatedMessage,
   RoomStateMessage,
+  RunResultMessage,
   ServerMessage,
   SessionMessage,
 } from "./types";
@@ -561,6 +564,39 @@ test("rooms survive everyone leaving and a server restart", async () => {
     assert.equal(alice.state.currentController, "Alice");
     assert.equal(alice.state.files[0].content, "print(1)\n");
     assert.notEqual(alice.state.contest.startedAt, null);
+  });
+});
+
+const hasGcc =
+  process.platform !== "win32" && spawnSync("which", ["gcc"], { stdio: "ignore" }).status === 0;
+
+test("a room's compiled programs are deleted when the room unloads", { skip: !hasGcc }, async () => {
+  await withServer({}, async ({ icpc, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const cacheRoot = getDefaultBuildCache().root;
+
+    alice.client.send({ type: "create_file", path: "main.c", content: "int main(void) { return 0; }\n" });
+    await alice.client.state((state) => state.files.length === 1);
+    alice.client.send({ type: "run_code", activeFilePath: "main.c" });
+
+    const result = await alice.client.next<RunResultMessage>(
+      (message) =>
+        message.type === "run_result" && message.status !== "queued" && message.status !== "running",
+      "run_result"
+    );
+
+    assert.equal(result.status, "ok", result.output);
+    assert.equal(fs.readdirSync(cacheRoot).length, 1, "kept while the room is loaded");
+
+    await alice.client.close();
+
+    for (let waited = 0; icpc.rooms[roomId] && waited < 2000; waited += 20) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    assert.equal(icpc.rooms[roomId], undefined, "the room unloaded");
+    assert.deepEqual(fs.readdirSync(cacheRoot), []);
   });
 });
 

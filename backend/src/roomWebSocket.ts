@@ -29,7 +29,7 @@ import {
   type ActionResult,
 } from "./roomActions";
 import { sendToRoom } from "./roomBroadcast";
-import { runCodeInRoom } from "./runner";
+import { forgetRoomBuilds, runCodeInRoom } from "./runner";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
 import type {
   ClientMessage,
@@ -128,6 +128,8 @@ export function registerRoomWebSocket(
     room.controlRequests = [];
     flushRoomSave(roomId, room);
     delete rooms[roomId];
+    // A reloaded room is a new object and compiles afresh anyway.
+    forgetRoomBuilds(room);
     log(`[ROOM UNLOADED] ${roomId}`);
     return true;
   }

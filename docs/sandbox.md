@@ -8,7 +8,7 @@ Each compile step and each run step is executed by [nsjail](https://github.com/g
 
 | Protection | How |
 | --- | --- |
-| No host files | The jail root is an empty tmpfs. Only `/usr` and a few `/etc` entries are mounted read-only, plus the run's own `ws/` (workspace) and `build/` (compiled output) directories. `/app` and the rooms data are never mounted. |
+| No host files | The jail root is an empty tmpfs. Only `/usr` and a few `/etc` entries are mounted read-only, plus the run's own workspace (at `/box`) and its build directory with the compiled program (at `/build`). `/app` and the rooms data are never mounted. |
 | No server secrets | The environment is cleared; only `PATH`, `HOME`, `TMPDIR`, `LANG` are set. |
 | No network | New, empty network namespace; loopback stays down. |
 | Time | Wall-clock timer in the server, plus `RLIMIT_CPU` and nsjail's own time limit as backstops. |
@@ -16,18 +16,26 @@ Each compile step and each run step is executed by [nsjail](https://github.com/g
 | Output | The server stops the step when a stream exceeds the cap. |
 | Disk | Run directories live on a tmpfs, so writes are charged to the memory limit; `RLIMIT_FSIZE` caps single files. |
 | Kernel surface | Seccomp policy (`backend/sandbox/seccomp.kafel`) denies namespace creation, mounting, tracing, BPF, io_uring, and similar. |
-| Tampering | While compiling, the workspace is read-only and `build/` is writable; while running it is the other way round. The program cannot modify its own binary, and binaries are never copied back to the room. |
+| Tampering | While compiling, the workspace is read-only and the build directory is writable; while running it is the other way round. The program cannot modify its own binary, which later runs may reuse, and binaries are never copied back to the room. |
 | Copy-back | Files a run wrote are read back by the server outside the jail. Symlinks are never followed, and count, size, depth and encoding are capped (`scanWorkspace` in `backend/src/workspace.ts`). |
 
 Verdicts (`time_limit`, `memory_limit`, `output_limit`, `runtime_error`) are derived from counters of a per-step cgroup the server creates itself, because nsjail removes its own cgroup on exit and does not report why a process died.
 
 The server process runs as the unprivileged `node` user. The container entrypoint (`backend/sandbox/entrypoint.sh`) runs as root only to delegate a cgroup subtree to that user, then drops all privileges.
 
-Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts`, `limits.ts`, `runQueue.ts`.
+Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts`, `build.ts` (the compile step), `buildCache.ts`, `limits.ts`, `runQueue.ts`.
+
+### Compile cache
+
+Running unchanged code again skips the compiler; the output then says `[Compile skipped: code unchanged since the last build]`, and the run record has `compileCached: true`.
+
+- A compile writes into a new directory under `<RUNNER_WORK_DIR>/icpc-build-cache/<server pid>/`. When it succeeds and its inputs are known, the directory is kept as it is and later runs mount it read-only at `/build`; nothing is copied. Failed compiles are never kept.
+- A kept build is reused only for the same room, source file, language and exact compiler command, and only while its inputs are unchanged. For C and C++ the inputs are the workspace files GCC lists in its dependency file (`-MMD`), compared by SHA-256, plus the set of C and C++ file names in the workspace, because a new header can shadow an include. Data files such as `2.in` do not count. Files under `/usr` are ignored; any other file outside the workspace, or a dependency file the server cannot parse, means the build is not kept. For Java and Kotlin every `.java` or `.kt` file in the workspace counts.
+- Builds live in memory per room: at most 10 per room and 128 MB in all, least recently used first out. A room's builds are deleted when it unloads, and the server removes what an earlier server process left behind when it starts.
 
 ## What is and is not verified
 
-Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, and the runner's behaviour for each verdict (with a fake executor).
+Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), and when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox).
 
 Verified against nsjail's source: every command-line flag and configuration field used exists in nsjail 3.6.
 
@@ -61,6 +69,7 @@ The suite runs real hostile programs and must pass completely:
 | Symlink to rooms data left in the workspace | Not copied back |
 | Write a 2 GB file | Stops near 16 MiB; not copied back |
 | Overwrite `/build/program` or `/usr/bin` | Refused |
+| The same program run twice | The second run reuses the build, which is still read-only |
 | `unshare(CLONE_NEWUSER)` | Refused; `NoNewPrivs: 1`, `Seccomp: 2`, no capabilities |
 | `#include "/dev/zero"` | Compile error |
 | 200 KB of input the program never reads | Normal result |

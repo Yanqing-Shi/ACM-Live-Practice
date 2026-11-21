@@ -1,6 +1,6 @@
 import { spawn } from "child_process";
-import path from "path";
 import type {
+  ExecDirs,
   ExecRequest,
   ExecResult,
   Executor,
@@ -16,8 +16,9 @@ export class DirectExecutor implements Executor {
   readonly mode = "direct" as const;
   readonly sandboxed = false;
 
-  paths(runDir: string): ExecutorPaths {
-    return { ws: path.join(runDir, "ws"), build: path.join(runDir, "build") };
+  /** Without a jail the program sees the host directories themselves. */
+  paths(dirs: ExecDirs): ExecutorPaths {
+    return { ws: dirs.workspaceDir, build: dirs.buildDir };
   }
 
   exec(request: ExecRequest): Promise<ExecResult> {

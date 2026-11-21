@@ -2,14 +2,15 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { ROOM_LIMITS } from "./limits";
+import { buildProgram, type BuiltProgram } from "./sandbox/build";
+import {
+  dropRoomFromDefaultCache,
+  getDefaultBuildCache,
+  type BuildCache,
+} from "./sandbox/buildCache";
 import type { ExecResult, Executor } from "./sandbox/executor";
 import { getDefaultExecutor, isKotlinEnabled } from "./sandbox";
-import {
-  compileCommand,
-  getLanguageFromPath,
-  runCommand,
-  type LanguageContext,
-} from "./sandbox/languages";
+import { getLanguageFromPath } from "./sandbox/languages";
 import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
 import {
   createRunQueue,
@@ -41,6 +42,11 @@ export type RunnerDeps = {
   queue?: RunQueue;
   /** Parent directory for per-run scratch directories. */
   workDir?: string;
+  /**
+   * Keeps compiled programs between runs of a room. Defaults to the
+   * process-wide cache; `null` compiles every time.
+   */
+  buildCache?: BuildCache | null;
 };
 
 let defaultLimits: RunnerLimits | null = null;
@@ -62,22 +68,17 @@ function getDefaultQueue(limits: RunnerLimits): RunQueue {
   return defaultQueue;
 }
 
-function getBaseNameWithoutExt(filePath: string): string {
-  const base = path.basename(filePath);
-  return base.replace(/\.[^.]+$/, "");
+function getBuildCache(deps: RunnerDeps): BuildCache | null {
+  return deps.buildCache === undefined ? getDefaultBuildCache() : deps.buildCache;
 }
 
-/** `javac` names classes after their declarations, not after the file. */
-function getJavaClassToRun(buildDir: string, fallbackClassName: string): string {
-  if (fs.existsSync(path.join(buildDir, `${fallbackClassName}.class`))) {
-    return fallbackClassName;
+/** Delete the compiled programs kept for a room. Call when the room unloads. */
+export function forgetRoomBuilds(room: Room, deps: RunnerDeps = {}): void {
+  if (deps.buildCache === undefined) {
+    dropRoomFromDefaultCache(room);
+  } else {
+    deps.buildCache?.dropRoom(room);
   }
-
-  if (fs.existsSync(path.join(buildDir, "Main.class"))) {
-    return "Main";
-  }
-
-  return fallbackClassName;
 }
 
 function createId(prefix: string): string {
@@ -207,6 +208,9 @@ export async function runCodeInRoom(
 
   const workDir = deps.workDir || process.env.RUNNER_WORK_DIR || os.tmpdir();
   let runDir = "";
+  let program: BuiltProgram | null = null;
+  // Known once the build step is done; absent for languages without a compile.
+  let compileCached: boolean | undefined;
   const startedAt = new Date().toISOString();
 
   const finish = (
@@ -230,6 +234,7 @@ export async function runCodeInRoom(
       wallTimeMs: result.wallTimeMs,
       memoryKb: result.memoryKb,
       outputTruncated: result.outputTruncated,
+      compileCached,
     };
 
     appendRunRecord(room, {
@@ -250,6 +255,7 @@ export async function runCodeInRoom(
       wallTimeMs: message.wallTimeMs,
       memoryKb: message.memoryKb,
       outputTruncated: message.outputTruncated,
+      compileCached,
     });
 
     return message;
@@ -260,13 +266,11 @@ export async function runCodeInRoom(
     runDir = fs.mkdtempSync(path.join(workDir, "icpc-run-"));
 
     // Sources and anything the program writes live in ws/. Compiled output
-    // goes to build/, which the running program cannot modify and which is
-    // never copied back into the room.
+    // goes to a build directory of its own, which the running program cannot
+    // modify and which is never copied back into the room.
     const hostWs = path.join(runDir, "ws");
-    const hostBuild = path.join(runDir, "build");
 
     fs.mkdirSync(hostWs);
-    fs.mkdirSync(hostBuild);
     writeWorkspaceToDisk(hostWs, filesAtStart);
     fs.mkdirSync(
       activeDir === "." ? hostWs : workspacePathToDiskPath(hostWs, activeDir),
@@ -284,32 +288,22 @@ export async function runCodeInRoom(
       status: "running",
     });
 
-    const view = executor.paths(runDir);
-    // Inside the sandbox paths are always POSIX; on the host they follow the OS.
-    const join = executor.sandboxed ? path.posix.join : path.join;
-    const viewSource = join(view.ws, ...sourcePath.split("/"));
-    const viewCwd = activeDir === "." ? view.ws : join(view.ws, ...activeDir.split("/"));
-    const context: LanguageContext = {
+    const buildCache = getBuildCache(deps);
+    const build = await buildProgram({
+      executor,
+      limits,
       language,
-      sourcePath: viewSource,
-      buildDir: view.build,
-      join,
-      sandboxed: executor.sandboxed,
-      platform: process.platform,
-      runMemoryMb: limits.run.memoryMb,
-    };
+      sourcePath,
+      files: filesAtStart,
+      workspaceDir: hostWs,
+      jobDir: runDir,
+      cache: buildCache ? { store: buildCache, room } : undefined,
+    });
 
-    const compile = compileCommand(context);
+    if (!build.ok) {
+      const compileResult = build.compile;
 
-    if (compile) {
-      const compileResult = await executor.exec({
-        step: "compile",
-        argv: compile.argv,
-        env: compile.env,
-        cwd: view.ws,
-        limits: language === "kotlin" ? limits.kotlinCompile : limits.compile,
-        runDir,
-      });
+      compileCached = false;
 
       if (compileResult.verdict === "system_error") {
         return finish(
@@ -319,38 +313,43 @@ export async function runCodeInRoom(
         );
       }
 
-      if (compileResult.verdict !== "ok") {
-        const reason =
-          compileResult.verdict === "time_limit"
-            ? "Compilation timed out.\n\n"
-            : compileResult.verdict === "memory_limit"
-              ? "The compiler ran out of memory.\n\n"
-              : compileResult.verdict === "output_limit"
-                ? "The compiler produced too much output.\n\n"
-                : "";
+      const reason =
+        compileResult.verdict === "time_limit"
+          ? "Compilation timed out.\n\n"
+          : compileResult.verdict === "memory_limit"
+            ? "The compiler ran out of memory.\n\n"
+            : compileResult.verdict === "output_limit"
+              ? "The compiler produced too much output.\n\n"
+              : "";
 
-        return finish(
-          "compile_error",
-          `[Compile failed]\n\n${reason}` +
-            (compileResult.stderr || compileResult.stdout || "Compilation failed."),
-          compileResult
-        );
-      }
+      return finish(
+        "compile_error",
+        `[Compile failed]\n\n${reason}` +
+          (compileResult.stderr || compileResult.stdout || "Compilation failed."),
+        compileResult
+      );
     }
 
-    const javaClassName =
-      language === "java"
-        ? getJavaClassToRun(hostBuild, getBaseNameWithoutExt(sourcePath))
-        : "";
-    const run = runCommand(context, javaClassName);
+    program = build.program;
+
+    if (program.compile !== "none") {
+      compileCached = program.compile === "cached";
+    }
+
+    const view = executor.paths({ workspaceDir: hostWs, buildDir: program.buildDir });
+    // Inside the sandbox paths are always POSIX; on the host they follow the OS.
+    const join = executor.sandboxed ? path.posix.join : path.join;
+    const viewCwd = activeDir === "." ? view.ws : join(view.ws, ...activeDir.split("/"));
     const runResult = await executor.exec({
       step: "run",
-      argv: run.argv,
-      env: run.env,
+      argv: program.run.argv,
+      env: program.run.env,
       cwd: viewCwd,
       stdin,
       limits: limits.run,
-      runDir,
+      workspaceDir: hostWs,
+      buildDir: program.buildDir,
+      logDir: runDir,
     });
 
     if (runResult.verdict === "system_error") {
@@ -400,6 +399,11 @@ export async function runCodeInRoom(
     }
 
     output += `\n${usageLine(runResult)}`;
+
+    if (compileCached) {
+      output += "[Compile skipped: code unchanged since the last build]\n";
+    }
+
     output += "[Workspace files synced]\n";
 
     if (scan.skipped || rejectedFiles > 0) {
@@ -409,6 +413,7 @@ export async function runCodeInRoom(
 
     return finish(runResult.verdict, output, runResult);
   } finally {
+    program?.release();
     release();
 
     if (runDir) {

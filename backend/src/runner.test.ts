@@ -93,6 +93,60 @@ int main() {
   assert.match(room.runHistory[0].output, /stdout:\n7/);
 });
 
+test("a second run of unchanged C++ reuses the compiled program", { skip: !commandExists("g++") }, async () => {
+  const room = createRoom(
+    [
+      {
+        path: "main.cpp",
+        content: "#include <bits/stdc++.h>\nint main() { long long a, b; std::cin >> a >> b; std::cout << a + b << '\\n'; }\n",
+      },
+    ],
+    "main.cpp",
+    { consoleInput: "2 5\n" }
+  );
+
+  const first = await runRoom(room);
+
+  room.consoleInput = "10 20\n";
+  const second = await runRoom(room);
+
+  assertSuccessfulRun(first.result);
+  assertSuccessfulRun(second.result);
+  assert.equal(first.result.compileCached, false);
+  assert.equal(second.result.compileCached, true);
+  assert.equal(second.result.stdout.trim(), "30");
+  assert.match(second.result.output, /\[Compile skipped: code unchanged since the last build\]/);
+  assert.equal(room.runHistory[1].compileCached, true);
+});
+
+test("editing an included header compiles again", { skip: !commandExists("g++") }, async () => {
+  const room = createRoom(
+    [
+      {
+        path: "A/main.cpp",
+        content: '#include <cstdio>\n#include "x.h"\nint main() { std::printf("%d\\n", VALUE); }\n',
+      },
+      { path: "A/x.h", content: "#define VALUE 1\n" },
+    ],
+    "A/main.cpp"
+  );
+
+  const before = await runRoom(room);
+  const header = room.files.find((file) => file.path === "A/x.h");
+
+  assert.ok(header);
+  header.content = "#define VALUE 2\n";
+
+  const after = await runRoom(room);
+  const again = await runRoom(room);
+
+  assert.equal(before.result.stdout.trim(), "1", before.result.output);
+  assert.equal(after.result.stdout.trim(), "2", after.result.output);
+  assert.equal(after.result.compileCached, false);
+  assert.equal(again.result.compileCached, true);
+  assert.equal(again.result.stdout.trim(), "2");
+});
+
 test("runs Python with console stdin", { skip: !hasPython() }, async () => {
   const room = createRoom(
     [

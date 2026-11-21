@@ -216,6 +216,12 @@ export type RunRecord = {
   wallTimeMs?: number;
   memoryKb?: number;
   outputTruncated?: boolean;
+  /**
+   * True when the compile was skipped because the room's previous build of
+   * the same code was reused; false when it compiled. Absent for languages
+   * without a compile step and from older servers.
+   */
+  compileCached?: boolean;
 };
 
 export type ControlEventType =
@@ -324,6 +330,8 @@ export type RunResultMessage = {
   wallTimeMs?: number;
   memoryKb?: number;
   outputTruncated?: boolean;
+  /** As in `RunRecord`. */
+  compileCached?: boolean;
 };
 
 export type ServerMessage =

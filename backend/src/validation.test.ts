@@ -58,6 +58,9 @@ test("client messages with wrong field types are rejected", () => {
     { type: "contest_configure" },
     { type: "contest_configure", durationMinutes: "300" },
     { type: "run_code", activeFileContent: {} },
+    { type: "restore_run_file" },
+    { type: "restore_run_file", runId: "" },
+    { type: "restore_run_file", runId: "run-1", asCopy: "yes" },
   ];
 
   for (const message of bad) {

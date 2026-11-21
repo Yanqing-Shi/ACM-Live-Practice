@@ -1,13 +1,16 @@
 import fs from "fs";
 import path from "path";
 import { sanitizeContest } from "./contestActions";
+import { getRoomsDataDir, writeFileAtomic } from "./dataDir";
 import { recordControlHolder, sanitizeControlTimeline } from "./events";
 import { createDefaultRoom } from "./roomActions";
-import { withUniqueRunIds } from "./runHistory";
+import { deleteRunDetails, loadRuns, saveRunDetails } from "./runDetails";
 import { sanitizeMembers } from "./session";
-import type { Room, RunRecord, RunStatus } from "./types";
+import type { Room } from "./types";
 
-type PersistedRoom = Omit<Room, "clients" | "runInProgress"> & {
+export { getRoomsDataDir } from "./dataDir";
+
+type PersistedRoom = Omit<Room, "clients" | "runInProgress" | "runDetails"> & {
   savedAt: string;
 };
 
@@ -21,23 +24,11 @@ export type PersistedRoomSummary = {
 };
 
 const pendingSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-/** Resolved on every call so tests and deployments can point it elsewhere. */
-export function getRoomsDataDir(): string {
-  return process.env.ICPC_DATA_DIR
-    ? path.resolve(process.env.ICPC_DATA_DIR, "rooms")
-    : path.resolve(process.cwd(), "data", "rooms");
-}
+/** See runDetailsPath; deliberately not ending in ".json", which marks rooms. */
+const RUN_DETAILS_SUFFIX = ".runs.jsonl";
 
 function getRoomFilePath(roomId: string): string {
   return path.join(getRoomsDataDir(), `${encodeURIComponent(roomId)}.json`);
-}
-
-function writeFileAtomic(filePath: string, content: string): void {
-  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-
-  fs.writeFileSync(tempPath, content, "utf8");
-  fs.renameSync(tempPath, filePath);
 }
 
 export function roomExistsOnDisk(roomId: string): boolean {
@@ -59,6 +50,7 @@ export function deleteRoomFromDisk(roomId: string): boolean {
   }
 
   fs.unlinkSync(filePath);
+  deleteRunDetails(roomId);
   return true;
 }
 
@@ -77,77 +69,6 @@ function toPersistedRoom(room: Room): PersistedRoom {
     controlTimeline: room.controlTimeline,
     contest: room.contest,
   };
-}
-
-const RUN_STATUSES: readonly RunStatus[] = [
-  "queued",
-  "running",
-  "ok",
-  "compile_error",
-  "runtime_error",
-  "time_limit",
-  "memory_limit",
-  "output_limit",
-  "rejected",
-  "system_error",
-];
-
-/** Copy the optional verdict fields of a run record when they are well-formed. */
-export function sanitizeRunExtras(
-  item: Partial<RunRecord>
-): Pick<
-  RunRecord,
-  "status" | "cpuTimeMs" | "wallTimeMs" | "memoryKb" | "outputTruncated"
-> {
-  const extras: ReturnType<typeof sanitizeRunExtras> = {};
-
-  if (RUN_STATUSES.includes(item.status as RunStatus)) {
-    extras.status = item.status;
-  }
-
-  for (const key of ["cpuTimeMs", "wallTimeMs", "memoryKb"] as const) {
-    const value = item[key];
-
-    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
-      extras[key] = value;
-    }
-  }
-
-  if (typeof item.outputTruncated === "boolean") {
-    extras.outputTruncated = item.outputTruncated;
-  }
-
-  return extras;
-}
-
-function sanitizeRunHistory(value: unknown): RunRecord[] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const records = value
-    .filter((item): item is Partial<RunRecord> => {
-      return typeof item === "object" && item !== null;
-    })
-    .map((item): RunRecord => ({
-      id: typeof item.id === "string" ? item.id : "",
-      runner: typeof item.runner === "string" ? item.runner : "",
-      filePath: typeof item.filePath === "string" ? item.filePath : "",
-      language: typeof item.language === "string" ? item.language : "",
-      startedAt: typeof item.startedAt === "string" ? item.startedAt : "",
-      finishedAt: typeof item.finishedAt === "string" ? item.finishedAt : "",
-      output: typeof item.output === "string" ? item.output : "",
-      stdout: typeof item.stdout === "string" ? item.stdout : "",
-      stderr: typeof item.stderr === "string" ? item.stderr : "",
-      exitCode: typeof item.exitCode === "number" ? item.exitCode : null,
-      timedOut: item.timedOut === true,
-      stdinMode: item.stdinMode === "file" ? "file" : "console",
-      stdinContent:
-        typeof item.stdinContent === "string" ? item.stdinContent : "",
-      ...sanitizeRunExtras(item),
-    }));
-
-  return withUniqueRunIds(records);
 }
 
 /**
@@ -169,6 +90,8 @@ export function saveRoomToDisk(roomId: string, room: Room): void {
   fs.mkdirSync(getRoomsDataDir(), {
     recursive: true,
   });
+  // Details first: the room file must not list a run whose details are lost.
+  saveRunDetails(roomId, room);
 
   writeFileAtomic(
     getRoomFilePath(roomId),
@@ -255,7 +178,7 @@ export function loadRoomFromDisk(roomId: string): Room | null {
   room.consoleInput =
     typeof parsed.consoleInput === "string" ? parsed.consoleInput : "";
   room.stdinMode = parsed.stdinMode === "file" ? "file" : "console";
-  room.runHistory = sanitizeRunHistory(parsed.runHistory);
+  loadRuns(room, parsed.runHistory);
   room.controlTimeline = sanitizeControlTimeline(parsed.controlTimeline);
 
   if (!room.files.some((file) => file.path === room.activeFilePath)) {
@@ -319,8 +242,9 @@ export function listPersistedRooms(): PersistedRoomSummary[] {
 }
 
 /**
- * Delete saved rooms nobody has touched for `maxIdleMs`. Rooms that are
- * currently loaded are skipped. Returns the ids that were removed.
+ * Delete saved rooms nobody has touched for `maxIdleMs`, with their run
+ * details. Rooms that are currently loaded are skipped. Returns the ids
+ * that were removed.
  */
 export function purgeIdleRooms(
   maxIdleMs: number,
@@ -351,6 +275,14 @@ export function purgeIdleRooms(
         continue;
       }
 
+      if (entry.name.endsWith(RUN_DETAILS_SUFFIX)) {
+        // Run details whose room file is gone, say after a crash mid-delete.
+        const roomId = decodeURIComponent(entry.name.slice(0, -RUN_DETAILS_SUFFIX.length));
+
+        if (!online.has(roomId) && !roomExistsOnDisk(roomId)) fs.unlinkSync(filePath);
+        continue;
+      }
+
       if (!entry.name.endsWith(".json")) continue;
 
       const roomId = decodeURIComponent(entry.name.slice(0, -".json".length));
@@ -358,6 +290,7 @@ export function purgeIdleRooms(
       if (online.has(roomId)) continue;
 
       fs.unlinkSync(filePath);
+      deleteRunDetails(roomId);
       removed.push(roomId);
     } catch {
       continue;

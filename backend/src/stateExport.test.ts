@@ -17,6 +17,7 @@ import {
   createFolder,
   updateActiveFileContent,
 } from "./roomActions";
+import { findRunDetails, recordRun, runDetailsPath } from "./runDetails";
 import {
   buildRoomSnapshot,
   restoreRoomFromSnapshot,
@@ -27,6 +28,7 @@ import type {
   ControlEvent,
   Room,
   RoomStateMessage,
+  RunDetails,
   RunRecord,
 } from "./types";
 
@@ -121,29 +123,31 @@ function withoutRunFields(message: RoomStateMessage): Partial<RoomStateMessage> 
 
 test("room_state lists full run records, or summaries without output and input", () => {
   const room = createDefaultRoom();
+  const ok = createRunRecord({
+    id: "run-ok",
+    status: "ok",
+    cpuTimeMs: 12,
+    wallTimeMs: 30,
+    memoryKb: 2048,
+    outputTruncated: false,
+  });
+  // Recorded before verdicts existed: the summary still has a status.
+  const old = createRunRecord({
+    id: "run-old",
+    output: "[Compile failed]\n\nmain.cpp:1:1: error: expected ';'\n",
+    stdout: "",
+    stderr: "main.cpp:1:1: error: expected ';'\n",
+    exitCode: 1,
+  });
+
   createFile(room, "src/main.py", "print(input())\n");
-  room.runHistory = [
-    createRunRecord({
-      id: "run-ok",
-      status: "ok",
-      cpuTimeMs: 12,
-      wallTimeMs: 30,
-      memoryKb: 2048,
-      outputTruncated: false,
-    }),
-    // Saved before verdicts existed: the summary still has a status.
-    createRunRecord({
-      id: "run-old",
-      output: "[Compile failed]\n\nmain.cpp:1:1: error: expected ';'\n",
-      stdout: "",
-      stderr: "main.cpp:1:1: error: expected ';'\n",
-      exitCode: 1,
-    }),
-  ];
+  recordRun(room, ok, { path: "src/main.py", content: "print(input())\n" });
+  recordRun(room, old);
 
   const full = buildRoomStateMessage("shapes", room);
 
-  assert.deepEqual(full.runHistory, room.runHistory);
+  // Older clients get full records as before, never the source.
+  assert.deepEqual(full.runHistory, [ok, { ...old, status: "compile_error" }]);
   assert.equal(Object.prototype.hasOwnProperty.call(full, "runs"), false);
 
   const slim = buildRoomStateMessage("shapes", room, "summaries");
@@ -173,8 +177,28 @@ test("room_state lists full run records, or summaries without output and input",
   ]);
   // Everything else is the same in both shapes.
   assert.deepEqual(withoutRunFields(slim), withoutRunFields(full));
-  // The room itself keeps the full records.
-  assert.equal(room.runHistory[1].stdinContent, "from-file\n");
+  // The room keeps summaries; the details are kept apart.
+  assert.deepEqual(room.runHistory, slim.runs);
+  assert.equal(findRunDetails("shapes", room, "run-old")?.stdinContent, "from-file\n");
+});
+
+test("room updates list the latest 50 of the runs a room keeps", () => {
+  const room = createDefaultRoom();
+
+  for (let index = 0; index < 520; index++) {
+    recordRun(room, createRunRecord({ id: `run-${index}`, output: `output ${index}` }));
+  }
+
+  // The room keeps 500 runs, and room updates carry the latest 50.
+  assert.equal(room.runHistory.length, 500);
+  assert.equal(room.runHistory[0].id, "run-20");
+
+  const slim = buildRoomStateMessage("latest", room, "summaries");
+  const full = buildRoomStateMessage("latest", room);
+
+  assert.deepEqual(slim.runs?.map((run) => run.id), room.runHistory.slice(-50).map((run) => run.id));
+  assert.deepEqual(full.runHistory.map((run) => run.id), slim.runs?.map((run) => run.id));
+  assert.equal(full.runHistory[49].output, "output 519");
 });
 
 function fakeClient(
@@ -217,7 +241,7 @@ test("a room update is serialised once per shape, with each connection's acknowl
   const oldTwo = fakeClient("Old2", []);
   const newTwo = fakeClient("New2", ["runs"]);
 
-  room.runHistory = [createRunRecord()];
+  recordRun(room, createRunRecord());
   room.clients = [oldOne, newOne, oldTwo, newTwo];
 
   assert.equal(countSerialisations(() => broadcastRoomStateMessage("ROOM01", room)), 2);
@@ -345,13 +369,11 @@ test("with 50 runs in the history, summaries keep room updates small", (t) => {
   const measure = (label: string, makeRun: (index: number) => RunRecord) => {
     const room = contestRoom();
 
-    room.runHistory = Array.from({ length: 50 }, (_, index) => makeRun(index));
+    for (let index = 0; index < 50; index++) recordRun(room, makeRun(index));
 
     const full = bytes(buildRoomStateMessage("ABCDEF", room));
     const slim = bytes(buildRoomStateMessage("ABCDEF", room, "summaries"));
-
-    room.runHistory = [];
-    const empty = bytes(buildRoomStateMessage("ABCDEF", room));
+    const empty = bytes(buildRoomStateMessage("ABCDEF", contestRoom()));
 
     t.diagnostic(
       `${label}: full records ${kib(full)}, summaries ${kib(slim)} ` +
@@ -377,7 +399,7 @@ test("non-empty snapshot includes workspace state and control timeline only", ()
   updateActiveFileContent(room, "print(input())\n");
   room.consoleInput = "console value\n";
   room.stdinMode = "file";
-  room.runHistory = [createRunRecord()];
+  recordRun(room, createRunRecord(), { path: "src/main.py", content: "print(input())\n" });
   room.controlTimeline = [
     {
       id: "control-1",
@@ -400,8 +422,29 @@ test("non-empty snapshot includes workspace state and control timeline only", ()
   assert.equal(snapshot.consoleInput, "console value\n");
   assert.equal(snapshot.stdinMode, "file");
   assert.equal(snapshot.runHistory[0].stdinMode, "file");
-  assert.equal(snapshot.runHistory[0].stdinContent, "from-file\n");
+  assert.equal((snapshot.runHistory[0] as RunDetails).stdinContent, "from-file\n");
+  assert.deepEqual((snapshot.runHistory[0] as RunDetails).source, {
+    path: "src/main.py",
+    content: "print(input())\n",
+  });
   assert.equal(snapshot.controlTimeline[0].type, "requested");
+});
+
+test("a snapshot has the newest runs in full while they fit, and summaries for the rest", () => {
+  const room = createDefaultRoom();
+  const big = "x".repeat(700 * 1024);
+
+  for (let index = 0; index < 6; index++) {
+    recordRun(room, createRunRecord({ id: `run-${index}`, stdout: big }));
+  }
+
+  const runs = buildRoomSnapshot("budget", room).runHistory;
+  const full = runs.map((run) => "stdout" in run);
+
+  // 2 MiB holds the details of the two newest runs, not a third.
+  assert.deepEqual(full, [false, false, false, false, true, true]);
+  assert.deepEqual(runs.map((run) => run.id), room.runHistory.map((run) => run.id));
+  assert.ok(Buffer.byteLength(JSON.stringify(runs)) < 2 * 1024 * 1024 + 4096);
 });
 
 test("snapshot restore sanitizes run history and timeline, and ignores unknown fields", () => {
@@ -447,7 +490,10 @@ test("snapshot restore sanitizes run history and timeline, and ignores unknown f
   assert.equal(room.consoleInput, "shared stdin\n");
   assert.equal(room.stdinMode, "console");
   assert.equal(room.runHistory[0].stdinMode, "console");
-  assert.equal(room.runHistory[0].stdinContent, "");
+  // Runs get new ids on import; their details come along.
+  assert.notEqual(room.runHistory[0].id, "old-run");
+  assert.equal(findRunDetails("restore", room, room.runHistory[0].id)?.output, "legacy");
+  assert.equal(findRunDetails("restore", room, room.runHistory[0].id)?.stdinContent, "");
   assert.equal(Object.prototype.hasOwnProperty.call(room, "auditEvents"), false);
   // Events without a time are dropped. Nobody is in this room, so the
   // imported timeline ends by handing control from Alice to nobody.
@@ -470,10 +516,9 @@ test("restored and loaded run histories give every run its own id", () => {
 
   const restored = room.runHistory.map((record) => record.id);
 
+  // An import makes every id new, so nothing cached under an old id applies.
   assert.equal(new Set(restored).size, runs.length);
-  assert.equal(restored.every((id) => id.length > 0), true);
-  assert.equal(restored[1], "dup");
-  assert.equal(restored[4], "keep");
+  assert.equal(restored.every((id) => /^run_\d+_/.test(id)), true);
 
   const roomId = uniqueRoomId("run-ids");
   const filePath = roomFilePath(roomId);
@@ -503,7 +548,7 @@ test("a persisted room saves and loads its state", () => {
     updateActiveFileContent(room, "print(input())\n");
     room.consoleInput = "console value\n";
     room.stdinMode = "file";
-    room.runHistory = [createRunRecord()];
+    recordRun(room, createRunRecord(), { path: "src/main.py", content: "print(input())\n" });
     room.controlTimeline = [
       {
         id: "control-1",
@@ -529,6 +574,9 @@ test("a persisted room saves and loads its state", () => {
     assert.equal(persisted.stdinMode, "file");
     assert.deepEqual(persisted.runHistory, room.runHistory);
     assert.deepEqual(persisted.controlTimeline, room.controlTimeline);
+    // What a run printed and read goes to the details file, not the room file.
+    assert.equal(fs.readFileSync(roomFilePath(roomId), "utf8").includes("from-file"), false);
+    assert.equal(fs.existsSync(runDetailsPath(roomId)), true);
 
     const loaded = loadRoomFromDisk(roomId) as Room;
     assert.deepEqual(loaded.files, room.files);
@@ -536,7 +584,8 @@ test("a persisted room saves and loads its state", () => {
     assert.equal(loaded.activeFilePath, "src/main.py");
     assert.equal(loaded.consoleInput, "console value\n");
     assert.equal(loaded.stdinMode, "file");
-    assert.equal(loaded.runHistory[0].stdinContent, "from-file\n");
+    assert.equal(findRunDetails(roomId, loaded, "run-1")?.stdinContent, "from-file\n");
+    assert.equal(findRunDetails(roomId, loaded, "run-1")?.source?.path, "src/main.py");
     // Bob held control when the file was saved by a server that then
     // stopped: control is not restored, and his time ends at the save.
     assert.equal(loaded.currentController, null);
@@ -640,16 +689,27 @@ test("a room file from an older server loads, and saving it drops what is no lon
 
     const loaded = loadRoomFromDisk(roomId) as Room;
 
-    assert.equal(loaded.runHistory[0].stdinContent, "");
+    // Its runs still show their output, which came inline in the file.
+    assert.equal(loaded.runHistory[0].status, "ok");
+    assert.equal(findRunDetails(roomId, loaded, "legacy-run")?.output, "legacy");
+    assert.equal(findRunDetails(roomId, loaded, "legacy-run")?.stdinContent, "");
     assert.equal(loaded.currentController, null);
     assert.deepEqual(loaded.controlRequests, []);
     assert.equal(Object.prototype.hasOwnProperty.call(loaded, "auditEvents"), false);
+    // Only reading it writes nothing.
+    assert.equal(fs.existsSync(runDetailsPath(roomId)), false);
 
     saveRoomToDisk(roomId, loaded);
 
     const saved = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
 
     assert.equal(Object.prototype.hasOwnProperty.call(saved, "auditEvents"), false);
+    // The first save moves the output to the details file.
+    assert.equal(JSON.stringify(saved.runHistory).includes("legacy\\n"), false);
+    assert.equal(
+      findRunDetails(roomId, loadRoomFromDisk(roomId) as Room, "legacy-run")?.stdout,
+      "legacy\n"
+    );
   } finally {
     deleteRoomFromDisk(roomId);
   }

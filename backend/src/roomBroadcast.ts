@@ -1,5 +1,5 @@
 import { WebSocket } from "ws";
-import { summarizeRuns } from "./runHistory";
+import { latestRunRecords, ROOM_STATE_RUNS } from "./runDetails";
 import type {
   Capability,
   ClientInfo,
@@ -62,8 +62,8 @@ export function buildRoomStateMessage(
     // Outputs and inputs are most of a full history's size (up to about
     // 4 MB), so clients that can fetch them on demand get summaries.
     ...(shape === "summaries"
-      ? { runHistory: [], runs: summarizeRuns(room.runHistory) }
-      : { runHistory: room.runHistory }),
+      ? { runHistory: [], runs: room.runHistory.slice(-ROOM_STATE_RUNS) }
+      : { runHistory: latestRunRecords(roomId, room) }),
     controlTimeline: room.controlTimeline.slice(-ROOM_STATE_CONTROL_EVENTS),
     contest: room.contest,
     running: room.runInProgress === true,

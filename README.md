@@ -82,7 +82,7 @@ All settings are environment variables read by the backend.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORT` | `3001` | HTTP and WebSocket port |
-| `ICPC_DATA_DIR` | `backend/data` | Where rooms are saved (`rooms/<code>.json`) |
+| `ICPC_DATA_DIR` | `backend/data` | Where rooms are saved (`rooms/<code>.json`), with the output, input and source of their runs (`rooms/<code>.runs.jsonl`) |
 | `RUNNER_MODE` | `direct`, or `nsjail` when `NODE_ENV=production` | How code runs. `direct` has no isolation and is refused in production unless `RUNNER_ALLOW_UNSANDBOXED=1`. |
 | `RUN_TIME_LIMIT_MS` | `3000` | CPU time per run (1000 to 10000) |
 | `RUN_MEMORY_LIMIT_MB` | `256` | Memory per run (sandbox only) |
@@ -92,6 +92,7 @@ All settings are environment variables read by the backend.
 | `ICPC_MAX_ROOM_MEMBERS` | `6` | Seats per room |
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |
+| `ICPC_RUN_DETAILS_MAX_BYTES` | `16777216` (16 MiB) | Largest run details file per room; the oldest runs' output, input and source are dropped beyond it |
 | `TRUST_PROXY` | off | Set to `1` behind a reverse proxy or tunnel so rate limits see client addresses |
 | `ADMIN_TOKEN` | unset | Enables `GET /rooms` and `DELETE /rooms/:id` for requests carrying this bearer token |
 | `CORS_ALLOWED_ORIGINS` | none | Extra browser origins allowed to call the HTTP API |

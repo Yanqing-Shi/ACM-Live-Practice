@@ -735,11 +735,16 @@ test("in one room, a client that announced runs gets summaries and an old one fu
 
     assert.deepEqual(slim.runHistory, []);
     assert.deepEqual(
-      slim.runs?.map((run) => [run.id, run.status, run.exitCode]),
+      slim.runs?.map((run) => [run.status, run.exitCode]),
       [
-        ["run-ok", "ok", 0],
-        ["run-old", "compile_error", 1],
+        ["ok", 0],
+        ["compile_error", 1],
       ]
+    );
+    // Both shapes name the same runs.
+    assert.deepEqual(
+      slim.runs?.map((run) => run.id),
+      full.runHistory.map((run) => run.id)
     );
 
     for (const run of slim.runs ?? []) {
@@ -764,18 +769,21 @@ test("one run's details need a member token and a run still in the history", asy
     const outsider = await join(otherRoomId, "Mallory");
 
     await importRuns(baseUrl, roomId, alice.token, [runRecord(), legacyRun]);
-    await bob.client.state((state) => state.runHistory.length === 2);
 
+    // Imported runs get new ids.
+    const [okId, oldId] = (
+      await bob.client.state((state) => state.runHistory.length === 2)
+    ).runHistory.map((run) => run.id);
     const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
     const runUrl = (runId: string, room = roomId) =>
       `${baseUrl}/rooms/${room}/runs/${encodeURIComponent(runId)}`;
 
-    assert.equal((await fetch(runUrl("run-ok"))).status, 401);
-    assert.equal((await fetch(runUrl("run-ok"), { headers: auth("guess") })).status, 403);
-    assert.equal((await fetch(runUrl("run-ok"), { headers: auth(outsider.token) })).status, 403);
+    assert.equal((await fetch(runUrl(okId))).status, 401);
+    assert.equal((await fetch(runUrl(okId), { headers: auth("guess") })).status, 403);
+    assert.equal((await fetch(runUrl(okId), { headers: auth(outsider.token) })).status, 403);
     // Unknown rooms answer exactly like rooms you are not in.
     assert.equal(
-      (await fetch(runUrl("run-ok", "ZZZZZZ"), { headers: auth(outsider.token) })).status,
+      (await fetch(runUrl(okId, "ZZZZZZ"), { headers: auth(outsider.token) })).status,
       403
     );
 
@@ -786,11 +794,84 @@ test("one run's details need a member token and a run still in the history", asy
 
     // Any member may read a run, not only the controller, and the status is
     // filled in for runs recorded without one.
-    const response = await fetch(runUrl("run-old"), { headers: auth(bob.token) });
+    const response = await fetch(runUrl(oldId), { headers: auth(bob.token) });
 
     assert.equal(response.status, 200);
     assert.match(response.headers.get("cache-control") ?? "", /^private, max-age=\d+$/);
-    assert.deepEqual(await response.json(), { ...legacyRun, status: "compile_error" });
+    assert.deepEqual(await response.json(), { ...legacyRun, id: oldId, status: "compile_error" });
+  });
+});
+
+test("a run's file can be restored by the controller, over the file or as a copy", async () => {
+  await withServer({}, async ({ baseUrl, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+
+    // A run of A/main.py as it was then, and one recorded before sources
+    // were kept.
+    await importRuns(baseUrl, roomId, alice.token, [
+      { ...runRecord(), filePath: "A/main.py", source: { path: "A/main.py", content: "print('then')\n" } },
+      legacyRun,
+    ] as RunRecord[]);
+
+    const [withSource, withoutSource] = (
+      await alice.client.state((state) => state.runHistory.length === 2)
+    ).runHistory.map((run) => run.id);
+
+    alice.client.send({ type: "create_file", path: "A/main.py", content: "print('now')\n" });
+    await alice.client.state((state) => state.files.some((file) => file.path === "A/main.py"));
+
+    // Restoring is editing: an observer is refused.
+    bob.client.send({ type: "restore_run_file", runId: withSource });
+    assert.equal((await bob.client.error()).code, "not_controller");
+
+    alice.client.send({ type: "restore_run_file", runId: withSource });
+
+    const restored = await bob.client.state(
+      (state) => state.files.find((file) => file.path === "A/main.py")?.content === "print('then')\n"
+    );
+
+    assert.equal(restored.activeFilePath, "A/main.py");
+
+    // As a copy, next to the file, which keeps its content.
+    alice.client.send({ type: "update_file", path: "A/main.py", content: "print('later')\n" });
+    alice.client.send({ type: "restore_run_file", runId: withSource, asCopy: true });
+
+    const copied = await bob.client.state((state) =>
+      state.files.some((file) => file.path === "A/main.restored.py")
+    );
+
+    assert.equal(
+      copied.files.find((file) => file.path === "A/main.restored.py")?.content,
+      "print('then')\n"
+    );
+    assert.equal(
+      copied.files.find((file) => file.path === "A/main.py")?.content,
+      "print('later')\n"
+    );
+    assert.equal(copied.activeFilePath, "A/main.restored.py");
+
+    // A file that was deleted is created again, folder included.
+    alice.client.send({ type: "delete_item", itemType: "folder", path: "A" });
+    await bob.client.state((state) => !state.folders.includes("A"));
+    alice.client.send({ type: "restore_run_file", runId: withSource });
+
+    const recreated = await bob.client.state((state) => state.folders.includes("A"));
+
+    assert.deepEqual(
+      recreated.files.filter((file) => file.path.startsWith("A/")),
+      [{ path: "A/main.py", content: "print('then')\n" }]
+    );
+
+    alice.client.send({ type: "restore_run_file", runId: withoutSource });
+    assert.match((await alice.client.error()).message, /was not kept/);
+
+    alice.client.send({ type: "restore_run_file", runId: "run-missing" });
+    assert.match((await alice.client.error()).message, /no longer in the room/);
+
+    alice.client.send({ type: "restore_run_file", runId: "" });
+    assert.equal((await alice.client.error()).code, "invalid_message");
   });
 });
 

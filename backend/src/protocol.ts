@@ -38,8 +38,9 @@ export type ContestState = {
  * - "runs": room updates list runs as summaries (`room_state.runs`) instead
  *   of full records; a run's output and input come from
  *   `GET /rooms/:roomId/runs/:runId`.
+ * - "restore": the server accepts `restore_run_file`.
  */
-export type Capability = "runs";
+export type Capability = "runs" | "restore";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -161,6 +162,17 @@ export type ContestResetMessage = {
   type: "contest_reset";
 };
 
+/**
+ * Put a run's file back as it was when the run started, creating it again
+ * if it was deleted. Only sent when the server listed "restore".
+ */
+export type RestoreRunFileMessage = {
+  type: "restore_run_file";
+  runId: string;
+  /** Write it next to the file under a new name instead of over it. */
+  asCopy?: boolean;
+};
+
 export type ClientMessage =
   | JoinRoomMessage
   | LeaveRoomMessage
@@ -179,7 +191,8 @@ export type ClientMessage =
   | ContestConfigureMessage
   | ContestStartMessage
   | ContestEndMessage
-  | ContestResetMessage;
+  | ContestResetMessage
+  | RestoreRunFileMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> client
@@ -231,6 +244,18 @@ export type RunSummary = Omit<
   status: RunStatus;
 };
 
+/** The file a run executed, as it was when the run started. */
+export type RunSource = {
+  path: string;
+  content: string;
+};
+
+/** One run in full, as `GET /rooms/:roomId/runs/:runId` returns it. */
+export type RunDetails = RunRecord & {
+  /** Missing for runs recorded before sources were kept. */
+  source?: RunSource;
+};
+
 export type ControlEventType =
   | "assigned"
   | "requested"
@@ -278,11 +303,15 @@ export type RoomStateMessage = {
   activeFilePath: string;
   consoleInput: string;
   stdinMode: StdinMode;
-  /** Empty for connections that announced "runs": they get `runs` instead. */
+  /**
+   * The latest 50 runs as full records, oldest first. Empty for connections
+   * that announced "runs": they get `runs` instead.
+   */
   runHistory: RunRecord[];
   /**
-   * Every run in the history, oldest first, without output and input. Sent
-   * only to connections that announced "runs".
+   * The latest 50 runs, oldest first, without output and input. Sent only
+   * to connections that announced "runs". The room keeps more runs than it
+   * sends; each one comes from `GET /rooms/:roomId/runs/:runId`.
    */
   runs?: RunSummary[];
   controlTimeline: ControlEvent[];

@@ -1,9 +1,8 @@
 import { sanitizeContest } from "./contestActions";
 import { recordControlHolder, sanitizeControlTimeline } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
-import { sanitizeRunExtras } from "./persistence";
-import { withUniqueRunIds } from "./runHistory";
-import type { FileItem, Room, RunRecord } from "./types";
+import { exportRuns, importRuns } from "./runDetails";
+import type { FileItem, Room } from "./types";
 import {
   addParentFolders,
   isValidWorkspacePath,
@@ -11,6 +10,11 @@ import {
 } from "./workspace";
 import { isObject } from "./validation";
 
+/**
+ * Everything needed to bring the room back. Runs are summaries, except the
+ * newest ones, which come in full with their source while they fit in 2 MiB,
+ * so that an import of the snapshot stays under the 8 MB request limit.
+ */
 export function buildRoomSnapshot(roomId: string, room: Room) {
   return {
     roomId,
@@ -23,7 +27,7 @@ export function buildRoomSnapshot(roomId: string, room: Room) {
     activeFilePath: room.activeFilePath,
     consoleInput: room.consoleInput,
     stdinMode: room.stdinMode,
-    runHistory: room.runHistory,
+    runHistory: exportRuns(roomId, room),
     controlTimeline: room.controlTimeline,
     contest: room.contest,
   };
@@ -116,37 +120,6 @@ function sanitizeSnapshotFolders(
   return Array.from(new Set(tempRoom.folders));
 }
 
-function sanitizeRunHistory(value: unknown): Room["runHistory"] {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  const records = value
-    .filter((item): item is Partial<Room["runHistory"][number]> => {
-      return typeof item === "object" && item !== null;
-    })
-    .map((item): RunRecord => ({
-      id: typeof item.id === "string" ? item.id : "",
-      runner: typeof item.runner === "string" ? item.runner : "",
-      filePath: typeof item.filePath === "string" ? item.filePath : "",
-      language: typeof item.language === "string" ? item.language : "",
-      startedAt: typeof item.startedAt === "string" ? item.startedAt : "",
-      finishedAt: typeof item.finishedAt === "string" ? item.finishedAt : "",
-      output: typeof item.output === "string" ? item.output : "",
-      stdout: typeof item.stdout === "string" ? item.stdout : "",
-      stderr: typeof item.stderr === "string" ? item.stderr : "",
-      exitCode: typeof item.exitCode === "number" ? item.exitCode : null,
-      timedOut: item.timedOut === true,
-      stdinMode: item.stdinMode === "file" ? "file" : "console",
-      stdinContent:
-        typeof item.stdinContent === "string" ? item.stdinContent : "",
-      ...sanitizeRunExtras(item),
-    }))
-    .slice(-50);
-
-  return withUniqueRunIds(records);
-}
-
 export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
   if (!isObject(snapshot)) {
     throw new Error("Snapshot must be a JSON object");
@@ -175,7 +148,7 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
   if (snapshot.contest !== undefined) {
     room.contest = sanitizeContest(snapshot.contest);
   }
-  room.runHistory = sanitizeRunHistory(snapshot.runHistory);
+  importRuns(room, snapshot.runHistory);
   room.controlTimeline = Array.isArray(snapshot.controlTimeline)
     ? sanitizeControlTimeline(snapshot.controlTimeline)
     : room.controlTimeline;

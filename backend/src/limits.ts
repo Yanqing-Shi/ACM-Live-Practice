@@ -26,6 +26,11 @@ export type RoomLimits = {
   maxMembers: number;
   /** Characters of output kept per stream in each run-history record. */
   storedRunOutputSize: number;
+  /**
+   * Largest run details file per room (outputs, inputs and sources of past
+   * runs). The oldest details are dropped beyond it.
+   */
+  runDetailsMaxBytes: number;
   wsMaxPayloadBytes: number;
   controllerGraceMs: number;
   /** A disconnected seat older than this may be reused when the room is full. */
@@ -57,6 +62,12 @@ export function loadRoomLimits(): RoomLimits {
       16 * 1024,
       256,
       1024 * 1024
+    ),
+    runDetailsMaxBytes: envInt(
+      "ICPC_RUN_DETAILS_MAX_BYTES",
+      16 * 1024 * 1024,
+      64 * 1024,
+      1024 * 1024 * 1024
     ),
     wsMaxPayloadBytes: envInt(
       "ICPC_WS_MAX_PAYLOAD_BYTES",

@@ -1,7 +1,6 @@
 import assert from "assert/strict";
 import test from "node:test";
-import { createDefaultRoom } from "./roomActions";
-import { findRunDetails, runStatus, summarizeRun, withUniqueRunIds } from "./runHistory";
+import { readRuns, runStatus, summarizeRun, withUniqueRunIds } from "./runHistory";
 import type { RunRecord } from "./types";
 
 function record(overrides: Partial<RunRecord> = {}): RunRecord {
@@ -57,18 +56,6 @@ test("a summary drops output and input and keeps every other field", () => {
   });
 });
 
-test("details are the full record of a run still in the history", () => {
-  const room = createDefaultRoom();
-
-  room.runHistory = [record(), record({ id: "run-2", exitCode: 1, status: undefined })];
-
-  assert.deepEqual(findRunDetails(room, "run-1"), { ...record(), status: "ok" });
-  assert.equal(findRunDetails(room, "run-2")?.status, "runtime_error");
-  assert.equal(findRunDetails(room, "run-2")?.stdinContent, "6 7\n");
-  assert.equal(findRunDetails(room, "run-3"), null);
-  assert.equal(findRunDetails(room, ""), null);
-});
-
 test("every run gets an id of its own; good ids are kept", () => {
   const ids = (list: RunRecord[]) => withUniqueRunIds(list).map((item) => item.id);
   const kept = [record({ id: "a" }), record({ id: "b" })];
@@ -86,4 +73,38 @@ test("every run gets an id of its own; good ids are kept", () => {
     "run_saved_0_",
     "run_saved_0",
   ]);
+});
+
+test("runs read from a file or snapshot: summaries, and details when they came along", () => {
+  const read = readRuns([
+    // A record from before details were kept apart, without a verdict.
+    record({ id: "legacy", exitCode: 1, output: "[Compile failed]\n\nerror\n" }),
+    // A summary, as rooms save them now.
+    summarizeRun(record({ id: "summary", status: "time_limit", timedOut: true })),
+    // A snapshot's full record with the file it ran.
+    { ...record({ id: "full" }), source: { path: "A/main.cpp", content: "int main() {}\n" } },
+    // A source that could not be a room file is left out.
+    { ...record({ id: "bad-source" }), source: { path: "../etc/passwd", content: "x" } },
+    "not a run",
+    null,
+  ]);
+
+  assert.deepEqual(
+    read.map(({ summary, details }) => [summary.id, summary.status, details?.output ?? null]),
+    [
+      ["legacy", "compile_error", "[Compile failed]\n\nerror\n"],
+      ["summary", "time_limit", null],
+      ["full", "ok", record().output],
+      ["bad-source", "ok", record().output],
+    ]
+  );
+  assert.equal(read[0].details?.stdinContent, "6 7\n");
+  assert.deepEqual(read[2].details?.source, { path: "A/main.cpp", content: "int main() {}\n" });
+  assert.equal(read[3].details?.source, undefined);
+  // Summaries never carry output, input or source.
+  for (const { summary } of read) {
+    for (const field of ["output", "stdout", "stderr", "stdinContent", "source"]) {
+      assert.equal(field in summary, false, field);
+    }
+  }
 });

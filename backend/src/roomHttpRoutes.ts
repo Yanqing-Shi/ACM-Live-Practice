@@ -9,7 +9,7 @@ import {
   saveRoomToDisk,
 } from "./persistence";
 import { clientAddress, createRateLimiter, type RateLimiter } from "./rateLimit";
-import { findRunDetails } from "./runHistory";
+import { findRun, findRunDetails } from "./runDetails";
 import { findMemberByToken, safeEqual } from "./session";
 import {
   buildRoomSnapshot,
@@ -274,16 +274,23 @@ export function registerRoomHttpRoutes({
     res.json(buildRoomSnapshot(access.roomId, access.room));
   });
 
-  // One run with its output and input. Room updates list runs without them
-  // for clients that announced "runs"; those fetch a run when it is shown.
+  // One run with its output, input and source. Room updates list runs
+  // without them; clients fetch a run when it is shown.
   app.get("/rooms/:roomId/runs/:runId", (req, res) => {
     const access = authorizeMember(req, res);
     if (!access) return;
 
-    const record = findRunDetails(access.room, String(req.params.runId));
+    const runId = String(req.params.runId);
+
+    if (!findRun(access.room, runId)) {
+      sendError(res, 404, "That run is no longer in the room's history");
+      return;
+    }
+
+    const record = findRunDetails(access.roomId, access.room, runId);
 
     if (!record) {
-      sendError(res, 404, "That run is no longer in the room's history");
+      sendError(res, 404, "The output of that run is no longer kept");
       return;
     }
 

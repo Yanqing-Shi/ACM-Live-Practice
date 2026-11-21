@@ -1,4 +1,4 @@
-import type { ClientInfo, Room } from "./types";
+import type { ClientInfo, Room, RunSource } from "./types";
 import { createDefaultContest } from "./contestActions";
 import { appendControlEvent } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
@@ -580,4 +580,41 @@ export function deleteItem(
   }
 
   return { ok: true };
+}
+
+/** A free name next to `filePath`: "A/main.cpp" gives "A/main.restored.cpp". */
+export function restoredCopyPath(room: Room, filePath: string): string {
+  const slash = filePath.lastIndexOf("/");
+  const dir = filePath.slice(0, slash + 1);
+  const name = filePath.slice(slash + 1);
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+
+  for (let attempt = 1; ; attempt++) {
+    const candidate = `${dir}${stem}.restored${attempt > 1 ? `-${attempt}` : ""}${extension}`;
+
+    if (!hasFile(room, candidate) && !hasFolder(room, candidate)) return candidate;
+  }
+}
+
+/**
+ * Put a run's file back as it was when the run started, or create it again
+ * if it is gone. With `asCopy` it goes next to the file under a new name
+ * instead. Either way it becomes the active file, so everyone sees it.
+ */
+export function restoreRunFile(
+  room: Room,
+  source: RunSource,
+  asCopy: boolean
+): ActionResult & { path?: string } {
+  const target = asCopy ? restoredCopyPath(room, source.path) : source.path;
+  const result = hasFile(room, target)
+    ? updateFileContent(room, target, source.content)
+    : createFile(room, target, source.content);
+
+  if (!result.ok) return result;
+
+  room.activeFilePath = target;
+  return { ok: true, path: target };
 }

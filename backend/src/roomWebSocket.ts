@@ -23,12 +23,14 @@ import {
   removeClientFromRoomState,
   renameItem,
   requestControl,
+  restoreRunFile,
   switchActiveFile,
   transferControlFromAbsentController,
   updateFileContent,
   type ActionResult,
 } from "./roomActions";
 import { sendToRoom } from "./roomBroadcast";
+import { findRun, findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
 import type {
@@ -616,6 +618,28 @@ export function registerRoomWebSocket(
 
     contest_reset(context) {
       finishAction(context, resetContest(context.room), "Could not reset contest");
+    },
+
+    restore_run_file(context, data) {
+      const { socket, room, roomId } = context;
+
+      if (!findRun(room, data.runId)) {
+        sendError(socket, "That run is no longer in the room's history");
+        return;
+      }
+
+      const source = findRunDetails(roomId, room, data.runId)?.source;
+
+      if (!source) {
+        sendError(socket, "The file of that run was not kept, so it cannot be restored");
+        return;
+      }
+
+      const result = restoreRunFile(room, source, data.asCopy === true);
+
+      if (finishAction(context, result, "Could not restore the file")) {
+        log(`[RESTORE] ${context.userName} restored ${result.path} in room ${roomId}`);
+      }
     },
   };
 

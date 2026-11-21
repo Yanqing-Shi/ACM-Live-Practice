@@ -1,6 +1,7 @@
 import assert from "assert/strict";
 import test from "node:test";
 import { createDefaultRoom, createFile, updateActiveFileContent } from "./roomActions";
+import { recordRun } from "./runDetails";
 import { buildWorkspaceZip } from "./workspaceExport";
 
 function readStoredZipEntries(zip: Buffer): Map<string, string> {
@@ -34,23 +35,21 @@ test("workspace zip contains team files and metadata entries", () => {
   updateActiveFileContent(room, "int main() { return 0; }\n");
   room.consoleInput = "1 2\n";
   room.stdinMode = "console";
-  room.runHistory = [
-    {
-      id: "run-1",
-      runner: "Alice",
-      filePath: "A/main.cpp",
-      language: "cpp",
-      startedAt: "2026-05-15T00:00:00.000Z",
-      finishedAt: "2026-05-15T00:00:01.000Z",
-      output: "ok",
-      stdout: "",
-      stderr: "",
-      exitCode: 0,
-      timedOut: false,
-      stdinMode: "console",
-      stdinContent: "1 2\n",
-    },
-  ];
+  recordRun(room, {
+    id: "run-1",
+    runner: "Alice",
+    filePath: "A/main.cpp",
+    language: "cpp",
+    startedAt: "2026-05-15T00:00:00.000Z",
+    finishedAt: "2026-05-15T00:00:01.000Z",
+    output: "ok",
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+    stdinMode: "console",
+    stdinContent: "1 2\n",
+  });
   room.controlTimeline = [
     {
       id: "control-1",

@@ -5,6 +5,7 @@ import os from "os";
 import path from "path";
 import test, { after } from "node:test";
 import { createDefaultRoom } from "../roomActions";
+import { findRunDetails } from "../runDetails";
 import { runCodeInRoom } from "../runner";
 import type { FileItem, Room, RunResultMessage } from "../types";
 import { mergeSyncedFilesIntoRoom, scanWorkspace } from "../workspace";
@@ -588,9 +589,11 @@ test("run history keeps a shortened copy of large output", async () => {
   const big = "x".repeat(60_000);
   const { result } = await run(room, fakeExecutor({ run: { stdout: big } }));
 
+  const stored = findRunDetails("sandbox-test", room, room.runHistory[0].id);
+
   assert.equal(result.stdout.length, 60_000);
-  assert.equal(room.runHistory[0].stdout.length < 20_000, true);
-  assert.match(room.runHistory[0].stdout, /truncated for history/);
+  assert.equal((stored?.stdout.length ?? 0) < 20_000, true);
+  assert.match(stored?.stdout ?? "", /truncated for history/);
 });
 
 // --- direct executor with real processes ------------------------------------------

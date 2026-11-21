@@ -318,6 +318,29 @@ export async function run(): Promise<void> {
     await until("the run to appear in the history", () => client.state?.runHistory.length === 1);
     step("Run executes the open file with the typed input; everyone gets the result");
 
+    // --- Giving control without being asked ----------------------------------------------
+    assert.equal(client.can("handoff"), true, "the server can hand control over directly");
+
+    const runDocument = await vscode.workspace.openTextDocument(at("run.py"));
+    const runEditor = await vscode.window.showTextDocument(runDocument);
+
+    assert.equal(await runEditor.edit((edit) => edit.insert(new vscode.Position(0, 0), "# yours now\n")), true);
+    assert.equal(runDocument.isDirty, true);
+
+    // What the button on a teammate in the Members view runs. Bob announces
+    // no features, like an older client: he just receives the new state.
+    await vscode.commands.executeCommand("icpcLive.giveControl", { kind: "member", name: "Bob" });
+    await until("control to move to the teammate", () =>
+      client.state?.currentController === "Bob" && bob.state?.currentController === "Bob"
+    );
+
+    const timeline = bob.state?.controlTimeline || [];
+
+    assert.equal(timeline[timeline.length - 1]?.type, "handed_over");
+    assert.equal(bob.content("run.py")?.startsWith("# yours now\n"), true, "nothing typed is lost");
+    await until("the document to be clean after giving control", () => !runDocument.isDirty);
+    step("giving control to a teammate unasked first delivers and saves what was typed");
+
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {
     console.error(`\n  ✗ failed after ${steps.length} step(s):`, error);

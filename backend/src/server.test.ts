@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import test, { after } from "node:test";
 import WebSocket from "ws";
+import { SERVER_CAPABILITIES } from "./capabilities";
 import { createRateLimiter } from "./rateLimit";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
@@ -432,6 +433,59 @@ test("control request, approval and rejection", async () => {
   });
 });
 
+test("the controller gives control to a teammate directly; observers cannot", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    // Alice uses a client that knows the feature; Bob and Carol announce
+    // nothing, like a build from before it.
+    const alice = await connect();
+
+    alice.send({ type: "join_room", roomId, userName: "Alice", caps: ["handoff"] });
+
+    const session = await alice.next<SessionMessage>((message) => message.type === "session");
+
+    assert.equal(session.caps?.includes("handoff"), true);
+    await alice.state((state) => state.currentController === "Alice");
+
+    const bob = await join(roomId, "Bob");
+    const carol = await join(roomId, "Carol");
+
+    carol.client.send({ type: "give_control", targetUserName: "Carol" });
+    assert.equal((await carol.client.error()).code, "not_controller");
+
+    alice.send({ type: "give_control", targetUserName: "Nobody" });
+    assert.match((await alice.error()).message, /not in this room/);
+
+    bob.client.send({ type: "request_control" });
+    await bob.client.state((state) => state.controlRequests.includes("Bob"));
+
+    const bobSeen = bob.client.messages.length;
+
+    alice.send({ type: "give_control", targetUserName: "Bob" });
+
+    const handed = await bob.client.state((state) => state.currentController === "Bob");
+    const event = handed.controlTimeline[handed.controlTimeline.length - 1];
+
+    assert.deepEqual(handed.controlRequests, []);
+    assert.equal(event?.type, "handed_over");
+    assert.equal(event?.actor, "Alice");
+    assert.equal(event?.targetUserName, "Bob");
+    // The old client is told nothing new: it just gets the room update.
+    assert.deepEqual(
+      bob.client.messages.slice(bobSeen).map((message) => message.type),
+      ["room_state"]
+    );
+
+    // Bob now holds the keyboard; Alice no longer does.
+    bob.client.send({ type: "create_file", path: "bob.cpp" });
+    await carol.client.state((state) => state.files.some((file) => file.path === "bob.cpp"));
+    alice.send({ type: "create_file", path: "alice.cpp" });
+    assert.equal((await alice.error()).code, "not_controller");
+    alice.send({ type: "give_control", targetUserName: "Carol" });
+    assert.equal((await alice.error()).code, "not_controller");
+  });
+});
+
 test("any member can set and run the contest clock", async () => {
   await withServer({}, async ({ createRoom, join }) => {
     const roomId = await createRoom();
@@ -491,7 +545,8 @@ test("the handshake: clients may announce features; old and new clients both joi
       "session"
     );
 
-    assert.deepEqual(session.caps, []);
+    // The server lists what it supports; names it does not know change nothing.
+    assert.deepEqual(session.caps, [...SERVER_CAPABILITIES]);
     await modern.state((state) => state.members.includes("Modern"));
 
     // A malformed announcement is refused like any other malformed message.

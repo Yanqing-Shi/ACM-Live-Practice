@@ -217,6 +217,53 @@ export function requestControl(room: Room, userName: string): ActionResult {
   return { ok: true };
 }
 
+/**
+ * Pass control from the current controller to `targetUserName`, who must be
+ * connected. Any request the target had pending is settled by this. The
+ * caller has already checked that `actor` may move control.
+ */
+function moveControl(
+  room: Room,
+  actor: string,
+  targetUserName: string,
+  kind: "approved" | "handed_over"
+): ActionResult {
+  if (targetUserName === room.currentController) {
+    return { ok: false, error: "You already have control" };
+  }
+
+  const targetConnected = room.clients.some(
+    (client) => client.userName === targetUserName
+  );
+
+  if (!targetConnected) {
+    return {
+      ok: false,
+      error: `Target user "${targetUserName}" is not in this room`,
+    };
+  }
+
+  const previousController = room.currentController;
+  room.currentController = targetUserName;
+  room.controlRequests = room.controlRequests.filter(
+    (name) => name !== targetUserName
+  );
+  appendControlEvent(room, {
+    type: kind,
+    actor,
+    targetUserName,
+    previousController,
+    nextController: targetUserName,
+  });
+  appendAuditEvent(room, {
+    action: kind === "approved" ? "control_approved" : "control_handed_over",
+    actor,
+    target: targetUserName,
+  });
+
+  return { ok: true };
+}
+
 export function approveControl(
   room: Room,
   currentUserName: string,
@@ -229,17 +276,6 @@ export function approveControl(
     };
   }
 
-  const targetExists = room.clients.some(
-    (client) => client.userName === targetUserName
-  );
-
-  if (!targetExists) {
-    return {
-      ok: false,
-      error: `Target user "${targetUserName}" is not in this room`,
-    };
-  }
-
   if (!room.controlRequests.includes(targetUserName)) {
     return {
       ok: false,
@@ -247,25 +283,23 @@ export function approveControl(
     };
   }
 
-  const previousController = room.currentController;
-  room.currentController = targetUserName;
-  room.controlRequests = room.controlRequests.filter(
-    (name) => name !== targetUserName
-  );
-  appendControlEvent(room, {
-    type: "approved",
-    actor: currentUserName,
-    targetUserName,
-    previousController,
-    nextController: targetUserName,
-  });
-  appendAuditEvent(room, {
-    action: "control_approved",
-    actor: currentUserName,
-    target: targetUserName,
-  });
+  return moveControl(room, currentUserName, targetUserName, "approved");
+}
 
-  return { ok: true };
+/** The controller hands control to a teammate who has not asked for it. */
+export function giveControl(
+  room: Room,
+  currentUserName: string,
+  targetUserName: string
+): ActionResult {
+  if (room.currentController !== currentUserName) {
+    return {
+      ok: false,
+      error: "Only the current controller can give control away",
+    };
+  }
+
+  return moveControl(room, currentUserName, targetUserName, "handed_over");
 }
 
 export function rejectControl(

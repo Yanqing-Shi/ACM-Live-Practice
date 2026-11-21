@@ -8,6 +8,7 @@ import {
   createFile,
   createFolder,
   deleteItem,
+  giveControl,
   rejectControl,
   removeClientFromRoomState,
   renameItem,
@@ -105,6 +106,59 @@ test("non-controller cannot approve or reject requests", () => {
   assert.equal(approveControl(room, "Bob", "Bob").ok, false);
   assert.equal(rejectControl(room, "Bob", "Bob").ok, false);
   assert.equal(room.currentController, "Alice");
+});
+
+test("the controller can give control to a teammate who has not asked", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+
+  assert.deepEqual(giveControl(room, "Alice", "Bob"), { ok: true });
+  assert.equal(room.currentController, "Bob");
+  assert.equal(lastControlEvent(room)?.type, "handed_over");
+  assert.equal(lastControlEvent(room)?.actor, "Alice");
+  assert.equal(lastControlEvent(room)?.targetUserName, "Bob");
+  assert.equal(lastControlEvent(room)?.previousController, "Alice");
+  assert.equal(lastControlEvent(room)?.nextController, "Bob");
+});
+
+test("control can only be given by the controller, to someone else who is connected", () => {
+  const room = createDefaultRoom();
+  const carol = mockClient("Carol");
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+  addClientToRoom(room, carol);
+  removeClientFromRoomState(room, carol);
+
+  const events = room.controlTimeline.length;
+
+  assert.equal(giveControl(room, "Bob", "Bob").ok, false, "an observer cannot take it");
+  assert.match(giveControl(room, "Alice", "Alice").error || "", /already have control/);
+  assert.match(giveControl(room, "Alice", "Carol").error || "", /not in this room/);
+  assert.equal(giveControl(room, "Alice", "Nobody").ok, false);
+  assert.equal(room.currentController, "Alice");
+  assert.equal(room.controlTimeline.length, events, "a refusal records nothing");
+});
+
+test("giving control settles the target's request and leaves the others", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+  addClientToRoom(room, mockClient("Carol"));
+  requestControl(room, "Bob");
+  requestControl(room, "Carol");
+
+  assert.equal(giveControl(room, "Alice", "Bob").ok, true);
+  assert.deepEqual(room.controlRequests, ["Carol"]);
+  assert.equal(lastControlEvent(room)?.type, "handed_over");
+
+  // Approving still needs a request: it is not a second way to give control.
+  assert.equal(approveControl(room, "Bob", "Alice").ok, false);
+  assert.equal(approveControl(room, "Bob", "Carol").ok, true);
+  assert.equal(lastControlEvent(room)?.type, "approved");
 });
 
 test("file creation adds parent folders and switches active file", () => {

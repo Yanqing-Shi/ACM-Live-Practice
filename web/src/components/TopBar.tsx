@@ -93,8 +93,10 @@ export function TopBar({
   controlRequests,
   contest,
   serverTimeOffsetMs,
+  canGiveControl,
   send,
   onRequestControl,
+  onGiveControl,
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
@@ -108,8 +110,11 @@ export function TopBar({
   controlRequests: string[];
   contest: ContestState;
   serverTimeOffsetMs: number;
+  /** This member holds control and the server can hand it over unasked. */
+  canGiveControl: boolean;
   send: (message: ClientMessage) => void;
   onRequestControl: () => void;
+  onGiveControl: (userName: string) => void;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
@@ -170,6 +175,17 @@ export function TopBar({
         <ul className="members" aria-label="Members">
           {memberStates.map((member) => {
             const isController = member.name === currentController;
+            const isMe = member.name === userName;
+            // The controller hands the keyboard over with one click. Nothing
+            // typed is lost (it is sent first), and it can be asked back.
+            const giveable = canGiveControl && member.connected && !isMe;
+            const content = (
+              <>
+                {isController ? <KeyboardIcon /> : null}
+                <span className="member-name">{member.name}</span>
+                {isMe ? <span className="you">you</span> : null}
+              </>
+            );
 
             return (
               <li
@@ -178,16 +194,30 @@ export function TopBar({
                   "member",
                   member.connected ? "" : "offline",
                   isController ? "controller" : "",
+                  giveable ? "giveable" : "",
                 ]
                   .filter(Boolean)
                   .join(" ")}
-                title={`${member.name}${member.name === userName ? " (you)" : ""}${
-                  isController ? ", has control" : ""
-                }${member.connected ? "" : ", offline"}`}
+                title={
+                  giveable
+                    ? undefined
+                    : `${member.name}${isMe ? " (you)" : ""}${
+                        isController ? ", has control" : ""
+                      }${member.connected ? "" : ", offline"}`
+                }
               >
-                {isController ? <KeyboardIcon /> : null}
-                <span className="member-name">{member.name}</span>
-                {member.name === userName ? <span className="you">you</span> : null}
+                {giveable ? (
+                  <button
+                    type="button"
+                    className="member-give"
+                    title={`Give control to ${member.name}`}
+                    onClick={() => onGiveControl(member.name)}
+                  >
+                    {content}
+                  </button>
+                ) : (
+                  content
+                )}
               </li>
             );
           })}

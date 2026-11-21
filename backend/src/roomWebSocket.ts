@@ -19,6 +19,7 @@ import {
   createFolder,
   deleteItem,
   detachClient,
+  giveControl,
   rejectControl,
   removeClientFromRoomState,
   renameItem,
@@ -538,6 +539,17 @@ export function registerRoomWebSocket(
       );
 
       finishAction(context, result, "Could not reject control request");
+    },
+
+    give_control(context, data) {
+      const result = giveControl(context.room, context.userName, data.targetUserName);
+
+      if (finishAction(context, result, "Could not give control")) {
+        cancelGraceTimer(context.roomId);
+        log(
+          `[CONTROL GIVEN] ${context.userName} gave ${data.targetUserName} control of room ${context.roomId}`
+        );
+      }
     },
 
     update_file(context, data) {

@@ -21,7 +21,7 @@ In the room window:
 | Create, rename, delete files and folders | Use the Explorer as usual: New File, New Folder, F2, Delete. Only possible while you hold control. |
 | See what the controller types | Just watch: open files update as they type, and your editor follows the file they switch to (`icpcLive.followController`). |
 | Ask for control | Click **Request Control** in the **ICPC Live** section under the file tree, the key button in the Explorer's folder header, or the **Request Control** button at the top right of a read-only editor. |
-| Give control away | Answer the notification, or use the buttons on the request in the **ICPC Live** section under the file tree. |
+| Give control away | Answer the notification, or use the buttons on the request in the **ICPC Live** section under the file tree. To give it to someone who has not asked, click the key button next to their name in the **Members** view. |
 | Run the open file | `Ctrl+Enter`, the ▶ button in the editor title, or **ICPC Live: Run File**. Output appears in the **ICPC Live** output panel. |
 | Type the program's input | **ICPC Live: Edit Program Input** opens it as a tab beside the code. |
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |

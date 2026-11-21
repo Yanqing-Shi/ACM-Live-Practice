@@ -7,7 +7,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 ## What it does
 
 - **Team code, no accounts.** Create a room, share the 6-character code or the invite link.
-- **One controller.** The server enforces it: observers cannot edit, run, or change input.
+- **One controller.** The server enforces it: observers cannot edit, run, or change input. Control passes on request, or the controller hands it to a teammate by clicking their name.
 - **Shared editing.** Monaco editor, live for everyone.
 - **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.

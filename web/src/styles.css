@@ -502,6 +502,28 @@ select {
   text-overflow: ellipsis;
 }
 
+/* For the member with control, a teammate's pill gives them control. */
+.member.giveable {
+  padding: 0;
+}
+
+.member-give {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.member.giveable:hover,
+.member.giveable:focus-within {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
 .control-state.mine {
   color: var(--ok);
   font-weight: 600;

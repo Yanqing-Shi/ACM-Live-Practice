@@ -133,8 +133,11 @@ export function RoomView({
         controlRequests={room.controlRequests}
         contest={room.contest}
         serverTimeOffsetMs={state.serverTimeOffsetMs}
+        canGiveControl={canControl && connection.can("handoff")}
         send={send}
         onRequestControl={() => send({ type: "request_control" })}
+        // `send` delivers what was just typed before the hand-over.
+        onGiveControl={(name) => send({ type: "give_control", targetUserName: name })}
         onExportZip={() => runExport(() => downloadWorkspaceZip(roomId, sessionToken))}
         onExportSnapshot={() => runExport(() => downloadSnapshot(roomId, sessionToken))}
         onImportSnapshot={() => fileInput.current?.click()}

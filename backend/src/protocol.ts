@@ -34,9 +34,10 @@ export type ContestState = {
  * listed it, and the server sends a feature's messages only to connections
  * that listed it. Names the other side does not know are ignored.
  *
- * No optional feature exists yet; each one adds its name here.
+ * - "handoff": the controller can give control to a teammate who has not
+ *   asked for it (`give_control`).
  */
-export type Capability = never;
+export type Capability = "handoff";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -76,6 +77,15 @@ export type ApproveControlMessage = {
 
 export type RejectControlMessage = {
   type: "reject_control";
+  targetUserName: string;
+};
+
+/**
+ * The controller hands control to a connected teammate without waiting for a
+ * request. Send only when the server listed "handoff".
+ */
+export type GiveControlMessage = {
+  type: "give_control";
   targetUserName: string;
 };
 
@@ -164,6 +174,7 @@ export type ClientMessage =
   | RequestControlMessage
   | ApproveControlMessage
   | RejectControlMessage
+  | GiveControlMessage
   | UpdateFileMessage
   | SwitchFileMessage
   | RunCodeMessage
@@ -215,12 +226,17 @@ export type RunRecord = {
   outputTruncated?: boolean;
 };
 
+/**
+ * Clients must expect types they do not know: servers add new ones (for
+ * example "handed_over", control given without a request).
+ */
 export type ControlEventType =
   | "assigned"
   | "requested"
   | "approved"
   | "rejected"
-  | "auto_transferred";
+  | "auto_transferred"
+  | "handed_over";
 
 export type ControlEvent = {
   id: string;

@@ -39,6 +39,11 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
     refusal: "error",
     error: "Only the current controller can reject control requests",
   },
+  give_control: {
+    who: "controller",
+    refusal: "error",
+    error: "Only the current controller can give control away",
+  },
   update_file: controllerOnly("edit files"),
   switch_file: controllerOnly("switch the active file"),
   run_code: controllerOnly("run code"),

@@ -7,7 +7,7 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { ClientDescription, RunRecord } from "./protocol";
+import type { Capability, ClientDescription, ClientMessage, RunRecord } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -15,6 +15,7 @@ import {
   RoomFileSystemProvider,
   roomUri,
 } from "./roomFileSystemProvider";
+import { roomMenuItems } from "./roomMenu";
 import { findFile } from "./roomModel";
 import {
   formatRoomCode,
@@ -41,6 +42,8 @@ import {
 
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
+/** Optional protocol features this extension understands (see `Capability`). */
+const CAPABILITIES: Capability[] = ["handoff"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -115,7 +118,11 @@ export type ExtensionApi = {
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
   registry = createSessionRegistry(context.globalState);
   clientDescription = { app: "vscode", version: String(context.extension.packageJSON.version) };
-  client = new RoomClient({ tokens: registry, client: clientDescription });
+  client = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CAPABILITIES,
+  });
   output = vscode.window.createOutputChannel("ICPC Live");
 
   roomProvider = new RoomFileSystemProvider(client);
@@ -140,6 +147,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("canEdit", client.canEdit);
     set("isController", client.isController);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
+
+    // Which optional features this room's server has, e.g. `icpcLive.server.handoff`.
+    for (const cap of CAPABILITIES) set(`server.${cap}`, client.can(cap));
+
     controlView.description = controlProvider.describe();
   }
 
@@ -171,6 +182,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.requestControlButton", requestControl),
     command("icpcLive.approveControl", (node?: MemberNode) => answerControlRequest(true, node)),
     command("icpcLive.rejectControl", (node?: MemberNode) => answerControlRequest(false, node)),
+    command("icpcLive.giveControl", (node?: MemberNode) => giveControl(node)),
     command("icpcLive.runCode", runCode),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
@@ -405,7 +417,11 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
     return;
   }
 
-  const probe = new RoomClient({ tokens: registry, client: clientDescription });
+  const probe = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CAPABILITIES,
+  });
   let joined: RoomIdentity;
 
   try {
@@ -546,11 +562,49 @@ async function answerControlRequest(approve: boolean, node?: MemberNode): Promis
     return;
   }
 
+  await letControlGo({ type: "approve_control", targetUserName: target });
+}
+
+/** Give control to a teammate who has not asked for it. */
+async function giveControl(node?: MemberNode): Promise<void> {
+  const state = requireRoom();
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Control can be given away once the connection is back."
+        : "Only the member with control can give it to someone."
+    );
+  }
+
+  if (!client.can("handoff")) {
+    throw new Error(
+      "This room's server cannot give control directly. Ask your teammate to request control."
+    );
+  }
+
+  const teammates = state.members.filter((name) => name !== client.userName);
+
+  if (!node && teammates.length === 0) {
+    void vscode.window.showInformationMessage("ICPC Live: no teammate is connected right now.");
+    return;
+  }
+
+  const target =
+    node?.name ?? (await vscode.window.showQuickPick(teammates, { title: "Give control to…" }));
+
+  if (!target) return;
+
+  await letControlGo({ type: "give_control", targetUserName: target });
+}
+
+/** Hand control over with `message`, which names who gets it. */
+async function letControlGo(message: ClientMessage): Promise<void> {
   // Everything typed must reach the room, and be saved here, before the
   // files turn read-only for this window.
   flushTyping();
   await saveDirtyRoomDocuments();
-  client.send({ type: "approve_control", targetUserName: target });
+  client.send(message);
 }
 
 function notifyControlRequest(): void {
@@ -586,24 +640,11 @@ function notifyControlRequest(): void {
 
 async function showRoomMenu(): Promise<void> {
   const state = requireRoom();
-  const items: Array<vscode.QuickPickItem & { run: string }> = [];
-
-  if (client.isController) {
-    items.push({ label: "$(play) Run the open file", description: "Ctrl+Enter", run: "icpcLive.runCode" });
-
-    for (const name of state.controlRequests) {
-      items.push({ label: `$(check) Give control to ${name}`, run: `approve:${name}` });
-    }
-  } else if (!state.controlRequests.includes(client.userName)) {
-    items.push({ label: "$(edit) Request control", run: "icpcLive.requestControl" });
-  }
-
-  items.push(
-    { label: "$(terminal) Edit program input", run: "icpcLive.editInput" },
-    { label: "$(watch) Contest clock…", run: "icpcLive.clockMenu" },
-    { label: "$(link) Copy invite link", run: "icpcLive.copyInvite" },
-    { label: "$(sign-out) Leave room", run: "icpcLive.leaveRoom" }
-  );
+  const items = roomMenuItems(state, {
+    userName: client.userName,
+    isController: client.isController,
+    can: (cap) => client.can(cap),
+  });
 
   const choice = await vscode.window.showQuickPick(items, {
     title: `You are ${client.userName} in room ${formatRoomCode(state.roomId)}`,
@@ -613,6 +654,8 @@ async function showRoomMenu(): Promise<void> {
 
   if (choice.run.startsWith("approve:")) {
     await answerControlRequest(true, { kind: "request", name: choice.run.slice("approve:".length) });
+  } else if (choice.run.startsWith("give:")) {
+    await giveControl({ kind: "member", name: choice.run.slice("give:".length) });
   } else {
     await vscode.commands.executeCommand(choice.run);
   }

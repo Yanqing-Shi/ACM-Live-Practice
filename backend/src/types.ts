@@ -15,6 +15,7 @@ export type AuditEventAction =
   | "member_left"
   | "control_requested"
   | "control_approved"
+  | "control_handed_over"
   | "control_rejected"
   | "control_auto_transferred"
   | "file_updated"

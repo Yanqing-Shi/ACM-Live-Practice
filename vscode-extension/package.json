@@ -88,6 +88,12 @@
         "icon": "$(close)"
       },
       {
+        "command": "icpcLive.giveControl",
+        "title": "Give Control to Teammate",
+        "category": "ICPC Live",
+        "icon": "$(key)"
+      },
+      {
         "command": "icpcLive.runCode",
         "title": "Run File",
         "category": "ICPC Live",
@@ -218,6 +224,10 @@
           "when": "icpcLive.joined"
         },
         {
+          "command": "icpcLive.giveControl",
+          "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.server.handoff"
+        },
+        {
           "command": "icpcLive.runCode",
           "when": "icpcLive.joined"
         },
@@ -258,6 +268,11 @@
         }
       ],
       "view/item/context": [
+        {
+          "command": "icpcLive.giveControl",
+          "when": "view == icpcLive.members && viewItem == teammate && icpcLive.canEdit && icpcLive.server.handoff",
+          "group": "inline@0"
+        },
         {
           "command": "icpcLive.approveControl",
           "when": "view == icpcLive.members && viewItem == controlRequest",

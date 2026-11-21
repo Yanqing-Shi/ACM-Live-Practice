@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import type { ContestState, RoomStateMessage } from "../protocol";
+import { formatEvent } from "../components/BottomPanel";
+import type { ContestState, ControlEvent, RoomStateMessage } from "../protocol";
 import {
   applyLocalFileEdit,
   applyServerMessage,
@@ -651,6 +652,31 @@ describe("editor language", () => {
     expect(editorLanguageForPath("input.in")).toBe("plaintext");
     expect(isRunnablePath("A/main.cpp")).toBe(true);
     expect(isRunnablePath("input.in")).toBe(false);
+  });
+});
+
+describe("activity log", () => {
+  const event = (overrides: Partial<ControlEvent>): ControlEvent => ({
+    id: "e1",
+    type: "approved",
+    createdAt: "2026-11-01T10:00:00.000Z",
+    actor: "Alice",
+    targetUserName: "Bob",
+    previousController: "Alice",
+    nextController: "Bob",
+    ...overrides,
+  });
+
+  test("control given with or without a request reads the same", () => {
+    expect(formatEvent(event({ type: "approved" }))).toBe("Alice gave control to Bob");
+    expect(formatEvent(event({ type: "handed_over" }))).toBe("Alice gave control to Bob");
+  });
+
+  test("a kind of event from a newer server still gets a line", () => {
+    const future = event({ type: "made_up" as ControlEvent["type"] });
+
+    expect(formatEvent(future)).toBe("Bob has control");
+    expect(formatEvent({ ...future, nextController: null })).toBe("Control changed");
   });
 });
 

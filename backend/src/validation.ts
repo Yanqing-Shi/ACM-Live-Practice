@@ -160,6 +160,7 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
 
     case "approve_control":
     case "reject_control":
+    case "give_control":
       if (!isString(value.targetUserName, 128)) {
         return invalid(`${value.type} requires targetUserName`);
       }

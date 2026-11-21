@@ -158,8 +158,9 @@ export class MembersViewProvider extends RoomTree<MemberNode> {
 
     const connected = state?.members.includes(node.name) ?? false;
     const isController = state?.currentController === node.name;
+    const isMe = node.name === this.client.userName;
     const notes = [
-      node.name === this.client.userName ? "you" : "",
+      isMe ? "you" : "",
       isController ? "has control" : "",
       connected ? "" : "offline",
     ].filter(Boolean);
@@ -167,6 +168,9 @@ export class MembersViewProvider extends RoomTree<MemberNode> {
     return item(node.name, {
       description: notes.join(" · "),
       icon: isController ? "edit" : connected ? "account" : "circle-slash",
+      // A connected teammate can be given control (the inline button in
+      // package.json, shown only to the member who holds it).
+      contextValue: connected && !isMe ? "teammate" : undefined,
     });
   }
 

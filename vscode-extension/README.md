@@ -26,6 +26,8 @@ In the room window:
 | Type the program's input | **ICPC Live: Edit Program Input** opens it as a tab beside the code. |
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
+| See an earlier run | Click it in **Run History** for its output. Right-click it for **Show Source**, the file as that run used it, or **Restore File** to put that file back (or a copy next to it) while you hold control. |
+| Look back after practice | **ICPC Live: Show Review**, or the graph button on **Run History**: who had the keyboard and for how long, and every run with its verdict. |
 | Invite teammates | **ICPC Live: Copy Invite Link**. They can join from a browser or from VS Code. |
 
 While you do not hold control, the room is read-only: VS Code greys out New File, New Folder, Rename and Delete in the Explorer and locks the editors, and the server refuses changes in any case.

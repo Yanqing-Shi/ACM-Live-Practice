@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
 import type { RunRecord } from "../protocol";
+import { fetchReview, formatReviewReport } from "../review";
 import { JoinError, RoomClient, type RoomClientOptions, type StateChange } from "../roomClient";
 import { fetchRunDetails, inlineRecord, listRuns } from "../runDetails";
 import type { RoomIdentity } from "../sessionRegistry";
@@ -365,6 +366,68 @@ test("with the runs feature, Run History gets summaries and each run comes over 
 
     assert.equal(details.output, run.output);
     assert.equal(details.stdinContent, "6 7\n");
+  });
+});
+
+test("a run's file can be restored, and the review read, from the client", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom, newClient, tokens }) => {
+    const roomId = await createRoom();
+    const alice = newClient({ capabilities: ["runs", "restore", "review"] });
+
+    await alice.connect({ serverUrl, roomId, userName: "Alice" });
+    assert.equal(alice.can("restore"), true);
+    assert.equal(alice.can("review"), true);
+
+    const token = tokens.getToken(alice.identity as RoomIdentity) as string;
+    const imported = await fetch(`${serverUrl}/rooms/${roomId}/snapshot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        files: [{ path: "main.py", content: "print('now')\n" }],
+        folders: [],
+        activeFilePath: "main.py",
+        runHistory: [
+          {
+            id: "run-1",
+            runner: "Alice",
+            filePath: "main.py",
+            language: "python",
+            startedAt: new Date(Date.now() - 60_000).toISOString(),
+            finishedAt: new Date(Date.now() - 59_000).toISOString(),
+            output: "then\n",
+            stdout: "then\n",
+            stderr: "",
+            exitCode: 0,
+            timedOut: false,
+            stdinMode: "console",
+            stdinContent: "",
+            status: "ok",
+            source: { path: "main.py", content: "print('then')\n" },
+          },
+        ],
+      }),
+    });
+
+    assert.equal(imported.status, 200);
+    await until(() => alice.state?.runs?.length === 1, "the imported run");
+
+    const runId = (alice.state?.runs ?? [])[0].id;
+
+    // As the Restore File command does: wait until the room shows it.
+    await alice.request({ type: "restore_run_file", runId, asCopy: true }, (state) =>
+      state.files.some((file) => file.path === "main.restored.py")
+    );
+    assert.equal(alice.state?.activeFilePath, "main.restored.py");
+    assert.equal(
+      alice.state?.files.find((file) => file.path === "main.restored.py")?.content,
+      "print('then')\n"
+    );
+
+    const review = await fetchReview(serverUrl, roomId, token);
+
+    assert.deepEqual(review.runs.map((run) => run.id), [runId]);
+    assert.equal(review.members[0].name, "Alice");
+    assert.match(formatReviewReport(review, roomId), /Alice/);
   });
 });
 

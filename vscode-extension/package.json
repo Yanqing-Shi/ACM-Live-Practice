@@ -114,6 +114,22 @@
         "command": "icpcLive.openRunOutput",
         "title": "Show Run Output",
         "category": "ICPC Live"
+      },
+      {
+        "command": "icpcLive.showReview",
+        "title": "Show Review",
+        "category": "ICPC Live",
+        "icon": "$(graph)"
+      },
+      {
+        "command": "icpcLive.showRunSource",
+        "title": "Show Source",
+        "category": "ICPC Live"
+      },
+      {
+        "command": "icpcLive.restoreRunFile",
+        "title": "Restore File",
+        "category": "ICPC Live"
       }
     ],
     "keybindings": [
@@ -236,6 +252,18 @@
         {
           "command": "icpcLive.requestControlButton",
           "when": "false"
+        },
+        {
+          "command": "icpcLive.showReview",
+          "when": "icpcLive.joined"
+        },
+        {
+          "command": "icpcLive.showRunSource",
+          "when": "false"
+        },
+        {
+          "command": "icpcLive.restoreRunFile",
+          "when": "false"
         }
       ],
       "editor/title/run": [
@@ -255,6 +283,11 @@
           "command": "icpcLive.requestControl",
           "when": "view == workbench.explorer.fileView && icpcLive.joined && !icpcLive.isController && !icpcLive.controlRequested",
           "group": "navigation@0"
+        },
+        {
+          "command": "icpcLive.showReview",
+          "when": "view == icpcLive.runHistory",
+          "group": "navigation"
         }
       ],
       "view/item/context": [
@@ -277,6 +310,16 @@
           "command": "icpcLive.rejectControl",
           "when": "view == icpcLive.control && viewItem == controlRequest",
           "group": "inline@2"
+        },
+        {
+          "command": "icpcLive.showRunSource",
+          "when": "view == icpcLive.runHistory && viewItem == run",
+          "group": "1_run@1"
+        },
+        {
+          "command": "icpcLive.restoreRunFile",
+          "when": "view == icpcLive.runHistory && viewItem == run",
+          "group": "1_run@2"
         }
       ],
       "editor/title": [

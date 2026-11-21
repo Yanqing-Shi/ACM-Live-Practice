@@ -213,7 +213,8 @@ export class ControlViewProvider extends RoomTree<MemberNode> {
 
 /**
  * The room's runs, newest first. Newer servers list them without output;
- * opening one fetches its output (`icpcLive.openRunOutput`).
+ * opening one fetches its output (`icpcLive.openRunOutput`). Each run's
+ * context menu has Show Source and Restore File.
  */
 export class RunHistoryViewProvider extends RoomTree<RunSummary> {
   getTreeItem(run: RunSummary): vscode.TreeItem {
@@ -226,7 +227,8 @@ export class RunHistoryViewProvider extends RoomTree<RunSummary> {
       icon: run.status === "ok" ? "pass" : "error",
       command: "icpcLive.openRunOutput",
       args: [run],
-      tooltip: "Show this run's output",
+      contextValue: "run",
+      tooltip: "Show this run's output. Right-click for its source.",
     });
   }
 

@@ -7,7 +7,15 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { Capability, ClientDescription, RunRecord, RunSummary } from "./protocol";
+import type {
+  Capability,
+  ClientDescription,
+  RunDetails,
+  RunRecord,
+  RunSource,
+  RunSummary,
+} from "./protocol";
+import { fetchReview, formatReviewReport, localTime, runSourcePath } from "./review";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -43,7 +51,11 @@ import {
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CLIENT_CAPABILITIES: Capability[] = ["runs"];
+const CLIENT_CAPABILITIES: Capability[] = ["runs", "restore", "review"];
+/** Read-only documents that commands open: a run's file, a review. */
+const VIEW_SCHEME = "icpc-live-view";
+const RESTORE = "Restore";
+const RESTORE_AS_COPY = "Restore as Copy";
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -54,6 +66,9 @@ let output: vscode.OutputChannel;
 let outputRunId: string | undefined;
 /** Run records fetched for Run History, for the room they belong to. */
 let runDetails: { room: string; cache: RunDetailsCache } | undefined;
+/** The text of each open read-only document, by URI. */
+const viewDocuments = new Map<string, string>();
+const viewDocumentChanged = new vscode.EventEmitter<vscode.Uri>();
 let lastControlRequestKey: string | null = null;
 let restoringText = false;
 const pendingSync = new Map<string, { document: vscode.TextDocument; timer: ReturnType<typeof setTimeout> }>();
@@ -186,7 +201,18 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
     command("icpcLive.clockMenu", clockMenu),
-    command("icpcLive.openRunOutput", showRunOutput)
+    command("icpcLive.openRunOutput", showRunOutput),
+    command("icpcLive.showRunSource", showRunSource),
+    command("icpcLive.restoreRunFile", restoreRunFile),
+    command("icpcLive.showReview", showReview),
+    viewDocumentChanged,
+    vscode.workspace.registerTextDocumentContentProvider(VIEW_SCHEME, {
+      onDidChange: viewDocumentChanged.event,
+      provideTextDocumentContent: (uri) => viewDocuments.get(uri.toString()) ?? "",
+    }),
+    vscode.workspace.onDidCloseTextDocument((document) => {
+      if (document.uri.scheme === VIEW_SCHEME) viewDocuments.delete(document.uri.toString());
+    })
   );
 
   client.onDidChangeState(({ previous, current, accessChanged }) => {
@@ -738,6 +764,127 @@ async function showRunOutput(run?: RunSummary | RunRecord): Promise<RunRecord | 
   output.append(record.output || "(No saved output)");
   output.show(true);
   return record;
+}
+
+/** Open text as a read-only document, or show it again with new text. */
+async function showViewDocument(path: string, text: string): Promise<vscode.TextDocument> {
+  const uri = vscode.Uri.from({ scheme: VIEW_SCHEME, path });
+
+  viewDocuments.set(uri.toString(), text);
+  viewDocumentChanged.fire(uri);
+
+  const document = await vscode.workspace.openTextDocument(uri);
+
+  await vscode.window.showTextDocument(document, { preview: true });
+  return document;
+}
+
+/** The file a run executed, as it was when the run started. */
+async function runSource(run: RunSummary | RunRecord): Promise<RunSource> {
+  // Runs that came with their output are from servers that keep no files.
+  const inline = inlineRecord(run);
+  const details: RunDetails = inline ?? (await runDetailsCache().load(run.id));
+
+  if (!details.source) {
+    throw new Error(
+      inline
+        ? "This ICPC Live server does not keep the file a run used."
+        : "This run is older than saved files, so its file was not kept."
+    );
+  }
+
+  return details.source;
+}
+
+/** Run History's Show Source: the run's file, read-only. Resolves to the document. */
+async function showRunSource(run?: RunSummary | RunRecord): Promise<vscode.TextDocument | undefined> {
+  if (!run) return undefined;
+
+  const source = await runSource(run);
+
+  return showViewDocument(runSourcePath(run, source), source.content);
+}
+
+/**
+ * Run History's Restore File: put the run's file back for the whole team,
+ * or next to it as a copy. `answer` skips the question, as the integration
+ * test does. Resolves to the restored file's path.
+ */
+async function restoreRunFile(
+  run?: RunSummary | RunRecord,
+  answer?: string
+): Promise<string | undefined> {
+  if (!run) return undefined;
+
+  requireRoom();
+
+  if (!client.can("restore")) {
+    throw new Error("This ICPC Live server cannot restore files.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Restoring works again when the connection is back."
+        : "Only the member with control can restore a file."
+    );
+  }
+
+  const source = await runSource(run);
+  const choice =
+    answer ??
+    (await vscode.window.showWarningMessage(
+      `Restore ${source.path} as it was run at ${localTime(run.startedAt)}?`,
+      {
+        modal: true,
+        detail:
+          "Its current text is replaced for the whole team. Restore as Copy keeps it, and puts the run's file next to it under a new name.",
+      },
+      RESTORE,
+      RESTORE_AS_COPY
+    ));
+
+  if (choice !== RESTORE && choice !== RESTORE_AS_COPY) return undefined;
+
+  // What was typed reaches the room, and is saved here, first: the restored
+  // text then replaces clean documents instead of conflicting with them.
+  flushTyping();
+  await saveDirtyRoomDocuments();
+  await client.request(
+    { type: "restore_run_file", runId: run.id, asCopy: choice === RESTORE_AS_COPY },
+    // The restored file becomes the room's active file.
+    (state) =>
+      state.files.find((file) => file.path === state.activeFilePath)?.content === source.content
+  );
+
+  const path = client.state?.activeFilePath;
+  const seat = client.identity;
+
+  // Your editor does not follow the active file while you have control.
+  if (path && seat) {
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(roomUri(seat, path)));
+  }
+
+  return path;
+}
+
+/** Who had the keyboard and every run, as a plain-text report. Resolves to the document. */
+async function showReview(): Promise<vscode.TextDocument> {
+  const state = requireRoom();
+  const seat = client.identity;
+
+  if (!client.can("review")) {
+    throw new Error("This ICPC Live server does not offer a review yet.");
+  }
+
+  const token = seat ? registry.getToken(seat) : undefined;
+
+  if (!seat || !token) throw new Error("This window has no seat in the room. Join it again.");
+
+  const review = await fetchReview(seat.serverUrl, seat.roomId, token);
+  const code = formatRoomCode(state.roomId);
+
+  return showViewDocument(`/ICPC Live review ${code}.txt`, formatReviewReport(review, code));
 }
 
 async function editInput(): Promise<void> {

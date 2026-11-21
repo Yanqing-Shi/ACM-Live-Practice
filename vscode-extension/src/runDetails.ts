@@ -1,7 +1,7 @@
 // Run History: the room's runs, and each run's output and input, fetched
 // from the server when the run is opened. No `vscode` import, so this is
 // tested with plain Node.
-import type { RoomStateMessage, RunRecord, RunStatus, RunSummary } from "./protocol";
+import type { RoomStateMessage, RunDetails, RunRecord, RunStatus, RunSummary } from "./protocol";
 
 /** A run's verdict; runs recorded before verdicts existed have none. */
 export function recordStatus(record: RunRecord): RunStatus {
@@ -38,14 +38,12 @@ export type HttpGet = (
   text: () => Promise<string>;
 }>;
 
-export function runDetailsUrl(serverUrl: string, roomId: string, runId: string): string {
+/** An HTTP address on the room's server, for a path such as "/rooms/X/review". */
+export function roomHttpUrl(serverUrl: string, pathname: string): string {
   let url: URL;
 
   try {
-    url = new URL(
-      `/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}`,
-      serverUrl
-    );
+    url = new URL(pathname, serverUrl);
   } catch {
     throw new Error("Invalid ICPC Live server URL");
   }
@@ -61,6 +59,13 @@ export function runDetailsUrl(serverUrl: string, roomId: string, runId: string):
   return url.toString();
 }
 
+export function runDetailsUrl(serverUrl: string, roomId: string, runId: string): string {
+  return roomHttpUrl(
+    serverUrl,
+    `/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}`
+  );
+}
+
 function tryParseJson(text: string): unknown {
   try {
     return JSON.parse(text) as unknown;
@@ -69,7 +74,7 @@ function tryParseJson(text: string): unknown {
   }
 }
 
-function isRunRecord(value: unknown): value is RunRecord {
+function isRunRecord(value: unknown): value is RunDetails {
   const record = value as Partial<RunRecord> | null;
 
   return (
@@ -80,15 +85,12 @@ function isRunRecord(value: unknown): value is RunRecord {
   );
 }
 
-/** One run with its output and input, read with this seat's token. */
-export async function fetchRunDetails(
-  serverUrl: string,
-  roomId: string,
-  runId: string,
+/** GET a JSON answer from the room's server with this seat's token. */
+export async function getRoomJson(
+  url: string,
   token: string,
   fetchImpl: HttpGet = globalThis.fetch
-): Promise<RunRecord> {
-  const url = runDetailsUrl(serverUrl, roomId, runId);
+): Promise<unknown> {
   let response: Awaited<ReturnType<HttpGet>>;
 
   try {
@@ -112,6 +114,19 @@ export async function fetchRunDetails(
     );
   }
 
+  return body;
+}
+
+/** One run with its output, input and source, read with this seat's token. */
+export async function fetchRunDetails(
+  serverUrl: string,
+  roomId: string,
+  runId: string,
+  token: string,
+  fetchImpl: HttpGet = globalThis.fetch
+): Promise<RunDetails> {
+  const body = await getRoomJson(runDetailsUrl(serverUrl, roomId, runId), token, fetchImpl);
+
   if (!isRunRecord(body)) {
     throw new Error("The ICPC Live server sent a run that could not be read");
   }
@@ -125,14 +140,14 @@ export async function fetchRunDetails(
  * At most `limit` runs are kept; the one opened longest ago goes first.
  */
 export class RunDetailsCache {
-  private readonly records = new Map<string, Promise<RunRecord>>();
+  private readonly records = new Map<string, Promise<RunDetails>>();
 
   constructor(
-    private readonly fetchRecord: (runId: string) => Promise<RunRecord>,
+    private readonly fetchRecord: (runId: string) => Promise<RunDetails>,
     private readonly limit = 50
   ) {}
 
-  load(runId: string): Promise<RunRecord> {
+  load(runId: string): Promise<RunDetails> {
     let record = this.records.get(runId);
 
     if (record) {

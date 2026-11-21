@@ -343,6 +343,43 @@ export async function run(): Promise<void> {
     assert.match(bob.state?.runHistory[0].output ?? "", /answer 42/);
     step("Run History lists runs without output and fetches it when a run is opened");
 
+    // --- Looking back: a run's file, restoring it, the review ------------------------------
+    const ranSource = "a, b = map(int, input().split())\nprint('answer', a * b)\n";
+
+    await fs.writeFile(at("run.py"), text("print('changed later')\n"));
+    await until("the change to reach the teammate", () => bob.content("run.py") === "print('changed later')\n");
+
+    const sourceDocument = await vscode.commands.executeCommand<vscode.TextDocument | undefined>(
+      "icpcLive.showRunSource",
+      listed
+    );
+
+    assert.equal(sourceDocument?.uri.scheme, "icpc-live-view", "a read-only document");
+    assert.equal(sourceDocument?.getText(), ranSource);
+    step("Show Source opens the file as the run used it, read-only");
+
+    // The answer is given here; a person picks it in a dialog.
+    const restoredPath = await vscode.commands.executeCommand<string | undefined>(
+      "icpcLive.restoreRunFile",
+      listed,
+      "Restore as Copy"
+    );
+
+    assert.equal(restoredPath, "run.restored.py");
+    await until("the copy to reach the teammate", () => bob.content("run.restored.py") === ranSource);
+    assert.equal(bob.content("run.py"), "print('changed later')\n");
+    step("Restore File can put the run's file back as a copy next to it");
+
+    const reviewDocument = await vscode.commands.executeCommand<vscode.TextDocument | undefined>(
+      "icpcLive.showReview"
+    );
+    const report = reviewDocument?.getText() ?? "";
+
+    assert.match(report, /^ICPC Live review of room /);
+    assert.match(report, /Keyboard time\n {2}(Alice|Bob) /);
+    assert.match(report, /run\.py +Alice +finished/);
+    step("Show Review opens a report of keyboard time and runs");
+
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {
     console.error(`\n  ✗ failed after ${steps.length} step(s):`, error);

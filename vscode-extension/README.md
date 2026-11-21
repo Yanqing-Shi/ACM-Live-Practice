@@ -26,11 +26,39 @@ In the room window:
 | Type the program's input | **ICPC Live: Edit Program Input** opens it as a tab beside the code. |
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
+| Add a problem's sample tests | While you hold control, click Competitive Companion's button on the problem page. See [Sample tests from Competitive Companion](#sample-tests-from-competitive-companion). |
 | Invite teammates | **ICPC Live: Copy Invite Link**. They can join from a browser or from VS Code. |
 
 While you do not hold control, the room is read-only: VS Code greys out New File, New Folder, Rename and Delete in the Explorer and locks the editors, and the server refuses changes in any case.
 
 Typing is shared live, without saving. `Ctrl+S` works as usual and only clears the unsaved marker. Editing is paused while the connection is down; your seat is kept and editing resumes when it is back.
+
+## Sample tests from Competitive Companion
+
+With the [Competitive Companion](https://github.com/jmerle/competitive-companion) browser extension, one click on a problem page puts the problem's sample tests into the room:
+
+1. Install Competitive Companion in your browser. Nothing needs to be set up in it.
+2. In the room window, hold control.
+3. On the judge's site, open the problem and click Competitive Companion's green plus button.
+4. Switch to VS Code and pick the folder for the samples. The first choice is the folder of the open file, which is where tests are run from. Next comes a new folder named after the problem, for example `A` for "A. Watermelon". When a whole contest is sent at once, or no file is open, the folder named after the problem comes first.
+
+The samples become files in that folder, created for everyone like any new file: `1.in` and `1.ans` (input and expected output), then `2.in` and `2.ans`, and so on. Line endings become `\n`, blank lines at the end are dropped, and every file ends with one newline; nothing else is changed. If tests with these names are already there, VS Code asks whether to replace them or to keep them and number the new ones after the existing ones.
+
+- Only the member with control can import. Anyone else who sends a problem is told who has control, and nothing is imported.
+- Interactive problems are not imported: their samples are an exchange with the judge's program, not an input and an output.
+- A problem can have at most 50 samples, the most that are run in one folder.
+
+Settings: `icpcLive.companion.enabled` (on by default) and `icpcLive.companion.port` (4244 by default). Changes take effect at once.
+
+**Why port 4244.** Competitive Companion sends each problem to a fixed list of ports on your computer, the ones the tools that work with it listen on, plus any ports added in its settings. Every program listening on one of them gets the problem. 4244 is on that list, so nothing needs to be set up. It belongs to Hightail, a stand-alone tester that is no longer developed, so it is the port least likely to be taken. The ports of VS Code extensions were avoided because those would run next to this one: 27121 (Competitive Programming Helper), 1327 (Fast Olympic Coding) and 10042 (acmX). If another program does have the port, VS Code says so. Then choose another port in `icpcLive.companion.port` and add the same port under **Custom ports** in Competitive Companion's settings.
+
+Limits:
+
+- The browser must be on the same computer as VS Code: the extension only accepts connections from this computer (it listens on `127.0.0.1`).
+- The web app cannot receive problems, because a web page cannot listen for them. Teammates using the browser see the files as soon as they are created.
+- Only one window per computer can listen on the port. With two room windows open, the second says the port is in use.
+- VS Code connected to WSL or SSH: a room window is a local window (see [Install](#install)), so the extension, and the port it listens on, are on the computer your browser runs on.
+- Only what Competitive Companion sends is accepted: a POST of JSON, at most 1 MB. Requests from web pages are refused.
 
 ## Install
 
@@ -67,12 +95,15 @@ Press `F5` in this folder to start an Extension Development Host. Use `npm run w
 | `src/roomFileSystemProvider.ts` | Serves the room as the `icpc-room://` file system behind the Explorer, and the program input as a one-file file system. |
 | `src/extension.ts` | Commands, live typing sync, following the controller, control hand-over. |
 | `src/views.ts` | Side-bar views and status bar. |
+| `src/companion.ts` | Reads what Competitive Companion sends and plans the `1.in` and `1.ans` files. No VS Code dependency. |
+| `src/companionListener.ts` | The HTTP listener on `127.0.0.1` that Competitive Companion sends problems to. No VS Code dependency. |
 | `src/protocol.ts` | Copy of `backend/src/protocol.ts`; a test fails if they differ. |
 
 ## Not verified
 
-Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, and Join Room opening a new window, including two members joining one room from the same VS Code, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
+Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
 
 - the input prompts of **Join Room** and **Create Room**, the clock menu, and the room menu;
+- a real browser with Competitive Companion sending a problem, and the folder and replace questions of an import (the tests answer them through a hook);
 - VS Code on Windows or macOS, and VS Code connected to WSL or SSH;
 - the installed `.vsix` in a normal (non-development) VS Code window.

@@ -319,13 +319,21 @@ export class RoomClient {
   /**
    * Send new content for a file. `saved` marks an explicit save, which moves
    * the file's modification time; text sent while typing must not.
+   * `external` marks content that no editor here has (an import, say): it is
+   * then reported as a room change, like a teammate's edit, so open editors
+   * reload it.
    */
-  updateFile(path: string, content: string, options: { saved?: boolean } = {}): void {
+  updateFile(
+    path: string,
+    content: string,
+    options: { saved?: boolean; external?: boolean } = {}
+  ): void {
     if (!this.canEdit) {
       throw new Error("Only the member with control can edit room files");
     }
 
-    const current = this.stateValue?.files.find((file) => file.path === path);
+    const previous = this.stateValue as RoomStateMessage;
+    const current = previous.files.find((file) => file.path === path);
 
     if (current && current.content !== content) {
       const seq = ++this.editSeq;
@@ -333,7 +341,15 @@ export class RoomClient {
       this.send({ type: "update_file", path, content, seq });
       this.unackedFiles.set(path, seq);
       // The server does not echo our own edits, so keep our copy current.
-      this.stateValue = withFileContent(this.stateValue as RoomStateMessage, path, content);
+      this.stateValue = withFileContent(previous, path, content);
+
+      if (options.external) {
+        const changes = diffWorkspace(previous, this.stateValue);
+
+        this.fileClock.apply(changes);
+        this.emitState(previous, this.stateValue, changes);
+        return;
+      }
     }
 
     if (options.saved) this.fileClock.touch(path);

@@ -11,6 +11,7 @@ import * as os from "os";
 import * as path from "path";
 import { runTests } from "@vscode/test-electron";
 import { roomRootUriString } from "../roomUris";
+import { freePort } from "./freePort";
 
 type Server = { listen(port?: number, host?: string): Promise<number>; close(): Promise<void> };
 
@@ -71,12 +72,19 @@ async function main(): Promise<void> {
     "--disable-workspace-trust",
     "--disable-gpu",
   ];
+  const writeUserSettings = (settings: Record<string, unknown>) => {
+    fs.mkdirSync(path.join(userDataDir, "User"), { recursive: true });
+    fs.writeFileSync(path.join(userDataDir, "User", "settings.json"), JSON.stringify(settings, null, 2));
+  };
 
   try {
     // 1. Join Room from an ordinary window: the room must open in a new
     //    window that takes the seat by itself.
     const ownFolder = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-ext-host-folder-"));
 
+    // Both room windows of this test would listen for Competitive Companion
+    // on the same port, and only one of them can.
+    writeUserSettings({ "icpcLive.companion.enabled": false });
     console.log("\nJoin Room from an ordinary window");
     await runTests({
       extensionDevelopmentPath,
@@ -88,9 +96,12 @@ async function main(): Promise<void> {
     });
     fs.rmSync(ownFolder, { recursive: true, force: true });
 
-    // 2. Working inside a room window.
+    // 2. Working inside a room window. Competitive Companion is listened for
+    //    on a free port rather than the default, which another program on
+    //    this machine may hold.
     const roomId = await createRoom();
 
+    writeUserSettings({ "icpcLive.companion.port": await freePort() });
     console.log("\nWorking in a room window");
     await runTests({
       extensionDevelopmentPath,

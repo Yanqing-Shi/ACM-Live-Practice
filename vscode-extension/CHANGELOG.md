@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
+- Imports a problem's sample tests from the Competitive Companion browser extension: click its button on the problem page, pick a folder in VS Code, and the samples are added to the room for everyone as `1.in`, `1.ans`, `2.in`, `2.ans`, and so on. Only the member with control can import. New settings: `icpcLive.companion.enabled` and `icpcLive.companion.port` (default 4244, which is in Competitive Companion's own list).
 
 ## 0.2.3
 

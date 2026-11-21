@@ -24,7 +24,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 These are the things to check before relying on them:
 
 1. **The sandbox and the Docker image.** Docker was not available where this was built. Follow the checklist in [docs/sandbox.md](./docs/sandbox.md). Until it passes, code execution is effectively unsandboxed.
-2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run and Join Room are tested inside VS Code 1.146 on Linux. Not covered: the input prompts and menus, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
+2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run, Join Room and importing samples sent the way Competitive Companion sends them are tested inside VS Code 1.146 on Linux. Not covered: the input prompts and menus, a real browser with Competitive Companion, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
 3. **Tunnels.** Cloudflare Quick Tunnel and Tailscale Funnel are documented as free hosting options but have not been tried with this app.
 4. **Java and Kotlin runs.** Their tests are skipped on machines without `javac` / `kotlinc`, including the one this was built on. GitHub's Ubuntu runners list both compilers in their installed software, so CI should run these tests (outside the sandbox) rather than skip them. Not confirmed: the job log, visible only to the repository owner, says which. Running them inside the sandbox is part of item 1.
 

@@ -58,6 +58,8 @@ test("client messages with wrong field types are rejected", () => {
     { type: "contest_configure" },
     { type: "contest_configure", durationMinutes: "300" },
     { type: "run_code", activeFileContent: {} },
+    { type: "run_tests", activeFilePath: 3 },
+    { type: "run_tests", activeFilePath: "a".repeat(5000) },
   ];
 
   for (const message of bad) {
@@ -74,6 +76,8 @@ test("well-formed client messages are accepted", () => {
     { type: "update_file", path: "a.cpp", content: "x" },
     { type: "create_file", path: "A/main.cpp", content: "int main(){}" },
     { type: "run_code" },
+    { type: "run_tests" },
+    { type: "run_tests", activeFilePath: "A/sol.py" },
     { type: "contest_start" },
     { type: "contest_configure", durationMinutes: 150 },
   ];

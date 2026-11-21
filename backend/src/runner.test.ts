@@ -3,7 +3,8 @@ import { createDefaultRoom } from "./roomActions";
 import { spawnSync } from "child_process";
 import test from "node:test";
 import { runCodeInRoom } from "./runner";
-import type { FileItem, Room, RunResultMessage } from "./types";
+import { runTestsInRoom } from "./runTests";
+import type { FileItem, Room, RunResultMessage, TestCaseResultMessage } from "./types";
 
 function commandExists(command: string): boolean {
   const lookupCommand = process.platform === "win32" ? "where.exe" : "which";
@@ -145,6 +146,44 @@ test("editing an included header compiles again", { skip: !commandExists("g++") 
   assert.equal(after.result.compileCached, false);
   assert.equal(again.result.compileCached, true);
   assert.equal(again.result.stdout.trim(), "2");
+});
+
+test("sample tests run a real compiled solution: one passes, one fails", { skip: !commandExists("g++") }, async () => {
+  const room = createRoom(
+    [
+      {
+        path: "A/sol.cpp",
+        content:
+          "#include <iostream>\nint main() { long long a, b; std::cin >> a >> b; std::cout << a + b << '\\n'; }\n",
+      },
+      { path: "A/1.in", content: "2 5\n" },
+      { path: "A/1.ans", content: "7\n" },
+      { path: "A/2.in", content: "10 20\n" },
+      { path: "A/2.ans", content: "31\n" },
+    ],
+    "A/sol.cpp"
+  );
+  const cases: TestCaseResultMessage[] = [];
+  const result = await runTestsInRoom(room, "Alice", { onCase: (message) => cases.push(message) });
+
+  assert.equal(result.status, "ok", result.output);
+  assert.match(result.output, /\[Tests by Alice: 1 of 2 passed\]/);
+  assert.deepEqual(
+    cases.map((message) => [message.case.name, message.case.verdict, message.case.stdout]),
+    [
+      ["1", "accepted", "7\n"],
+      ["2", "wrong_answer", "30\n"],
+    ]
+  );
+  assert.deepEqual(cases[1].case.firstDifference, {
+    kind: "different",
+    line: 1,
+    expectedLine: 1,
+    expected: "31",
+    actual: "30",
+  });
+  assert.equal(room.testRun?.state, "finished");
+  assert.equal(room.runHistory[0].summary, "1/2 passed");
 });
 
 test("runs Python with console stdin", { skip: !hasPython() }, async () => {

@@ -25,6 +25,8 @@ The server process runs as the unprivileged `node` user. The container entrypoin
 
 Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts`, `build.ts` (the compile step), `buildCache.ts`, `limits.ts`, `runQueue.ts`.
 
+A press of Run or Run tests is one job (`backend/src/runJob.ts`): one copy of the room's files in one workspace directory, and one slot of the run queue. A test run builds once and starts a separate jail for each test, all on that workspace, so a file one test writes is still there for the next; files are copied back to the room once, at the end. Between tests the job gives its slot to a room that is waiting and queues again behind it.
+
 ### Compile cache
 
 Running unchanged code again skips the compiler; the output then says `[Compile skipped: code unchanged since the last build]`, and the run record has `compileCached: true`.
@@ -43,7 +45,7 @@ The image precompiles `bits/stdc++.h` once, while it is built (`node dist/sandbo
 
 ## What is and is not verified
 
-Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox), and that a header precompiled by `buildPch.ts` is used by the runner's own compile command (real `g++`, outside the sandbox).
+Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), a test run (one build, one execution per test, giving the slot to a waiting room, with a fake executor; and with real `g++` outside the sandbox), when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox), and that a header precompiled by `buildPch.ts` is used by the runner's own compile command (real `g++`, outside the sandbox).
 
 Verified against nsjail's source: every command-line flag and configuration field used exists in nsjail 3.6.
 

@@ -230,6 +230,12 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       }
       break;
 
+    case "run_tests":
+      if (!isOptionalString(value.activeFilePath, path)) {
+        return invalid("Invalid activeFilePath");
+      }
+      break;
+
     case "update_console_input":
       if (!isString(value.consoleInput, limits.maxConsoleInputSize)) {
         return invalid("Console input is too large");

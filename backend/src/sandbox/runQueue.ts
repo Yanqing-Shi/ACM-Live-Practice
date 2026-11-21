@@ -12,13 +12,25 @@ export class RunQueueTimeoutError extends Error {
   }
 }
 
+export type AcquireOptions = {
+  /**
+   * False to wait as long as it takes. For a job that held a slot and gave it
+   * up between two steps so a waiting room could go first: it must not fail
+   * for having been polite.
+   */
+  timeout?: boolean;
+};
+
 export type RunQueue = {
   /**
    * Wait for a free slot. `onQueued` is called once, with the 1-based queue
    * position, only when the caller actually has to wait. The returned function
    * frees the slot and must be called exactly once.
    */
-  acquire: (onQueued?: (position: number) => void) => Promise<() => void>;
+  acquire: (
+    onQueued?: (position: number) => void,
+    options?: AcquireOptions
+  ) => Promise<() => void>;
   readonly active: number;
   readonly waiting: number;
 };
@@ -32,7 +44,7 @@ export function createRunQueue(options: {
   let active = 0;
   const waiters: Array<{
     start: (release: () => void) => void;
-    timer: ReturnType<typeof setTimeout>;
+    timer?: ReturnType<typeof setTimeout>;
   }> = [];
 
   function createRelease(): () => void {
@@ -63,7 +75,7 @@ export function createRunQueue(options: {
     get waiting() {
       return waiters.length;
     },
-    acquire(onQueued) {
+    acquire(onQueued, { timeout = true } = {}) {
       if (active < options.maxConcurrent) {
         active += 1;
         return Promise.resolve(createRelease());
@@ -74,17 +86,18 @@ export function createRunQueue(options: {
       }
 
       return new Promise((resolve, reject) => {
-        const waiter = {
-          start: resolve,
-          timer: setTimeout(() => {
+        const waiter: (typeof waiters)[number] = { start: resolve };
+
+        if (timeout) {
+          waiter.timer = setTimeout(() => {
             const index = waiters.indexOf(waiter);
 
             if (index >= 0) {
               waiters.splice(index, 1);
               reject(new RunQueueTimeoutError());
             }
-          }, options.queueTimeoutMs),
-        };
+          }, options.queueTimeoutMs);
+        }
 
         waiters.push(waiter);
         onQueued?.(waiters.length);

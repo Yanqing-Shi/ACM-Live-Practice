@@ -5,8 +5,13 @@ import os from "os";
 import path from "path";
 import test, { after } from "node:test";
 import WebSocket from "ws";
+import { SERVER_CAPABILITIES } from "./capabilities";
 import { createRateLimiter } from "./rateLimit";
+import type { RunnerDeps } from "./runJob";
 import { getDefaultBuildCache } from "./sandbox/buildCache";
+import type { Executor } from "./sandbox/executor";
+import { loadRunnerLimits } from "./sandbox/limits";
+import { createRunQueue } from "./sandbox/runQueue";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
   ClientMessage,
@@ -16,6 +21,7 @@ import type {
   RunResultMessage,
   ServerMessage,
   SessionMessage,
+  TestCaseResultMessage,
 } from "./types";
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-server-test-"));
@@ -47,7 +53,7 @@ async function withServer(
     icpc: IcpcServer;
     connect: () => Promise<TestClient>;
     createRoom: () => Promise<string>;
-    join: (roomId: string, userName: string, sessionToken?: string) => Promise<{
+    join: (roomId: string, userName: string, sessionToken?: string, caps?: string[]) => Promise<{
       client: TestClient;
       token: string;
       state: RoomStateMessage;
@@ -164,10 +170,11 @@ async function withServer(
     return ((await response.json()) as { roomId: string }).roomId;
   }
 
-  async function join(roomId: string, userName: string, sessionToken?: string) {
+  /** Without `caps` the client announces nothing, like one from before the handshake. */
+  async function join(roomId: string, userName: string, sessionToken?: string, caps?: string[]) {
     const client = await connect();
 
-    client.send({ type: "join_room", roomId, userName, sessionToken });
+    client.send({ type: "join_room", roomId, userName, sessionToken, ...(caps ? { caps } : {}) });
 
     const session = await client.next<SessionMessage>(
       (message) => message.type === "session",
@@ -494,7 +501,9 @@ test("the handshake: clients may announce features; old and new clients both joi
       "session"
     );
 
-    assert.deepEqual(session.caps, []);
+    // The server lists what it supports, never names it does not know.
+    assert.deepEqual(session.caps, [...SERVER_CAPABILITIES]);
+    assert.equal(session.caps?.includes("a-feature-from-the-future" as never), false);
     await modern.state((state) => state.members.includes("Modern"));
 
     // A malformed announcement is refused like any other malformed message.
@@ -597,6 +606,171 @@ test("a room's compiled programs are deleted when the room unloads", { skip: !ha
 
     assert.equal(icpc.rooms[roomId], undefined, "the room unloaded");
     assert.deepEqual(fs.readdirSync(cacheRoot), []);
+  });
+});
+
+/** A runner that starts no process: every program prints the sum of the numbers it reads. */
+function summingRunner(): RunnerDeps {
+  const limits = loadRunnerLimits({});
+  const executor: Executor = {
+    mode: "nsjail",
+    sandboxed: true,
+    paths: () => ({ ws: "/box", build: "/build" }),
+    exec: async (req) => ({
+      stdout: `${(req.stdin || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .reduce((total, value) => total + Number(value), 0)}\n`,
+      stderr: "",
+      exitCode: 0,
+      signal: null,
+      verdict: "ok",
+      wallTimeMs: 5,
+      cpuTimeMs: 3,
+      memoryKb: 1024,
+      outputTruncated: false,
+    }),
+  };
+
+  return { executor, limits, queue: createRunQueue(limits), workDir: dataDir, buildCache: null };
+}
+
+const sampleFiles = [
+  { path: "A/sol.py", content: "print(sum(map(int, input().split())))\n" },
+  { path: "A/1.in", content: "1 2\n" },
+  { path: "A/1.ans", content: "3\n" },
+  { path: "A/2.in", content: "2 2\n" },
+  { path: "A/2.ans", content: "5\n" },
+];
+
+const isFinalResult = (message: ServerMessage) =>
+  message.type === "run_result" && message.status !== "queued" && message.status !== "running";
+
+test("only the controller can run the tests", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests"]);
+
+    for (const file of sampleFiles) alice.client.send({ type: "create_file", ...file });
+    await bob.client.state((state) => state.files.length === sampleFiles.length);
+
+    bob.client.send({ type: "run_tests", activeFilePath: "A/sol.py" });
+
+    const error = await bob.client.error();
+
+    assert.equal(error.code, "not_controller");
+    assert.equal(error.message, "Only controller can run tests");
+    assert.equal(bob.client.messages.some((message) => message.type === "test_case_result"), false);
+  });
+});
+
+test("everyone with the tests feature sees each test finish; older clients get the summary", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests"]);
+    // Carol's client announced nothing: it predates the feature.
+    const carol = await join(roomId, "Carol");
+
+    for (const file of sampleFiles) alice.client.send({ type: "create_file", ...file });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await carol.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "run_tests", activeFilePath: "A/sol.py" });
+
+    // The room shows the run, and its solution as the active file, as it starts.
+    const started = await carol.client.state((state) => state.running);
+
+    assert.equal(started.activeFilePath, "A/sol.py");
+    assert.equal(started.testRun?.state, "running");
+    assert.equal(started.testRun?.total, 2);
+    assert.deepEqual(started.testRun?.cases, []);
+
+    for (const member of [alice, bob]) {
+      const first = await member.client.next<TestCaseResultMessage>(
+        (message) => message.type === "test_case_result",
+        "the first test"
+      );
+      const second = await member.client.next<TestCaseResultMessage>(
+        (message) => message.type === "test_case_result",
+        "the second test"
+      );
+
+      assert.deepEqual(
+        [first.index, first.total, first.case.name, first.case.verdict],
+        [0, 2, "1", "accepted"]
+      );
+      assert.deepEqual(
+        [second.index, second.case.name, second.case.verdict, second.case.firstDifference?.actual],
+        [1, "2", "wrong_answer", "4"]
+      );
+      assert.equal(first.runId, started.testRun?.id);
+
+      // The summary comes after the tests.
+      const result = await member.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+      assert.equal(result.status, "ok");
+      assert.equal(result.kind, "tests");
+    }
+
+    const summary = await carol.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(summary.status, "ok");
+    assert.match(summary.output, /^\[Tests by Alice: 1 of 2 passed\]/);
+    assert.match(summary.output, /Line 1: expected "5", found "4"\./);
+
+    const finished = await carol.client.state((state) => !state.running);
+
+    assert.equal(finished.testRun?.state, "finished");
+    assert.deepEqual([finished.testRun?.passed, finished.testRun?.total], [1, 2]);
+    assert.deepEqual(
+      finished.testRun?.cases.map((testCase) => testCase.verdict),
+      ["accepted", "wrong_answer"]
+    );
+    assert.equal(finished.runHistory.length, 1);
+    assert.equal(finished.runHistory[0].kind, "tests");
+    assert.equal(finished.runHistory[0].summary, "1/2 passed");
+    assert.equal(
+      carol.client.messages.some((message) => message.type === "test_case_result"),
+      false,
+      "a client without the feature is sent none of its messages"
+    );
+
+    // Whoever joins later finds the latest results in the room state.
+    const dave = await join(roomId, "Dave", undefined, ["tests"]);
+
+    assert.equal(dave.state.testRun?.id, started.testRun?.id);
+    assert.equal(dave.state.testRun?.cases[1].firstDifference?.expected, "5");
+  });
+});
+
+test("without tests, only the sender is told why, and nothing changes", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests"]);
+
+    alice.client.send({ type: "create_file", path: "B/sol.py", content: "print(1)\n" });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await bob.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "run_tests", activeFilePath: "B/sol.py" });
+
+    const refused = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(refused.status, "rejected");
+    assert.equal(refused.kind, "tests");
+    assert.match(refused.output, /No tests next to B\/sol\.py\. Add tests to B: 1\.in/);
+    assert.deepEqual(await bob.client.quiet(), []);
+
+    // The active file did not move to the file that could not be tested.
+    bob.client.send({ type: "request_control" });
+
+    const state = await alice.client.state((message) => message.controlRequests.includes("Bob"));
+
+    assert.equal(state.activeFilePath, "notes.txt");
+    assert.equal(state.testRun, undefined);
   });
 });
 

@@ -1,0 +1,393 @@
+// A job: everything one press of Run (or Run tests) needs from the runner.
+// It owns the room's files as they were when it started, one workspace
+// directory on disk, and one slot of the run queue for its whole length, so
+// a recipe can build once and execute many times. Recipes (`runCodeInRoom`,
+// the test run) decide what to build, what to execute and what to report.
+import fs from "fs";
+import os from "os";
+import path from "path";
+import { ROOM_LIMITS } from "./limits";
+import { getDefaultExecutor, isKotlinEnabled } from "./sandbox";
+import { buildProgram, type BuildOutcome, type BuiltProgram } from "./sandbox/build";
+import {
+  dropRoomFromDefaultCache,
+  getDefaultBuildCache,
+  type BuildCache,
+} from "./sandbox/buildCache";
+import type { ExecResult, Executor } from "./sandbox/executor";
+import { getLanguageFromPath, type SupportedLanguage } from "./sandbox/languages";
+import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
+import {
+  createRunQueue,
+  RunQueueFullError,
+  RunQueueTimeoutError,
+  type RunQueue,
+} from "./sandbox/runQueue";
+import type { FileItem, Room, RunRecord, RunResultMessage } from "./types";
+import {
+  mergeSyncedFilesIntoRoom,
+  scanWorkspace,
+  workspacePathToDiskPath,
+  writeWorkspaceToDisk,
+} from "./workspace";
+
+const MAX_RUN_HISTORY = 50;
+
+export type RunnerDeps = {
+  executor?: Executor;
+  limits?: RunnerLimits;
+  queue?: RunQueue;
+  /** Parent directory for per-job scratch directories. */
+  workDir?: string;
+  /**
+   * Keeps compiled programs between runs of a room. Defaults to the
+   * process-wide cache; `null` compiles every time.
+   */
+  buildCache?: BuildCache | null;
+};
+
+/** `RunnerDeps` with every default filled in. */
+export type Runner = {
+  executor: Executor;
+  limits: RunnerLimits;
+  queue: RunQueue;
+  workDir: string;
+  buildCache: BuildCache | null;
+};
+
+let defaultLimits: RunnerLimits | null = null;
+let defaultQueue: RunQueue | null = null;
+
+function getDefaultLimits(): RunnerLimits {
+  if (!defaultLimits) {
+    defaultLimits = loadRunnerLimits();
+  }
+
+  return defaultLimits;
+}
+
+function getDefaultQueue(limits: RunnerLimits): RunQueue {
+  if (!defaultQueue) {
+    defaultQueue = createRunQueue(limits);
+  }
+
+  return defaultQueue;
+}
+
+export function resolveRunner(deps: RunnerDeps = {}): Runner {
+  const limits = deps.limits || getDefaultLimits();
+
+  return {
+    executor: deps.executor || getDefaultExecutor(),
+    limits,
+    queue: deps.queue || getDefaultQueue(limits),
+    workDir: deps.workDir || process.env.RUNNER_WORK_DIR || os.tmpdir(),
+    buildCache: deps.buildCache === undefined ? getDefaultBuildCache() : deps.buildCache,
+  };
+}
+
+/** Delete the compiled programs kept for a room. Call when the room unloads. */
+export function forgetRoomBuilds(room: Room, deps: RunnerDeps = {}): void {
+  if (deps.buildCache === undefined) {
+    dropRoomFromDefaultCache(room);
+  } else {
+    deps.buildCache?.dropRoom(room);
+  }
+}
+
+/** The language `sourcePath` is built with, or an error to show the person. */
+export function languageFor(sourcePath: string, executor: Executor): SupportedLanguage {
+  const language = getLanguageFromPath(sourcePath);
+
+  if (!language) {
+    throw new Error("Only C, C++, Python, Java, and Kotlin files can be run for now");
+  }
+
+  if (language === "kotlin" && !isKotlinEnabled(executor)) {
+    throw new Error("Kotlin is not enabled on this server");
+  }
+
+  return language;
+}
+
+export function createId(prefix: string): string {
+  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+/** A copy of the room's files, to work on while the room moves on. */
+export function snapshotFiles(room: Room): FileItem[] {
+  return room.files.map((file) => ({ ...file }));
+}
+
+function clipForHistory(value: string, maxLength: number): string {
+  if (value.length <= maxLength) {
+    return value;
+  }
+
+  return `${value.slice(0, maxLength)}\n[... truncated for history]\n`;
+}
+
+/** Add a finished job to the room's run history, keeping the newest 50. */
+export function appendRunRecord(room: Room, record: Omit<RunRecord, "id">): void {
+  const keep = ROOM_LIMITS.storedRunOutputSize;
+
+  // History is sent to every member with each room update, so it keeps a
+  // shorter copy of the output than the live result that was just shown.
+  room.runHistory.push({
+    id: createId("run"),
+    ...record,
+    output: clipForHistory(record.output, keep * 2),
+    stdout: clipForHistory(record.stdout, keep),
+    stderr: clipForHistory(record.stderr, keep),
+    stdinContent: clipForHistory(record.stdinContent, keep),
+  });
+
+  if (room.runHistory.length > MAX_RUN_HISTORY) {
+    room.runHistory = room.runHistory.slice(-MAX_RUN_HISTORY);
+  }
+}
+
+/** A `run_result` for a job that is waiting or working; it has no outcome yet. */
+export function progressResult(
+  userName: string,
+  status: "queued" | "running",
+  output: string,
+  kind?: "tests"
+): RunResultMessage {
+  return {
+    type: "run_result",
+    output,
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    timedOut: false,
+    runner: userName,
+    status,
+    ...(kind ? { kind } : {}),
+  };
+}
+
+export function rejectedResult(
+  userName: string,
+  reason: string,
+  kind?: "tests"
+): RunResultMessage {
+  return {
+    type: "run_result",
+    output: `[Run rejected]\n${reason}\n`,
+    stdout: "",
+    stderr: "",
+    exitCode: null,
+    timedOut: false,
+    runner: userName,
+    status: "rejected",
+    ...(kind ? { kind } : {}),
+  };
+}
+
+/** Thrown by `Job.execute` once the job's signal has fired. */
+export class JobAbortedError extends Error {
+  constructor() {
+    super("The run was stopped.");
+    this.name = "JobAbortedError";
+  }
+}
+
+export type Job = {
+  readonly room: Room;
+  readonly userName: string;
+  readonly executor: Executor;
+  readonly limits: RunnerLimits;
+  /** The room's files when the job was started. Every step works on these. */
+  readonly files: readonly FileItem[];
+  /** When the job got its queue slot. */
+  readonly startedAt: string;
+  /**
+   * Fires when the job should stop. Recipes check it between steps, and
+   * `execute` refuses to start a new execution once it has fired. (Stopping
+   * an execution that is already running needs the executor's help: B4.)
+   */
+  readonly signal: AbortSignal;
+  /** Tell everyone how the job is getting on, as a "running" `run_result`. */
+  progress(output: string): void;
+  /**
+   * Compile a source file, or reuse the room's kept build of it. Programs
+   * built here are released when the job ends.
+   */
+  build(sourcePath: string, language: SupportedLanguage): Promise<BuildOutcome>;
+  /**
+   * Run a built program once, in the job's workspace, with the workspace
+   * folder `dir` ("" or "." for the top) as its working directory.
+   */
+  execute(program: BuiltProgram, options: { dir: string; stdin: string }): Promise<ExecResult>;
+  /**
+   * Between two executions: when another room is waiting for a runner, give
+   * this job's slot to it and queue again behind it. Rooms keep their order,
+   * and a long job cannot hold a runner while others wait.
+   */
+  yieldSlot(): Promise<void>;
+  /**
+   * Copy the files the job's programs wrote back into the room. Call once,
+   * at the end. Returns true when something could not be copied back.
+   */
+  syncBack(): { incomplete: boolean };
+};
+
+export type JobOptions = {
+  room: Room;
+  userName: string;
+  /** What the job works on; a snapshot of the room's files now when omitted. */
+  files?: readonly FileItem[];
+  /** Receives the job's "queued" and "running" results. */
+  onProgress?: (message: RunResultMessage) => void;
+  /** Set on every result the job reports itself. */
+  kind?: "tests";
+  /** Stops the job; see `Job.signal`. */
+  signal?: AbortSignal;
+};
+
+export type JobOutcome<T> =
+  | { ok: true; value: T }
+  /** The queue was full or the wait for a runner timed out. */
+  | { ok: false; reason: string };
+
+/**
+ * Wait for a runner, prepare the job's workspace and run the recipe in it.
+ * Whatever the recipe does, the slot, the workspace and the programs it
+ * built are released afterwards.
+ */
+export async function runJob<T>(
+  runner: Runner,
+  options: JobOptions,
+  recipe: (job: Job) => Promise<T>
+): Promise<JobOutcome<T>> {
+  const { room, userName, kind } = options;
+  const { executor, limits, queue } = runner;
+  // Everything the job uses is captured now, so edits made while it waits in
+  // the queue or executes cannot change what is being run.
+  const files = options.files ?? snapshotFiles(room);
+  const signal = options.signal ?? new AbortController().signal;
+  const report = options.onProgress ?? (() => {});
+  let release: (() => void) | null;
+
+  try {
+    release = await queue.acquire((position) => {
+      report(
+        progressResult(
+          userName,
+          "queued",
+          `[Queued, position ${position}]\nWaiting for a free runner...\n`,
+          kind
+        )
+      );
+    });
+  } catch (error) {
+    if (error instanceof RunQueueFullError || error instanceof RunQueueTimeoutError) {
+      return { ok: false, reason: error.message };
+    }
+
+    throw error;
+  }
+
+  const programs: BuiltProgram[] = [];
+  let jobDir = "";
+
+  try {
+    fs.mkdirSync(runner.workDir, { recursive: true });
+    jobDir = fs.mkdtempSync(path.join(runner.workDir, "icpc-run-"));
+
+    // Sources and anything the programs write live in ws/. Compiled output
+    // goes to build directories of their own, which running programs cannot
+    // modify and which are never copied back into the room.
+    const workspaceDir = path.join(jobDir, "ws");
+    const logDir = jobDir;
+
+    fs.mkdirSync(workspaceDir);
+    writeWorkspaceToDisk(workspaceDir, [...files]);
+
+    const job: Job = {
+      room,
+      userName,
+      executor,
+      limits,
+      files,
+      startedAt: new Date().toISOString(),
+      signal,
+
+      progress(output) {
+        report(progressResult(userName, "running", output, kind));
+      },
+
+      async build(sourcePath, language) {
+        const outcome = await buildProgram({
+          executor,
+          limits,
+          language,
+          sourcePath,
+          files,
+          workspaceDir,
+          jobDir,
+          cache: runner.buildCache ? { store: runner.buildCache, room } : undefined,
+        });
+
+        if (outcome.ok) programs.push(outcome.program);
+
+        return outcome;
+      },
+
+      async execute(program, { dir, stdin }) {
+        if (signal.aborted) throw new JobAbortedError();
+
+        const top = dir === "" || dir === ".";
+
+        fs.mkdirSync(top ? workspaceDir : workspacePathToDiskPath(workspaceDir, dir), {
+          recursive: true,
+        });
+
+        const view = executor.paths({ workspaceDir, buildDir: program.buildDir });
+        // Inside the sandbox paths are always POSIX; on the host they follow the OS.
+        const join = executor.sandboxed ? path.posix.join : path.join;
+
+        return executor.exec({
+          step: "run",
+          argv: program.run.argv,
+          env: program.run.env,
+          cwd: top ? view.ws : join(view.ws, ...dir.split("/")),
+          stdin,
+          limits: limits.run,
+          workspaceDir,
+          buildDir: program.buildDir,
+          logDir,
+        });
+      },
+
+      async yieldSlot() {
+        if (!release || queue.waiting === 0) return;
+
+        // The slot goes straight to the first room in line, and this job
+        // queues behind the others. It already waited its turn once, so it
+        // is not timed out now.
+        release();
+        release = null;
+        release = await queue.acquire(undefined, { timeout: false });
+      },
+
+      syncBack() {
+        const scan = scanWorkspace(workspaceDir);
+        const rejected = mergeSyncedFilesIntoRoom(room, scan.files, [...files]);
+
+        return { incomplete: scan.skipped || rejected > 0 };
+      },
+    };
+
+    return { ok: true, value: await recipe(job) };
+  } finally {
+    for (const program of programs) program.release();
+
+    release?.();
+
+    if (jobDir) {
+      fs.rmSync(jobDir, { recursive: true, force: true });
+    }
+  }
+}

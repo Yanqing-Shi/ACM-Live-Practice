@@ -1,7 +1,7 @@
 import type { Capability, ClientDescription } from "./protocol";
 
 /** Optional features this server supports, announced in `session.caps`. */
-export const SERVER_CAPABILITIES: readonly Capability[] = [];
+export const SERVER_CAPABILITIES: readonly Capability[] = ["tests"];
 
 const KNOWN = new Set<string>(SERVER_CAPABILITIES);
 

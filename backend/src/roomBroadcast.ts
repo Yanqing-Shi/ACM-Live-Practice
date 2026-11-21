@@ -45,6 +45,7 @@ export function buildRoomStateMessage(
     contest: room.contest,
     running: room.runInProgress === true,
     serverTime: new Date().toISOString(),
+    ...(room.testRun ? { testRun: room.testRun } : {}),
   };
 }
 

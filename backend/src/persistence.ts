@@ -5,7 +5,7 @@ import { createDefaultRoom } from "./roomActions";
 import { sanitizeMembers } from "./session";
 import type { Room, RunRecord, RunStatus } from "./types";
 
-type PersistedRoom = Omit<Room, "clients" | "auditEvents" | "runInProgress"> & {
+type PersistedRoom = Omit<Room, "clients" | "auditEvents" | "runInProgress" | "testRun"> & {
   savedAt: string;
 };
 
@@ -90,14 +90,31 @@ const RUN_STATUSES: readonly RunStatus[] = [
   "system_error",
 ];
 
+const MAX_RUN_SUMMARY_LENGTH = 200;
+
 /** Copy the optional verdict fields of a run record when they are well-formed. */
 export function sanitizeRunExtras(
   item: Partial<RunRecord>
 ): Pick<
   RunRecord,
-  "status" | "cpuTimeMs" | "wallTimeMs" | "memoryKb" | "outputTruncated" | "compileCached"
+  | "status"
+  | "cpuTimeMs"
+  | "wallTimeMs"
+  | "memoryKb"
+  | "outputTruncated"
+  | "compileCached"
+  | "kind"
+  | "summary"
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
+
+  if (item.kind === "tests") {
+    extras.kind = "tests";
+  }
+
+  if (typeof item.summary === "string") {
+    extras.summary = item.summary.slice(0, MAX_RUN_SUMMARY_LENGTH);
+  }
 
   if (RUN_STATUSES.includes(item.status as RunStatus)) {
     extras.status = item.status;

@@ -207,6 +207,53 @@ test("compileCached survives saving and snapshot import; a malformed value is dr
   assert.equal("compileCached" in restored.runHistory[1], false);
 });
 
+test("a test run's history entry keeps its kind and summary; the live results are not saved", () => {
+  const roomId = uniqueRoomId("test-run");
+  const room = createDefaultRoom();
+  const malformed = { ...createRunRecord({ id: "run-2" }), kind: "stress", summary: 3 };
+
+  room.runHistory = [
+    createRunRecord({ kind: "tests", summary: "3/4 passed" }),
+    malformed as unknown as RunRecord,
+  ];
+  room.testRun = {
+    id: "tests_1",
+    runner: "Alice",
+    solutionPath: "src/main.py",
+    startedAt: "2026-05-15T00:00:00.000Z",
+    state: "finished",
+    passed: 0,
+    total: 0,
+    cases: [],
+  };
+
+  try {
+    saveRoomToDisk(roomId, room);
+
+    const saved = fs.readFileSync(roomFilePath(roomId), "utf8");
+    const loaded = loadRoomFromDisk(roomId) as Room;
+
+    assert.equal(saved.includes("tests_1"), false, "test results stay in memory");
+    assert.equal(loaded.testRun, undefined);
+    assert.equal(loaded.runHistory[0].kind, "tests");
+    assert.equal(loaded.runHistory[0].summary, "3/4 passed");
+    assert.equal("kind" in loaded.runHistory[1], false);
+    assert.equal("summary" in loaded.runHistory[1], false);
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
+
+  const restored = createDefaultRoom();
+
+  restoreRoomFromSnapshot(restored, {
+    files: [],
+    runHistory: JSON.parse(JSON.stringify(room.runHistory)),
+  });
+  assert.equal(restored.runHistory[0].kind, "tests");
+  assert.equal(restored.runHistory[0].summary, "3/4 passed");
+  assert.equal("kind" in restored.runHistory[1], false);
+});
+
 test("persisted room saves and loads state without auditEvents", () => {
   const roomId = uniqueRoomId("persist");
   const room = createDefaultRoom();

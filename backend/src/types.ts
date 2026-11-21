@@ -6,6 +6,7 @@ import type {
   FileItem,
   RunRecord,
   StdinMode,
+  TestRun,
 } from "./protocol";
 
 export * from "./protocol";
@@ -71,4 +72,6 @@ export type Room = {
   contest: ContestState;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;
+  /** Runtime only: the latest test run, for members who join after it. */
+  testRun?: TestRun;
 };

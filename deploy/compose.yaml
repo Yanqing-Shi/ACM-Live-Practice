@@ -9,6 +9,10 @@
 
 services:
   app:
+    # The name the build is tagged with. CI builds this tag with layer caching
+    # (.github/workflows/ci.yml), so compose runs that image instead of
+    # building it again.
+    image: icpc-live:local
     build:
       context: ..
       dockerfile: Dockerfile

@@ -11,12 +11,13 @@ import { createRunQueue } from "./runQueue";
 
 // These tests run hostile programs against the real sandbox. They only make
 // sense inside the deployment container, where nsjail and a delegated cgroup
-// exist:
+// exist, started through its entrypoint like the server (`run`, not `exec`):
 //
-//   docker compose -f deploy/compose.yaml exec app \
+//   docker compose -f deploy/compose.yaml run --rm app \
 //     node --test dist/sandbox/sandbox.integration.test.js
 //
-// Everywhere else (development machines, CI) they are skipped.
+// The CI `sandbox` job runs them that way. Everywhere else (development
+// machines, the other CI jobs) they are skipped.
 const enabled = process.env.RUNNER_MODE === "nsjail";
 const options = { skip: !enabled, timeout: 120_000 };
 

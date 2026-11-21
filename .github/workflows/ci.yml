@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Lets a branch be tested without opening a pull request.
+  workflow_dispatch:
 
 jobs:
   test:
@@ -42,12 +44,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-      # Builds the server and web app, then drives them with real browsers.
-      # Code runs with RUNNER_MODE=direct here; the sandbox itself is covered
-      # by backend/src/sandbox/sandbox.integration.test.ts inside the container.
-      - name: Run end-to-end test
+      - name: Install Chromium, Firefox and WebKit
+        run: npx playwright install --with-deps chromium firefox webkit
+      # Builds the server and web app, then drives them with each of the three
+      # browsers in turn. Code runs with RUNNER_MODE=direct here; the sandbox
+      # itself is covered by the `sandbox` job below, inside the container.
+      - name: Run end-to-end tests
         run: npm run test:e2e
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -73,3 +75,73 @@ jobs:
       # editors and commands. Runs under xvfb, so no display is needed.
       - name: Run the extension inside VS Code
         run: npm --prefix vscode-extension run test:vscode
+
+  sandbox:
+    name: Sandbox in the real container
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Ubuntu 24.04 restricts unprivileged user namespaces with AppArmor.
+      # nsjail runs as the container's unprivileged `node` user and needs them.
+      - name: Allow unprivileged user namespaces
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - uses: actions/checkout@v4
+      # For the smoke test below, which uses Node 22's built-in WebSocket.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: docker/setup-buildx-action@v3
+      # Layers are cached between runs, so only what changed is rebuilt. The
+      # tag is the `image:` of the app service in deploy/compose.yaml, so the
+      # compose commands below use this image instead of building their own.
+      - name: Build the image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          tags: icpc-live:local
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      # `run`, not `exec`: the suite starts through the container's entrypoint,
+      # so it runs as the unprivileged user inside the delegated cgroup, like
+      # the server. Hostile programs: fork bomb, memory, output, network,
+      # host files, symlinks, file size, seccomp (docs/sandbox.md).
+      - name: Hostile-program suite in the container
+        id: suite
+        run: |
+          set -o pipefail
+          docker compose -f deploy/compose.yaml run --rm -T app \
+            node --test dist/sandbox/sandbox.integration.test.js 2>&1 | tee sandbox-output.log
+      - name: Report failing sandbox tests
+        if: failure() && steps.suite.outcome == 'failure'
+        run: node .github/scripts/report-failures.mjs sandbox-output.log
+      # The server checks below run even when the suite failed, so one run
+      # shows as much as possible. The health check runs every 30 s, so being
+      # healthy takes about that long.
+      - name: Start the server
+        id: server
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: docker compose -f deploy/compose.yaml up -d --wait --wait-timeout 120
+      - name: Check that the server runs code in the sandbox
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        run: |
+          set -o pipefail
+          curl -fsS http://127.0.0.1:3001/health/runners | tee runners.json
+          echo
+          if ! jq -e '.executor.sandboxed == true' runners.json > /dev/null; then
+            echo '::error title=Sandbox not active::/health/runners does not report "sandboxed": true'
+            exit 1
+          fi
+      - name: Run a C++ program through HTTP and WebSocket
+        if: ${{ !cancelled() && steps.server.outcome == 'success' }}
+        run: node .github/scripts/sandbox-smoke.mjs http://127.0.0.1:3001 --expect-sandbox
+      - name: Container state and logs
+        if: failure()
+        run: |
+          docker compose -f deploy/compose.yaml ps --all
+          docker compose -f deploy/compose.yaml logs --no-color --timestamps

@@ -14,16 +14,16 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. |
 | Contest clock | Done. Any length from 1 minute to 30 days; any member can set, start, end and reset it. |
 | Runner | Reworked behind an executor interface with output caps, a run queue, and verdicts. |
-| Sandbox (nsjail) | **Written, not yet run.** See below. |
-| Deployment | Docker Compose + Caddy files written. **Never built.** |
-| VS Code extension | Rebuilt in 0.2.0 (now 0.2.3): the room opens as the window's folder in the Explorer. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. |
-| CI | Runs on every pull request and on pushes to `main`: unit tests, end-to-end tests in Chromium, and the extension inside a real VS Code. Green since 2026-11-16. |
+| Sandbox (nsjail) | **Written, not yet run.** A CI job that runs its hostile-program suite in the real container exists but has not run yet. See below. |
+| Deployment | Docker Compose + Caddy files written; the image is based on Debian trixie (GCC 14, Python 3.13, OpenJDK 21). **Never built**; the CI sandbox job builds the image once it runs. |
+| VS Code extension | Rebuilt in 0.2.0 (now 0.2.3): the room opens as the window's folder in the Explorer. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. A tag `v<version>` publishes the `.vsix` as a GitHub Release (workflow written; no release yet). |
+| CI | Runs on every pull request and on pushes to `main`, and by hand on any branch: unit tests, end-to-end tests in Chromium, Firefox and WebKit, and the extension inside a real VS Code. Green since 2026-11-16 with Chromium only; Firefox, WebKit and a fourth job, the sandbox in the real container, have not run in CI yet. |
 
 ## Not verified yet
 
 These are the things to check before relying on them:
 
-1. **The sandbox and the Docker image.** Docker was not available where this was built. Follow the checklist in [docs/sandbox.md](./docs/sandbox.md). Until it passes, code execution is effectively unsandboxed.
+1. **The sandbox and the Docker image.** Docker was not available where this was built. The CI `sandbox` job builds the image, runs the hostile-program suite in it, and runs one program through the started server; it exists but has not run yet. Follow the checklist in [docs/sandbox.md](./docs/sandbox.md). Until it passes, code execution is effectively unsandboxed.
 2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run and Join Room are tested inside VS Code 1.146 on Linux. Not covered: the input prompts and menus, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
 3. **Tunnels.** Cloudflare Quick Tunnel and Tailscale Funnel are documented as free hosting options but have not been tried with this app.
 4. **Java and Kotlin runs.** Their tests are skipped on machines without `javac` / `kotlinc`, including the one this was built on. GitHub's Ubuntu runners list both compilers in their installed software, so CI should run these tests (outside the sandbox) rather than skip them. Not confirmed: the job log, visible only to the repository owner, says which. Running them inside the sandbox is part of item 1.

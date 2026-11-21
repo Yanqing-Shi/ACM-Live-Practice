@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- build the server and the web app ---------------------------------------
-FROM node:22-bookworm-slim AS build
+FROM node:22-trixie-slim AS build
 
 WORKDIR /app
 
@@ -15,7 +15,7 @@ COPY web web
 RUN npm run build
 
 # --- build nsjail, the sandbox that runs submitted code -----------------------
-FROM debian:bookworm-slim AS nsjail
+FROM debian:trixie-slim AS nsjail
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
@@ -28,7 +28,7 @@ RUN git clone --depth 1 --branch 3.6 --recurse-submodules --shallow-submodules \
   && make -C /nsjail
 
 # --- runtime image ------------------------------------------------------------
-FROM node:22-bookworm-slim
+FROM node:22-trixie-slim
 
 # Compilers and interpreters for contest code, plus nsjail's runtime libraries.
 RUN apt-get update \
@@ -36,8 +36,8 @@ RUN apt-get update \
     build-essential \
     ca-certificates \
     libnl-route-3-200 \
-    libprotobuf32 \
-    openjdk-17-jdk-headless \
+    libprotobuf32t64 \
+    openjdk-21-jdk-headless \
     python3 \
     util-linux \
   && rm -rf /var/lib/apt/lists/*

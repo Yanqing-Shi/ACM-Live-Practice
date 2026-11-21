@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
+- Each version's `.vsix` is published on the project's GitHub Releases page, so it no longer has to be built or passed around by hand.
 
 ## 0.2.3
 

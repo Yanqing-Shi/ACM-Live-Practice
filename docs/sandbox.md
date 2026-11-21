@@ -23,6 +23,8 @@ Verdicts (`time_limit`, `memory_limit`, `output_limit`, `runtime_error`) are der
 
 The server process runs as the unprivileged `node` user. The container entrypoint (`backend/sandbox/entrypoint.sh`) runs as root only to delegate a cgroup subtree to that user, then drops all privileges.
 
+The compilers and interpreters come from the image, which is based on Debian trixie (`node:22-trixie-slim`): GCC 14, Python 3.13 and OpenJDK 21, plus Kotlin when it is built in.
+
 Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts`, `limits.ts`, `runQueue.ts`.
 
 ## What is and is not verified
@@ -30,6 +32,8 @@ Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor
 Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, and the runner's behaviour for each verdict (with a fake executor).
 
 Verified against nsjail's source: every command-line flag and configuration field used exists in nsjail 3.6.
+
+Written but not run yet: the `sandbox` job in `.github/workflows/ci.yml`. On GitHub's Ubuntu runners it builds the image, runs the suite below in the container, starts the server, checks that `/health/runners` reports `"sandboxed": true`, and runs one C++ program through HTTP and WebSocket (`.github/scripts/sandbox-smoke.mjs`). Until that job has passed, the list below stands.
 
 **Not verified: anything that needs nsjail actually running.** In particular:
 
@@ -41,11 +45,24 @@ Verified against nsjail's source: every command-line flag and configuration fiel
 
 ## Checklist for a new host
 
+On a host where `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` exists (Ubuntu 24.04, for example), AppArmor restricts the unprivileged user namespaces nsjail needs, because it runs as the unprivileged `node` user. Lift the restriction first, as the CI job does:
+
+```sh
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+Then:
+
 ```sh
 docker compose -f deploy/compose.yaml up -d --build
-docker compose -f deploy/compose.yaml exec app \
+docker compose -f deploy/compose.yaml run --rm app \
   node --test dist/sandbox/sandbox.integration.test.js
+node .github/scripts/sandbox-smoke.mjs http://127.0.0.1:3001 --expect-sandbox
 ```
+
+The suite runs with `run`, not `exec`. `run` starts a fresh container through the entrypoint (`backend/sandbox/entrypoint.sh`), so the tests run as the unprivileged `node` user inside the delegated cgroup, exactly like the server. `exec` would start them as root, outside that cgroup, which proves nothing about the server's setup.
+
+The last command needs Node 22 on the host. It runs one C++ program through the server's HTTP and WebSocket path, the way the web app does, and requires the CPU time and memory figures that only the sandbox reports.
 
 The suite runs real hostile programs and must pass completely:
 

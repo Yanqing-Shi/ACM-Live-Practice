@@ -23,6 +23,23 @@ function editorText(page: Page) {
   return page.locator(".editor-host .view-lines");
 }
 
+/**
+ * Puts text into the focused editor without Monaco's auto-closing brackets:
+ * each line is inserted whole, and Enter starts the next one (with Monaco's
+ * indentation, so the lines must not be indented themselves). Inserting
+ * several lines at once only works in Chromium: Firefox delivers inserted
+ * text as an input-method composition, and Monaco inserts a composition that
+ * contains a line break twice.
+ */
+async function insertLines(page: Page, text: string): Promise<void> {
+  const lines = text.split("\n");
+
+  for (const [index, line] of lines.entries()) {
+    if (line) await page.keyboard.insertText(line);
+    if (index < lines.length - 1) await page.keyboard.press("Enter");
+  }
+}
+
 test("three people join with one code, share a keyboard, run code and time a contest", async ({
   browser,
 }) => {
@@ -71,7 +88,8 @@ test("three people join with one code, share a keyboard, run code and time a con
   await expect(alice.getByText("You are editing")).toBeVisible();
 
   await alice.locator(".editor-host").click();
-  await alice.keyboard.insertText(
+  await insertLines(
+    alice,
     '#include <iostream>\nint main() { long long a, b; std::cin >> a >> b; std::cout << "sum=" << a + b << "\\n"; }\n'
   );
 
@@ -109,7 +127,7 @@ test("three people join with one code, share a keyboard, run code and time a con
   // What Alice typed is what Bob now edits.
   await bob.locator(".editor-host").click();
   await bob.keyboard.press("Control+End");
-  await bob.keyboard.insertText("// bob was here\n");
+  await insertLines(bob, "// bob was here\n");
   await expect(editorText(alice)).toContainText("bob was here");
   await expect(editorText(alice)).toContainText("sum=");
 

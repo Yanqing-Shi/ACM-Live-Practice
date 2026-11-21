@@ -6,6 +6,7 @@ import {
   initialRoomClientState,
   type LocalEditContext,
 } from "../state/roomReducer";
+import { readServerCaps, WEB_CLIENT } from "./capabilities";
 import { formatClock, formatDuration, getContestClock, parseDuration } from "./contest";
 import { editorLanguageForPath, isRunnablePath } from "./language";
 import {
@@ -650,5 +651,18 @@ describe("editor language", () => {
     expect(editorLanguageForPath("input.in")).toBe("plaintext");
     expect(isRunnablePath("A/main.cpp")).toBe(true);
     expect(isRunnablePath("input.in")).toBe(false);
+  });
+});
+
+describe("capability handshake", () => {
+  test("reads the server's feature list defensively", () => {
+    expect(readServerCaps(undefined)).toEqual([]);
+    expect(readServerCaps("tests")).toEqual([]);
+    expect(readServerCaps(["tests", 3, null, "stop"])).toEqual(["tests", "stop"]);
+  });
+
+  test("introduces itself as the web app", () => {
+    expect(WEB_CLIENT.app).toBe("web");
+    expect(typeof WEB_CLIENT.version).toBe("string");
   });
 });

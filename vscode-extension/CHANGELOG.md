@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
+
 ## 0.2.3
 
 - Without control, the Explorer's New File, New Folder, Rename and Delete are greyed out. Before, you could type a name and were only refused on confirming.

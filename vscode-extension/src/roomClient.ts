@@ -2,6 +2,8 @@
 // Node against the real server.
 import WebSocket from "ws";
 import type {
+  Capability,
+  ClientDescription,
   ClientMessage,
   ErrorCode,
   RoomStateMessage,
@@ -77,6 +79,10 @@ export type TokenStore = {
 
 export type RoomClientOptions = {
   tokens: TokenStore;
+  /** How this client introduces itself in `join_room`. */
+  client?: ClientDescription;
+  /** Optional protocol features this client understands. */
+  capabilities?: Capability[];
   reconnectDelaysMs?: number[];
   joinTimeoutMs?: number;
   requestTimeoutMs?: number;
@@ -110,6 +116,7 @@ export class RoomClient {
   private stateValue: RoomStateMessage | null = null;
   private statusValue: ClientStatus = "idle";
   private offsetMs = 0;
+  private serverCaps: ReadonlySet<string> = new Set();
   private wasEditable = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -158,6 +165,16 @@ export class RoomClient {
 
   get userName(): string {
     return this.identityValue?.userName || "";
+  }
+
+  /** Optional features the server listed when this connection joined. */
+  get serverCapabilities(): ReadonlySet<string> {
+    return this.serverCaps;
+  }
+
+  /** Whether the server supports an optional feature. */
+  can(cap: Capability): boolean {
+    return this.serverCaps.has(cap);
   }
 
   get state(): RoomStateMessage | null {
@@ -470,6 +487,8 @@ export class RoomClient {
           roomId: identity.roomId,
           userName: identity.userName,
           sessionToken: this.options.tokens.getToken(identity),
+          caps: this.options.capabilities ?? [],
+          ...(this.options.client ? { client: this.options.client } : {}),
         } satisfies ClientMessage)
       );
     });
@@ -525,6 +544,12 @@ export class RoomClient {
         userName: effect.session.userName,
       };
       this.options.tokens.saveToken(this.identityValue, effect.session.sessionToken);
+      // Servers before the handshake send no list: no optional features.
+      this.serverCaps = new Set(
+        Array.isArray(effect.session.caps)
+          ? effect.session.caps.filter((cap: unknown) => typeof cap === "string")
+          : []
+      );
       return;
     }
 

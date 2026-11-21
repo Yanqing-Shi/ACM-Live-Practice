@@ -467,6 +467,41 @@ test("any member can set and run the contest clock", async () => {
   });
 });
 
+test("the handshake: clients may announce features; old and new clients both join", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    // A client from before the handshake announces nothing and still joins.
+    const legacy = await join(roomId, "Legacy");
+
+    assert.equal(legacy.state.members.includes("Legacy"), true);
+
+    // A newer client announces itself and features this server may not know.
+    const modern = await connect();
+
+    modern.send({
+      type: "join_room",
+      roomId,
+      userName: "Modern",
+      caps: ["a-feature-from-the-future"],
+      client: { app: "test", version: "9.9.9" },
+    });
+
+    const session = await modern.next<SessionMessage>(
+      (message) => message.type === "session",
+      "session"
+    );
+
+    assert.deepEqual(session.caps, []);
+    await modern.state((state) => state.members.includes("Modern"));
+
+    // A malformed announcement is refused like any other malformed message.
+    const broken = await connect();
+
+    broken.send({ type: "join_room", roomId, userName: "Broken", caps: "everything" });
+    assert.equal((await broken.error()).code, "invalid_message");
+  });
+});
+
 test("malformed and oversized input is refused without breaking the connection", async () => {
   await withServer({}, async ({ createRoom, join }) => {
     const roomId = await createRoom();

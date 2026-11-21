@@ -6,10 +6,11 @@ import {
   resetContest,
   startContest,
 } from "./contestActions";
+import { describeClient, readCapabilities, SERVER_CAPABILITIES } from "./capabilities";
 import { appendAuditEvent } from "./events";
 import { ROOM_LIMITS } from "./limits";
 import { flushRoomSave, loadRoomFromDisk, queueRoomSave } from "./persistence";
-import { validateControllerAction } from "./permissions";
+import { checkMessagePermission } from "./permissions";
 import { clientAddress, createRateLimiter, type RateLimiter } from "./rateLimit";
 import {
   addClientToRoom,
@@ -353,7 +354,11 @@ export function registerRoomWebSocket(
       transferControlFromAbsentController(room);
     }
 
-    const addResult = addClientToRoom(room, { socket, userName });
+    const addResult = addClientToRoom(room, {
+      socket,
+      userName,
+      caps: readCapabilities(data.caps),
+    });
 
     if (!addResult.ok) {
       sendError(socket, addResult.error || "Could not join room", "name_taken");
@@ -367,9 +372,10 @@ export function registerRoomWebSocket(
       roomId,
       userName,
       sessionToken: claim.sessionToken,
+      caps: [...SERVER_CAPABILITIES],
     });
 
-    log(`[JOIN] ${userName} joined room ${roomId}`);
+    log(`[JOIN] ${userName} joined room ${roomId} (${describeClient(data.client)})`);
     broadcastRoomState(roomId);
   }
 
@@ -551,7 +557,7 @@ export function registerRoomWebSocket(
       sendToRoom(
         room,
         { type: "file_updated", path, content: data.content, updatedBy: userName },
-        socket
+        { except: socket }
       );
     },
 
@@ -568,7 +574,7 @@ export function registerRoomWebSocket(
           consoleInput: data.consoleInput,
           updatedBy: userName,
         },
-        socket
+        { except: socket }
       );
     },
 
@@ -706,14 +712,17 @@ export function registerRoomWebSocket(
       return;
     }
 
-    const permission = validateControllerAction(
+    const permission = checkMessagePermission(
       context.room,
       context.userName,
       data.type
     );
 
     if (!permission.ok) {
-      sendError(socket, permission.error, "not_controller");
+      if (permission.refusal === "error") {
+        sendError(socket, permission.error, "not_controller");
+      }
+
       return;
     }
 

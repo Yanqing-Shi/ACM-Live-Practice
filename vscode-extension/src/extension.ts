@@ -7,7 +7,7 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { RunRecord } from "./protocol";
+import type { ClientDescription, RunRecord } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -44,6 +44,8 @@ const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 
 let client: RoomClient;
 let registry: SessionRegistry;
+/** How this extension introduces itself to the server. */
+let clientDescription: ClientDescription | undefined;
 let output: vscode.OutputChannel;
 let lastControlRequestKey: string | null = null;
 let restoringText = false;
@@ -112,7 +114,8 @@ export type ExtensionApi = {
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
   registry = createSessionRegistry(context.globalState);
-  client = new RoomClient({ tokens: registry });
+  clientDescription = { app: "vscode", version: String(context.extension.packageJSON.version) };
+  client = new RoomClient({ tokens: registry, client: clientDescription });
   output = vscode.window.createOutputChannel("ICPC Live");
 
   roomProvider = new RoomFileSystemProvider(client);
@@ -402,7 +405,7 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
     return;
   }
 
-  const probe = new RoomClient({ tokens: registry });
+  const probe = new RoomClient({ tokens: registry, client: clientDescription });
   let joined: RoomIdentity;
 
   try {

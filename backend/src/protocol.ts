@@ -23,6 +23,29 @@ export type ContestState = {
 };
 
 // ---------------------------------------------------------------------------
+// Capabilities
+// ---------------------------------------------------------------------------
+
+/**
+ * Names of optional protocol features, so that clients and servers of
+ * different versions can work together. A client lists the features it
+ * understands in `join_room.caps`; the server lists the ones it supports in
+ * `session.caps`. A client sends a feature's messages only when the server
+ * listed it, and the server sends a feature's messages only to connections
+ * that listed it. Names the other side does not know are ignored.
+ *
+ * No optional feature exists yet; each one adds its name here.
+ */
+export type Capability = never;
+
+/** Which program is connecting, for the server's log. */
+export type ClientDescription = {
+  /** For example "web" or "vscode". */
+  app: string;
+  version: string;
+};
+
+// ---------------------------------------------------------------------------
 // Client -> server
 // ---------------------------------------------------------------------------
 
@@ -32,6 +55,10 @@ export type JoinRoomMessage = {
   userName: string;
   /** Token from an earlier `session` message; required to reuse a name. */
   sessionToken?: string;
+  /** Optional features this client understands. Older clients send none. */
+  caps?: Capability[];
+  /** Older clients send none. */
+  client?: ClientDescription;
 };
 
 export type LeaveRoomMessage = {
@@ -217,6 +244,8 @@ export type SessionMessage = {
   roomId: string;
   userName: string;
   sessionToken: string;
+  /** Optional features this server supports. Older servers send none. */
+  caps?: Capability[];
 };
 
 export type RoomStateMessage = {

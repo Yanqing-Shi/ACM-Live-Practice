@@ -98,6 +98,22 @@ function isOptionalSeq(value: unknown): boolean {
   );
 }
 
+function isOptionalNameList(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length <= 64 &&
+      value.every((item) => isString(item, 64)))
+  );
+}
+
+function isOptionalClientDescription(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (isObject(value) && isString(value.app, 64) && isString(value.version, 64))
+  );
+}
+
 function isStdinMode(value: unknown): value is "console" | "file" {
   return value === "console" || value === "file";
 }
@@ -126,6 +142,12 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       }
       if (!isOptionalString(value.sessionToken, 256)) {
         return invalid("Invalid sessionToken");
+      }
+      if (!isOptionalNameList(value.caps)) {
+        return invalid("Invalid caps");
+      }
+      if (!isOptionalClientDescription(value.client)) {
+        return invalid("Invalid client");
       }
       break;
 

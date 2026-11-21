@@ -1,5 +1,11 @@
 import { WebSocket } from "ws";
-import type { MemberState, Room, RoomStateMessage, ServerMessage } from "./types";
+import type {
+  Capability,
+  MemberState,
+  Room,
+  RoomStateMessage,
+  ServerMessage,
+} from "./types";
 
 function buildMemberStates(room: Room): MemberState[] {
   const connected = new Set(room.clients.map((client) => client.userName));
@@ -42,16 +48,26 @@ export function buildRoomStateMessage(
   };
 }
 
-/** Send one message to every connected member, optionally skipping one socket. */
+export type SendOptions = {
+  /** Skip this connection, usually the one the message came from. */
+  except?: WebSocket;
+  /** Only connections that announced this optional feature. */
+  cap?: Capability;
+};
+
+/** Send one message to every connected member, or the ones `options` select. */
 export function sendToRoom(
   room: Room,
   message: ServerMessage,
-  except?: WebSocket
+  options: SendOptions = {}
 ): void {
   const serialized = JSON.stringify(message);
 
   for (const client of room.clients) {
-    if (client.socket !== except && client.socket.readyState === WebSocket.OPEN) {
+    if (client.socket === options.except) continue;
+    if (options.cap !== undefined && !client.caps?.has(options.cap)) continue;
+
+    if (client.socket.readyState === WebSocket.OPEN) {
       client.socket.send(serialized);
     }
   }

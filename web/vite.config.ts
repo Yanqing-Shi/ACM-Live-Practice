@@ -7,6 +7,10 @@ const backend = process.env.ICPC_BACKEND_URL || "http://localhost:3001";
 // this proxy, so the browser sees one origin exactly as it does in production.
 export default defineConfig({
   plugins: [react()],
+  define: {
+    // npm sets this to the version in web/package.json for every script.
+    __APP_VERSION__: JSON.stringify(process.env.npm_package_version || "dev"),
+  },
   server: {
     port: 5173,
     proxy: {

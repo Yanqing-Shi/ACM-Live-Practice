@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createRoom } from "../lib/api";
+import { CLIENT_CAPABILITIES, readServerCaps, WEB_CLIENT } from "../lib/capabilities";
 import { createSessionStore } from "../lib/sessionStore";
-import type { ClientMessage, ErrorCode, ServerMessage } from "../protocol";
+import type { Capability, ClientMessage, ErrorCode, ServerMessage } from "../protocol";
 import {
   applyLocalConsoleInput,
   applyLocalFileEdit,
@@ -77,6 +78,8 @@ export function useRoomConnection() {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [identity, setIdentity] = useState({ roomId: "", userName: "" });
   const [notices, setNotices] = useState<Notice[]>([]);
+  // Optional features the server listed in its session message.
+  const [serverCaps, setServerCaps] = useState<string[]>([]);
 
   const socketRef = useRef<WebSocket | null>(null);
   const phaseRef = useRef<ConnectionPhase>("idle");
@@ -254,6 +257,8 @@ export function useRoomConnection() {
           roomId: roomInput,
           userName,
           sessionToken: sessionStore.getToken(knownRoomId, userName),
+          caps: CLIENT_CAPABILITIES,
+          client: WEB_CLIENT,
         } satisfies ClientMessage)
       );
     };
@@ -278,6 +283,7 @@ export function useRoomConnection() {
         sessionStore.setTabUser(message.roomId, message.userName);
         sessionStore.setLastName(message.userName);
         setIdentity({ roomId: message.roomId, userName: message.userName });
+        setServerCaps(readServerCaps(message.caps));
         return;
       }
 
@@ -461,6 +467,9 @@ export function useRoomConnection() {
     };
   }, [closeSocket, flushEdits]);
 
+  /** Whether the server supports an optional feature. */
+  const can = useCallback((cap: Capability) => serverCaps.includes(cap), [serverCaps]);
+
   const sessionToken = useMemo(
     () => sessionStore.getToken(identity.roomId, identity.userName) || "",
     // Re-read when the phase changes: the token is saved during the join.
@@ -486,6 +495,7 @@ export function useRoomConnection() {
     setConsoleInput,
     flushEdits,
     showRunOutput,
+    can,
   };
 }
 

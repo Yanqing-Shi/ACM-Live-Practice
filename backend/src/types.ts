@@ -1,5 +1,6 @@
 import type { WebSocket } from "ws";
 import type {
+  Capability,
   ContestState,
   ControlEvent,
   FileItem,
@@ -42,6 +43,8 @@ export type ClientInfo = {
   userName: string;
   /** Last edit sequence number applied from this connection. */
   editSeq?: number;
+  /** Optional features this connection announced and the server knows. */
+  caps?: ReadonlySet<Capability>;
 };
 
 /** A seat in a room. The token itself is never stored, only its hash. */

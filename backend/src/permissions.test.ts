@@ -1,7 +1,9 @@
 import assert from "assert/strict";
 import test from "node:test";
 import {
+  checkMessagePermission,
   isControllerOnlyMessageType,
+  MESSAGE_RULES,
   validateControllerAction,
 } from "./permissions";
 import {
@@ -87,4 +89,31 @@ test("control request is observer-allowed, approval and rejection remain control
   assert.equal(requestControl(room, "Alice").ok, true);
   assert.equal(rejectControl(room, "Bob", "Alice").ok, true);
   assert.deepEqual(room.controlRequests, []);
+});
+
+test("every room message type has a rule, and refusals carry their reason", () => {
+  for (const [type, rule] of Object.entries(MESSAGE_RULES)) {
+    assert.ok(rule.who === "member" || rule.who === "controller", type);
+    assert.ok(rule.refusal === "error" || rule.refusal === "drop", type);
+
+    if (rule.who === "controller") {
+      assert.equal(typeof rule.error, "string", `${type} explains its refusal`);
+    }
+  }
+
+  const room = createDefaultRoom();
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+
+  assert.deepEqual(checkMessagePermission(room, "Bob", "contest_start"), { ok: true });
+  assert.deepEqual(checkMessagePermission(room, "Bob", "approve_control"), {
+    ok: false,
+    error: "Only the current controller can approve control requests",
+    refusal: "error",
+  });
+  // A type without a rule can only appear through a cast; it is refused.
+  assert.equal(
+    checkMessagePermission(room, "Alice", "made_up" as ClientMessage["type"]).ok,
+    false
+  );
 });

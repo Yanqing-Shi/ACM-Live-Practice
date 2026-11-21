@@ -54,7 +54,7 @@ import {
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CLIENT_CAPABILITIES: Capability[] = ["tests"];
+const CLIENT_CAPABILITIES: Capability[] = ["tests", "stop"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -162,6 +162,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("isController", client.isController);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
     set("testsSupported", client.can("tests"));
+    set("running", Boolean(state?.running));
+    // Run turns into Stop in the editor title while something runs.
+    set("canStop", client.canEdit && Boolean(state?.running) && client.can("stop"));
     controlView.description = controlProvider.describe();
   }
 
@@ -200,6 +203,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.rejectControl", (node?: MemberNode) => answerControlRequest(false, node)),
     command("icpcLive.runCode", runCode),
     command("icpcLive.runTests", runTests),
+    command("icpcLive.stopRun", stopRun),
     command("icpcLive.showTestResult", showTestResult),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
@@ -640,6 +644,10 @@ async function showRoomMenu(): Promise<void> {
   const items: Array<vscode.QuickPickItem & { run: string }> = [];
 
   if (client.isController) {
+    if (state.running && client.can("stop")) {
+      items.push({ label: "$(debug-stop) Stop the run", run: "icpcLive.stopRun" });
+    }
+
     items.push({ label: "$(play) Run the open file", description: "Ctrl+Enter", run: "icpcLive.runCode" });
 
     if (client.can("tests")) {
@@ -761,6 +769,31 @@ function runTests(): void {
   // The server runs what it has, so what was just typed goes first.
   flushTyping();
   client.send({ type: "run_tests", activeFilePath: target });
+}
+
+/** Stop the room's run or test run, whoever started it. */
+function stopRun(): void {
+  const state = requireRoom();
+
+  if (!client.can("stop")) {
+    throw new Error("This ICPC Live server cannot stop a run. It needs a newer server.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Stopping works again when the connection is back."
+        : "Only the member with control can stop a run."
+    );
+  }
+
+  if (!state.running) {
+    void vscode.window.showInformationMessage("ICPC Live: nothing is running.");
+    return;
+  }
+
+  client.send({ type: "stop_run" });
+  vscode.window.setStatusBarMessage("ICPC Live: stopping the run…", 5000);
 }
 
 /** Compare a test's expected and actual output, or show what it printed. */

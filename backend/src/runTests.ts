@@ -8,10 +8,12 @@ import {
   appendRunRecord,
   createId,
   languageFor,
+  notStartedResult,
   rejectedResult,
   resolveRunner,
   runJob,
   snapshotFiles,
+  stopLabel,
   type RunnerDeps,
 } from "./runJob";
 import type { ExecResult } from "./sandbox/executor";
@@ -46,7 +48,10 @@ export type TestRunOptions = {
   onProgress?: (message: RunResultMessage) => void;
   /** Each test as it finishes, for members with capability "tests". */
   onCase?: (message: TestCaseResultMessage) => void;
-  /** Stops the run before its next test; see `Job.signal`. */
+  /**
+   * Stops the run: the test in progress is killed, and every test that did
+   * not finish is "not_run". See `Job.signal`.
+   */
   signal?: AbortSignal;
 };
 
@@ -220,14 +225,19 @@ function summaryText(
   details: {
     userName: string;
     systemError: string | null;
+    /** `stopLabel` of a run that was stopped. */
+    stopped: string | null;
     firstFailure: { testCase: TestCaseResult; input: string; answer: string | undefined } | null;
     limits: RunnerLimits;
   }
 ): string {
-  const { systemError, firstFailure } = details;
+  const { systemError, stopped, firstFailure } = details;
+  const ran = run.cases.filter((testCase) => testCase.verdict !== "not_run").length;
   let text = systemError
     ? `[Run system error]\n${systemError}\n\n`
-    : `[Tests by ${details.userName}: ${run.passed} of ${run.total} passed]\n`;
+    : stopped
+      ? `[${stopped}]\n${ran} of ${run.total} tests ran, ${run.passed} passed.\n`
+      : `[Tests by ${details.userName}: ${run.passed} of ${run.total} passed]\n`;
   const unanswered = run.cases.filter((testCase) => !testCase.answerPath).length;
 
   if (!systemError && unanswered > 0) {
@@ -257,7 +267,7 @@ function endRun(
   run: TestRun,
   state: Exclude<TestRunState, "running">,
   tests: readonly SampleTest[],
-  extra: Partial<Pick<TestRun, "compileOutput" | "message">> = {}
+  extra: Partial<Pick<TestRun, "compileOutput" | "message" | "stopped">> = {}
 ): void {
   for (let index = run.cases.length; index < tests.length; index++) {
     run.cases.push(notRun(tests[index]));
@@ -333,6 +343,7 @@ export function prepareTestRun(
         async (job) => {
           let compileCached: boolean | undefined;
           let systemError: string | null = null;
+          let stopped = false;
           // The first failing test in full; the room state keeps a shorter copy.
           let firstFailure: TestCaseResult | null = null;
 
@@ -356,6 +367,7 @@ export function prepareTestRun(
               ...stats,
               compileCached,
               kind: "tests",
+              ...(stopped ? { stopped: true } : {}),
             };
 
             appendRunRecord(room, {
@@ -380,9 +392,39 @@ export function prepareTestRun(
               compileCached,
               kind: "tests",
               summary,
+              ...(stopped ? { stopped: true } : {}),
             });
 
             return message;
+          };
+
+          /** The run was stopped: what ran is kept, the rest is "not_run". */
+          const finishStopped = (executed: readonly TestCaseResult[]): RunResultMessage => {
+            const label = stopLabel(job.signal);
+            const sync = job.syncBack();
+
+            stopped = true;
+            endRun(run, "finished", tests, {
+              stopped: true,
+              message: `${label} after ${executed.length} of ${run.total} tests.`,
+            });
+
+            const output =
+              summaryText(run, {
+                userName,
+                systemError: null,
+                stopped: label,
+                firstFailure: firstFailure && {
+                  testCase: firstFailure,
+                  input: contents.get(firstFailure.inputPath) ?? "",
+                  answer: firstFailure.answerPath ? contents.get(firstFailure.answerPath) : undefined,
+                },
+                limits,
+              }) + syncNotes(compileCached, sync.incomplete);
+
+            // A stop is reported with an existing status, as a program that
+            // was killed: older clients do not know a "stopped" status.
+            return finish("runtime_error", output, { exitCode: null });
           };
 
           job.progress(
@@ -395,6 +437,8 @@ export function prepareTestRun(
             const compile = build.compile;
 
             compileCached = false;
+
+            if (compile.stopped) return finishStopped([]);
 
             if (compile.verdict === "system_error") {
               const reason = compile.systemError || "The compiler could not be started.";
@@ -433,6 +477,10 @@ export function prepareTestRun(
               dir: solutionDir,
               stdin: contents.get(test.inputPath) ?? "",
             });
+
+            // The test that was cut short has no verdict: it is "not_run",
+            // like the ones after it.
+            if (result.stopped) return finishStopped(executed);
 
             if (result.verdict === "system_error") {
               systemError = result.systemError || "The program could not be started.";
@@ -474,6 +522,7 @@ export function prepareTestRun(
             summaryText(run, {
               userName,
               systemError,
+              stopped: null,
               firstFailure: firstFailure && {
                 testCase: firstFailure,
                 input: contents.get(firstFailure.inputPath) ?? "",
@@ -499,8 +548,11 @@ export function prepareTestRun(
       );
 
       if (!outcome.ok) {
-        endRun(run, "rejected", tests, { message: outcome.reason });
-        return rejectedResult(userName, outcome.reason, "tests");
+        endRun(run, "rejected", tests, {
+          message: outcome.stopped ? `${outcome.reason} before it started.` : outcome.reason,
+          ...(outcome.stopped ? { stopped: true } : {}),
+        });
+        return notStartedResult(userName, outcome, "tests");
       }
 
       return outcome.value;

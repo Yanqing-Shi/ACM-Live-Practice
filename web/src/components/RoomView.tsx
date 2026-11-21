@@ -11,7 +11,7 @@ import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
 import { ConfirmDialog } from "./Dialogs";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
-import { PlayIcon, TestsIcon } from "./icons";
+import { PlayIcon, StopIcon, TestsIcon } from "./icons";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -42,8 +42,11 @@ export function RoomView({
     currentUserName: userName,
     activeFilePath: room.activeFilePath,
     running: room.running,
+    serverCanStop: connection.can("stop"),
   });
   const canControl = availability.canControl;
+  // Pressed Stop: the button waits for the run to end.
+  const [stopSent, setStopSent] = useState(false);
   const display = getEditorDisplayState(
     room.files,
     room.activeFilePath,
@@ -72,6 +75,17 @@ export function RoomView({
 
     send({ type: "run_tests", activeFilePath: room.activeFilePath });
   }, [canRunTests, room.activeFilePath, send]);
+
+  const stopRun = () => {
+    if (!availability.canStopRun) return;
+
+    send({ type: "stop_run" });
+    setStopSent(true);
+  };
+
+  useEffect(() => {
+    if (!room.running) setStopSent(false);
+  }, [room.running]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -127,6 +141,7 @@ export function RoomView({
       status: recordStatus(record),
       runner: record.runner,
       receivedAt: Date.now(),
+      stopped: record.stopped,
     });
   }
 
@@ -141,6 +156,7 @@ export function RoomView({
           status: recordStatus(lastRecord),
           runner: lastRecord.runner,
           receivedAt: 0,
+          stopped: lastRecord.stopped,
         }
       : null);
 
@@ -250,27 +266,47 @@ export function RoomView({
 
               <span className="editor-header-spacer" />
 
-              <button
-                type="button"
-                className="button primary small run-button"
-                disabled={!canRun}
-                onClick={run}
-                title={
-                  canRun
-                    ? "Run the open file (Ctrl+Enter)"
-                    : !canControl
-                      ? "Only the member with control can run code"
-                      : room.running
-                        ? "A run is in progress"
-                        : !room.activeFilePath
-                          ? "Open a file to run it"
-                          : !isRunnablePath(room.activeFilePath)
-                            ? "Only .cpp, .c, .py, .java and .kt files can be run"
-                            : "Not connected"
-                }
-              >
-                <PlayIcon /> {room.running && room.testRun?.state !== "running" ? "Running…" : "Run"}
-              </button>
+              {availability.canStopRun ? (
+                // While anything runs (a run or a test run), Run turns into
+                // Stop for whoever holds control, in the same place.
+                <button
+                  type="button"
+                  className="button danger small run-button"
+                  disabled={stopSent}
+                  onClick={stopRun}
+                  title={
+                    stopSent
+                      ? "Stopping the run…"
+                      : room.testRun?.state === "running"
+                        ? "Stop the tests: the test that is running is killed, and the rest are not run"
+                        : "Stop the program that is running, or waiting for a free runner"
+                  }
+                >
+                  <StopIcon /> {stopSent ? "Stopping…" : "Stop"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="button primary small run-button"
+                  disabled={!canRun}
+                  onClick={run}
+                  title={
+                    canRun
+                      ? "Run the open file (Ctrl+Enter)"
+                      : !canControl
+                        ? "Only the member with control can run code"
+                        : room.running
+                          ? "A run is in progress"
+                          : !room.activeFilePath
+                            ? "Open a file to run it"
+                            : !isRunnablePath(room.activeFilePath)
+                              ? "Only .cpp, .c, .py, .java and .kt files can be run"
+                              : "Not connected"
+                  }
+                >
+                  <PlayIcon /> {room.running && room.testRun?.state !== "running" ? "Running…" : "Run"}
+                </button>
+              )}
               <button
                 type="button"
                 className="button small run-tests-button"

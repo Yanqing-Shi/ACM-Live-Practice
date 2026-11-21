@@ -57,6 +57,11 @@ export const PlayIcon = () => (
     <path d="M4.5 2.75v10.5l8.5-5.25z" fill="currentColor" />
   </Icon>
 );
+export const StopIcon = () => (
+  <Icon>
+    <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
+  </Icon>
+);
 /** A checklist: run every test. */
 export const TestsIcon = () => (
   <Icon>

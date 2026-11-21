@@ -108,26 +108,27 @@ export function describeTest(testCase: TestCaseResult): string {
 
 /** The line at the top of the Tests tab. */
 export function testRunHeadline(run: TestRun): string {
+  const ran = run.cases.filter((testCase) => testCase.verdict !== "not_run").length;
+
   switch (run.state) {
     case "running":
       return `Running tests: ${run.cases.length} of ${run.total} done`;
     case "finished":
-      return `${run.passed} of ${run.total} passed`;
+      return run.stopped
+        ? `Stopped after ${ran} of ${run.total} tests: ${run.passed} passed`
+        : `${run.passed} of ${run.total} passed`;
     case "compile_error":
       return "Compile error";
-    case "system_error": {
-      const ran = run.cases.filter((testCase) => testCase.verdict !== "not_run").length;
-
+    case "system_error":
       return ran > 0 ? `System error after ${ran} of ${run.total} tests` : "System error";
-    }
     case "rejected":
-      return "Not run";
+      return run.stopped ? "Stopped before it started" : "Not run";
   }
 }
 
 export function testRunTone(run: TestRun): "ok" | "bad" | "busy" | "neutral" {
   if (run.state === "running") return "busy";
-  if (run.state === "rejected") return "neutral";
+  if (run.state === "rejected" || run.stopped) return "neutral";
   return run.state === "finished" && run.passed === run.total ? "ok" : "bad";
 }
 

@@ -200,6 +200,19 @@ function summaryItem(run: TestRun): TestViewItem {
     case "finished": {
       const all = run.passed === run.total;
 
+      if (run.stopped) {
+        const ran = run.cases.filter((testCase) => testCase.verdict !== "not_run").length;
+
+        return {
+          kind: "summary",
+          label: `Stopped after ${ran} of ${run.total} tests: ${run.passed} passed`,
+          description,
+          tooltip: tooltip([run.message || "The run was stopped."]),
+          icon: "debug-stop",
+          color: SKIPPED,
+        };
+      }
+
       return {
         kind: "summary",
         label: `${run.passed} of ${run.total} passed`,
@@ -233,10 +246,10 @@ function summaryItem(run: TestRun): TestViewItem {
     case "rejected":
       return {
         kind: "summary",
-        label: "Not run",
+        label: run.stopped ? "Stopped before it started" : "Not run",
         description,
         tooltip: tooltip([run.message || "The server was too busy to run the tests."]),
-        icon: "circle-slash",
+        icon: run.stopped ? "debug-stop" : "circle-slash",
         color: SKIPPED,
       };
   }

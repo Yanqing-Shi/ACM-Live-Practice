@@ -30,6 +30,12 @@ export type ExecRequest = ExecDirs & {
    * never visible to the program, so the program cannot forge what is there.
    */
   logDir: string;
+  /**
+   * Stops the step: when it fires, the program and everything it started are
+   * killed, and the result has `stopped`. When it has already fired, nothing
+   * is started.
+   */
+  signal?: AbortSignal;
 };
 
 export type ExecResult = {
@@ -44,6 +50,11 @@ export type ExecResult = {
   outputTruncated: boolean;
   /** Set with `system_error`: why the step could not be run at all. */
   systemError?: string;
+  /**
+   * The request's signal stopped the step before it ended by itself. The
+   * verdict is then "runtime_error", and the output is what it printed so far.
+   */
+  stopped?: boolean;
 };
 
 export type ExecutorPaths = {

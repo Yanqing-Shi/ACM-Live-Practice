@@ -9,7 +9,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Team code, no accounts.** Create a room, share the 6-character code or the invite link.
 - **One controller.** The server enforces it: observers cannot edit, run, or change input.
 - **Shared editing.** Monaco editor, live for everyone.
-- **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
+- **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on. While something runs, the controller's Run button turns into **Stop**: it ends a program that hangs, or a run still waiting for a free runner, and everyone sees who stopped it.
 - **Sample tests.** Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests, then press **Run tests** (`Ctrl+Shift+Enter`). The solution is compiled once and run on every test; everyone sees a verdict per test and the expected output beside the actual one. Outputs are compared token by token; letter case and numbers within 1e-6 pass as "approximately".
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it.
@@ -58,8 +58,8 @@ The extension has its own dependencies: run `npm ci --prefix vscode-extension` o
 | Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, sample tests, limits, persistence |
 | Web | `web/src/lib/*.test.ts` | File tree, permissions, room state merging, test results, contest clock, session storage |
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
-| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Run Tests, Join Room |
-| End-to-end | `e2e/` | Real browsers: join by code, edit, run, sample tests, hand over control, contest clock, file tree, refresh, typing under load, server restart |
+| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Run Tests, Stop, Join Room |
+| End-to-end | `e2e/` | Real browsers: join by code, edit, run, stop, sample tests, hand over control, contest clock, file tree, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container. |
 
 ## Layout

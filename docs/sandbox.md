@@ -23,9 +23,11 @@ Verdicts (`time_limit`, `memory_limit`, `output_limit`, `runtime_error`) are der
 
 The server process runs as the unprivileged `node` user. The container entrypoint (`backend/sandbox/entrypoint.sh`) runs as root only to delegate a cgroup subtree to that user, then drops all privileges.
 
-Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts`, `build.ts` (the compile step), `buildCache.ts`, `limits.ts`, `runQueue.ts`.
+Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `supervise.ts` (what both executors do with the process: input, output cap, timer, stop), `languages.ts`, `build.ts` (the compile step), `buildCache.ts`, `limits.ts`, `runQueue.ts`.
 
 A press of Run or Run tests is one job (`backend/src/runJob.ts`): one copy of the room's files in one workspace directory, and one slot of the run queue. A test run builds once and starts a separate jail for each test, all on that workspace, so a file one test writes is still there for the next; files are copied back to the room once, at the end. Between tests the job gives its slot to a room that is waiting and queues again behind it.
+
+A job can be stopped (Stop, or everyone leaving the room) through an abort signal that reaches every step. A step that is running is killed through the executor's own kill path, the same one the time limit uses: `cgroup.kill` on the step's cgroup plus `SIGKILL` to nsjail, or `SIGKILL` to the process group without the sandbox. A job still waiting for a slot leaves the queue without taking one. The result keeps an existing status (`runtime_error`, or `rejected` before it started) and says `stopped`.
 
 ### Compile cache
 
@@ -45,7 +47,7 @@ The image precompiles `bits/stdc++.h` once, while it is built (`node dist/sandbo
 
 ## What is and is not verified
 
-Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), a test run (one build, one execution per test, giving the slot to a waiting room, with a fake executor; and with real `g++` outside the sandbox), when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox), and that a header precompiled by `buildPch.ts` is used by the runner's own compile command (real `g++`, outside the sandbox).
+Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), a test run (one build, one execution per test, giving the slot to a waiting room, with a fake executor; and with real `g++` outside the sandbox), stopping a job while it runs, compiles or waits for a runner (with a fake executor; and a real program with a child process, outside the sandbox), when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox), and that a header precompiled by `buildPch.ts` is used by the runner's own compile command (real `g++`, outside the sandbox).
 
 Verified against nsjail's source: every command-line flag and configuration field used exists in nsjail 3.6.
 
@@ -75,6 +77,7 @@ The suite runs real hostile programs and must pass completely:
 | Allocate 1 GB | Memory limit |
 | Endless output | Output limit, cut at 64 KiB |
 | Busy loop; `sleep(100)` | Time limit |
+| Fork bomb; `sleep(100)`; each stopped half a second in | Stopped within a second; no cgroup left behind |
 | Connect to 1.1.1.1 | Fails |
 | Read rooms data, server code, `/etc/shadow`, `/proc/1/environ` | Not found; environment shows only the jail's variables |
 | Symlink to rooms data left in the workspace | Not copied back |

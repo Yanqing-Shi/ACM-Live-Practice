@@ -158,6 +158,20 @@ describe("describing results", () => {
     expect(testRunTone(testRun({ state: "rejected" }))).toBe("neutral");
   });
 
+  test("a stopped run says how far it got, without counting as a failure", () => {
+    const stopped = testRun({
+      state: "finished",
+      stopped: true,
+      passed: 1,
+      total: 3,
+      cases: [testCase(), testCase({ name: "2", verdict: "not_run" }), testCase({ name: "3", verdict: "not_run" })],
+    });
+
+    expect(testRunHeadline(stopped)).toBe("Stopped after 1 of 3 tests: 1 passed");
+    expect(testRunTone(stopped)).toBe("neutral");
+    expect(testRunHeadline(testRun({ state: "rejected", stopped: true }))).toBe("Stopped before it started");
+  });
+
   test("the first failing test is shown first", () => {
     expect(defaultTestIndex(testRun())).toBe(-1);
     expect(defaultTestIndex(testRun({ cases: [testCase(), testCase({ verdict: "no_answer" })] }))).toBe(0);

@@ -2,10 +2,11 @@ import path from "path";
 import {
   appendRunRecord,
   languageFor,
-  rejectedResult,
+  notStartedResult,
   resolveRunner,
   runJob,
   snapshotFiles,
+  stopLabel,
   type RunnerDeps,
 } from "./runJob";
 import type { ExecResult } from "./sandbox/executor";
@@ -77,12 +78,28 @@ export function verdictHeader(
   }\n\n`;
 }
 
-/** Run the room's active file once, with the room's input. */
+/** The first lines of the output of a program that was stopped. */
+function stoppedHeader(result: ExecResult, signal: AbortSignal): string {
+  // A program that was never started has neither an exit code nor a signal.
+  const started = result.exitCode !== null || result.signal !== null;
+  const ms = result.wallTimeMs;
+  const when = started
+    ? `The program was stopped after ${ms < 1000 ? `${ms} ms` : `${seconds(ms)} seconds`}.`
+    : "The program was stopped before it started.";
+
+  return `[${stopLabel(signal)}]\n${when}\n\n`;
+}
+
+/**
+ * Run the room's active file once, with the room's input. `signal` stops
+ * it: the result then has `stopped`, and the output says who stopped it.
+ */
 export async function runCodeInRoom(
   room: Room,
   userName: string,
   onProgress: (message: RunResultMessage) => void,
-  deps: RunnerDeps = {}
+  deps: RunnerDeps = {},
+  signal?: AbortSignal
 ): Promise<RunResultMessage> {
   const activeFile = room.files.find((f) => f.path === room.activeFilePath);
 
@@ -105,7 +122,7 @@ export async function runCodeInRoom(
   const stdin =
     stdinMode === "console" ? room.consoleInput || "" : inputFile?.content || "";
 
-  const outcome = await runJob(runner, { room, userName, files, onProgress }, async (job) => {
+  const outcome = await runJob(runner, { room, userName, files, onProgress, signal }, async (job) => {
     // Known once the build step is done; absent for languages without a compile.
     let compileCached: boolean | undefined;
 
@@ -114,7 +131,14 @@ export async function runCodeInRoom(
       output: string,
       result: Pick<
         ExecResult,
-        "stdout" | "stderr" | "exitCode" | "cpuTimeMs" | "wallTimeMs" | "memoryKb" | "outputTruncated"
+        | "stdout"
+        | "stderr"
+        | "exitCode"
+        | "cpuTimeMs"
+        | "wallTimeMs"
+        | "memoryKb"
+        | "outputTruncated"
+        | "stopped"
       >
     ): RunResultMessage => {
       const message: RunResultMessage = {
@@ -131,6 +155,7 @@ export async function runCodeInRoom(
         memoryKb: result.memoryKb,
         outputTruncated: result.outputTruncated,
         compileCached,
+        ...(result.stopped ? { stopped: true } : {}),
       };
 
       appendRunRecord(room, {
@@ -152,6 +177,7 @@ export async function runCodeInRoom(
         memoryKb: message.memoryKb,
         outputTruncated: message.outputTruncated,
         compileCached,
+        ...(message.stopped ? { stopped: true } : {}),
       });
 
       return message;
@@ -165,6 +191,15 @@ export async function runCodeInRoom(
       const compileResult = build.compile;
 
       compileCached = false;
+
+      if (compileResult.stopped) {
+        // What the compiler printed before it was killed is of no use.
+        return finish(
+          "runtime_error",
+          `[${stopLabel(job.signal)}]\nThe run was stopped while the program was compiling.\n`,
+          { ...compileResult, stdout: "", stderr: "", exitCode: null }
+        );
+      }
 
       if (compileResult.verdict === "system_error") {
         return finish(
@@ -193,8 +228,12 @@ export async function runCodeInRoom(
       );
     }
 
+    // A stopped program may still have written files, as one that ran out
+    // of time may: they are copied back, and its output so far is shown.
     const sync = job.syncBack();
-    let output = verdictHeader(runResult, userName, limits);
+    let output = runResult.stopped
+      ? stoppedHeader(runResult, job.signal)
+      : verdictHeader(runResult, userName, limits);
 
     output +=
       stdinMode === "console"
@@ -216,10 +255,12 @@ export async function runCodeInRoom(
     output += `\n${usageLine(runResult)}`;
     output += syncNotes(compileCached, sync.incomplete);
 
-    return finish(runResult.verdict, output, runResult);
+    // The list of statuses is frozen for older clients: a stopped program
+    // reports as killed, and `stopped` says why.
+    return finish(runResult.stopped ? "runtime_error" : runResult.verdict, output, runResult);
   });
 
-  return outcome.ok ? outcome.value : rejectedResult(userName, outcome.reason);
+  return outcome.ok ? outcome.value : notStartedResult(userName, outcome);
 }
 
 /** The closing lines of a job's output: cache use and copy-back. */

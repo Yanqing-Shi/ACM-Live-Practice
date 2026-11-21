@@ -78,6 +78,7 @@ test("well-formed client messages are accepted", () => {
     { type: "run_code" },
     { type: "run_tests" },
     { type: "run_tests", activeFilePath: "A/sol.py" },
+    { type: "stop_run" },
     { type: "contest_start" },
     { type: "contest_configure", durationMinutes: 150 },
   ];

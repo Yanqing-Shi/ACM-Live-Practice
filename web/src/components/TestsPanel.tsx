@@ -117,7 +117,7 @@ export function TestsPanel({
           Only the first {run.total} of {run.total + run.omitted} tests were run.
         </p>
       ) : null}
-      {run.message && (run.state === "system_error" || run.state === "rejected") ? (
+      {run.message && (run.state === "system_error" || run.state === "rejected" || run.stopped) ? (
         <p className="tests-note">{run.message}</p>
       ) : null}
       {run.state === "compile_error" ? (

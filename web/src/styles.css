@@ -160,6 +160,11 @@ textarea {
   color: #fff;
 }
 
+.button.danger:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
 .button.small {
   padding: 3px 10px;
   font-size: 13px;

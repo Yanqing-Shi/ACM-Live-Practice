@@ -5,6 +5,8 @@ export type ActionAvailability = {
   hasActiveFile: boolean;
   requestControlDisabled: boolean;
   runCodeDisabled: boolean;
+  /** Run turns into Stop: something runs, and this member may stop it. */
+  canStopRun: boolean;
   createFileDisabled: boolean;
   createFolderDisabled: boolean;
   consoleInputDisabled: boolean;
@@ -21,6 +23,8 @@ export function getActionAvailabilityState(input: {
   currentUserName: string;
   activeFilePath: string;
   running?: boolean;
+  /** The server can stop a run (capability "stop"). */
+  serverCanStop?: boolean;
 }): ActionAvailability {
   const canControl =
     Boolean(input.joined) &&
@@ -33,6 +37,7 @@ export function getActionAvailabilityState(input: {
     hasActiveFile,
     requestControlDisabled: !input.joined || canControl,
     runCodeDisabled: !canControl || !hasActiveFile || input.running === true,
+    canStopRun: canControl && input.running === true && input.serverCanStop === true,
     createFileDisabled: !canControl,
     createFolderDisabled: !canControl,
     consoleInputDisabled: !canControl,

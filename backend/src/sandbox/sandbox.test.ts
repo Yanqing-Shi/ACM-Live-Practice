@@ -38,7 +38,12 @@ import {
   parseCgroupKeyValues,
   type ClassifyInput,
 } from "./nsjailExecutor";
-import { createRunQueue, RunQueueFullError, RunQueueTimeoutError } from "./runQueue";
+import {
+  createRunQueue,
+  RunQueueAbortedError,
+  RunQueueFullError,
+  RunQueueTimeoutError,
+} from "./runQueue";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-sandbox-test-"));
 
@@ -441,6 +446,11 @@ test("verdict classification covers every outcome in priority order", () => {
     verdict({ exitCode: 137, outputTruncated: true, oomKills: 1, wallTimedOut: true }),
     "output_limit"
   );
+  // A step the server killed on request says nothing about the program,
+  // whatever its counters show, and is not a sandbox failure either.
+  assert.equal(verdict({ exitCode: null, signal: "SIGKILL", stopped: true }), "runtime_error");
+  assert.equal(verdict({ exitCode: 137, stopped: true, cpuTimeMs: 3001, oomKills: 1 }), "runtime_error");
+  assert.equal(verdict({ exitCode: 255, nsjailReportedError: true, stopped: true }), "runtime_error");
 });
 
 test("cgroup stat files are parsed", () => {
@@ -506,6 +516,44 @@ test("a waiter gives up after the queue timeout without leaking a slot", async (
 
   const again = await queue.acquire();
   again();
+});
+
+test("a stopped waiter leaves the queue without taking a slot", async () => {
+  const queue = createRunQueue({ maxConcurrent: 1, queueMax: 5, queueTimeoutMs: 5000 });
+  const release = await queue.acquire();
+  const stopB = new AbortController();
+  const order: string[] = [];
+  const waitB = queue.acquire(undefined, { signal: stopB.signal });
+  const waitC = queue.acquire().then((releaseC) => {
+    order.push("C");
+    return releaseC;
+  });
+
+  assert.equal(queue.waiting, 2);
+  stopB.abort();
+  await assert.rejects(waitB, RunQueueAbortedError);
+  assert.equal(queue.waiting, 1, "B is out of the line");
+
+  // The slot goes to C, the next one still waiting.
+  release();
+  const releaseC = await waitC;
+
+  assert.deepEqual(order, ["C"]);
+  releaseC();
+  assert.equal(queue.active, 0);
+
+  // A signal that has already fired does not take even a free slot.
+  await assert.rejects(queue.acquire(undefined, { signal: stopB.signal }), RunQueueAbortedError);
+  assert.equal(queue.active, 0);
+
+  // Once the slot is granted, a later stop is the holder's business.
+  const stopD = new AbortController();
+  const releaseD = await queue.acquire(undefined, { signal: stopD.signal });
+
+  stopD.abort();
+  assert.equal(queue.active, 1);
+  releaseD();
+  assert.equal(queue.active, 0);
 });
 
 // --- workspace sync-back --------------------------------------------------------
@@ -852,6 +900,147 @@ test("run history keeps a shortened copy of large output", async () => {
   assert.equal(result.stdout.length, 60_000);
   assert.equal(room.runHistory[0].stdout.length < 20_000, true);
   assert.match(room.runHistory[0].stdout, /truncated for history/);
+});
+
+// --- stopping ------------------------------------------------------------------
+
+/**
+ * Like `fakeExecutor`, except that the given step runs until it is stopped
+ * and then comes back as a killed program with what it printed so far.
+ */
+function stoppableExecutor(
+  blockOn: "compile" | "run",
+  seen: ExecRequest[] = [],
+  onStart: () => void = () => {}
+): Executor {
+  const base = fakeExecutor({}, seen);
+
+  return {
+    ...base,
+    exec: async (req) => {
+      if (req.step !== blockOn) return base.exec(req);
+
+      seen.push(req);
+      onStart();
+      await new Promise<void>((resolve) => {
+        if (req.signal?.aborted) resolve();
+        req.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+
+      return {
+        stdout: "partial\n",
+        stderr: "",
+        exitCode: null,
+        signal: "SIGKILL",
+        verdict: "runtime_error",
+        wallTimeMs: 1500,
+        outputTruncated: false,
+        stopped: true,
+      };
+    },
+  };
+}
+
+test("a stopped program says who stopped it, keeps its output so far, and is in the history", async () => {
+  const room = cppRoom();
+  const stop = new AbortController();
+  let started: () => void = () => {};
+  const running = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const executor = stoppableExecutor("run", [], () => started());
+  const pending = runCodeInRoom(room, "Alice", () => {}, deps(executor), stop.signal);
+
+  await running;
+  stop.abort({ stoppedBy: "Bob" });
+
+  const result = await pending;
+
+  assert.equal(result.status, "runtime_error", "the frozen list of statuses has no stopped");
+  assert.equal(result.stopped, true);
+  assert.equal(result.timedOut, false);
+  assert.equal(result.stdout, "partial\n");
+  assert.match(
+    result.output,
+    /^\[Stopped by Bob\]\nThe program was stopped after 1\.5 seconds\.\n\n\[Input mode: Console\]\n\nstdout:\npartial\n/
+  );
+  assert.equal(room.runHistory.length, 1);
+  assert.equal(room.runHistory[0].status, "runtime_error");
+  assert.equal(room.runHistory[0].stopped, true);
+});
+
+test("a run stopped while it waits for a runner never starts and leaves no history", async () => {
+  const room = cppRoom();
+  const seen: ExecRequest[] = [];
+  const one = { ...limits, maxConcurrent: 1, queueMax: 4 };
+  const queue = createRunQueue(one);
+  const release = await queue.acquire();
+  const stop = new AbortController();
+  const progress: RunResultMessage[] = [];
+  const pending = runCodeInRoom(
+    room,
+    "Alice",
+    (message) => progress.push(message),
+    { executor: fakeExecutor({}, seen), limits: one, queue, workDir: scratch, buildCache: testCache },
+    stop.signal
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(progress.map((message) => message.status), ["queued"]);
+
+  stop.abort({ stoppedBy: "Alice" });
+
+  const result = await pending;
+
+  assert.equal(result.status, "rejected");
+  assert.equal(result.stopped, true);
+  assert.equal(
+    result.output,
+    "[Stopped by Alice]\nThe run was stopped while it waited for a free runner.\n"
+  );
+  assert.deepEqual(seen, [], "nothing was compiled or run");
+  assert.equal(room.runHistory.length, 0);
+  assert.equal(queue.waiting, 0, "it left the line");
+
+  release();
+  assert.equal(queue.active, 0);
+});
+
+test("a compile that is stopped is reported as stopped and never kept", async () => {
+  const room = cppRoom();
+  const stop = new AbortController();
+  let started: () => void = () => {};
+  const compiling = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const buildCache = createBuildCache({ root: path.join(scratch, "stopped-compile-cache") });
+  const pending = runCodeInRoom(
+    room,
+    "Alice",
+    () => {},
+    deps(stoppableExecutor("compile", [], () => started()), limits, buildCache),
+    stop.signal
+  );
+
+  await compiling;
+  stop.abort({ roomEmptied: true });
+
+  const result = await pending;
+
+  assert.equal(result.status, "runtime_error");
+  assert.equal(result.stopped, true);
+  assert.equal(result.stderr, "");
+  assert.equal(
+    result.output,
+    "[Stopped because everyone left the room]\nThe run was stopped while the program was compiling.\n"
+  );
+
+  // The next run compiles from scratch.
+  const seen: ExecRequest[] = [];
+
+  await run(room, fakeExecutor({}, seen), buildCache);
+  assert.deepEqual(steps(seen), ["compile", "run"]);
+  buildCache.clear();
 });
 
 // --- compile cache ------------------------------------------------------------
@@ -1326,6 +1515,52 @@ test("a program that ignores a large stdin does not crash the server", { skip: !
 
   assert.equal(result.verdict, "ok");
   assert.match(result.stdout, /done/);
+});
+
+test("direct executor stops a sleeping program and its children within a second", { skip: !hasPython }, async () => {
+  const request = directRequest(
+    [
+      "import subprocess, sys, time",
+      // A child that would keep the output pipe open if it outlived the stop.
+      "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])",
+      "print('started', flush=True)",
+      "open('ready', 'w').close()",
+      "time.sleep(30)",
+    ].join("\n"),
+    { limits: { ...limits.run, cpuMs: 30_000, wallMs: 30_000 } }
+  );
+  const stop = new AbortController();
+  const pending = direct.exec({ ...request, signal: stop.signal });
+  const ready = path.join(request.cwd, "ready");
+
+  for (let waited = 0; !fs.existsSync(ready); waited += 20) {
+    assert.ok(waited < 15_000, "the program started");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  const stoppedAt = Date.now();
+
+  stop.abort();
+
+  const result = await pending;
+
+  assert.ok(Date.now() - stoppedAt < 1000, `stopped after ${Date.now() - stoppedAt} ms`);
+  assert.equal(result.stopped, true);
+  assert.equal(result.verdict, "runtime_error");
+  assert.equal(result.stdout, "started\n", "what it printed before the stop is kept");
+});
+
+test("direct executor starts nothing for a request that is already stopped", { skip: !hasPython }, async () => {
+  const request = directRequest("open('ran', 'w').close()\n");
+  const stop = new AbortController();
+
+  stop.abort();
+
+  const result = await direct.exec({ ...request, signal: stop.signal });
+
+  assert.equal(result.stopped, true);
+  assert.equal(result.wallTimeMs, 0);
+  assert.equal(fs.existsSync(path.join(request.cwd, "ran")), false);
 });
 
 test("direct executor reports a missing command as a system error", async () => {

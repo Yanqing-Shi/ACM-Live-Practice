@@ -5,7 +5,10 @@ import { createDefaultRoom } from "./roomActions";
 import { sanitizeMembers } from "./session";
 import type { Room, RunRecord, RunStatus } from "./types";
 
-type PersistedRoom = Omit<Room, "clients" | "auditEvents" | "runInProgress" | "testRun"> & {
+type PersistedRoom = Omit<
+  Room,
+  "clients" | "auditEvents" | "runInProgress" | "runStop" | "testRun"
+> & {
   savedAt: string;
 };
 
@@ -105,6 +108,7 @@ export function sanitizeRunExtras(
   | "compileCached"
   | "kind"
   | "summary"
+  | "stopped"
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
 
@@ -128,7 +132,7 @@ export function sanitizeRunExtras(
     }
   }
 
-  for (const key of ["outputTruncated", "compileCached"] as const) {
+  for (const key of ["outputTruncated", "compileCached", "stopped"] as const) {
     const value = item[key];
 
     if (typeof value === "boolean") {

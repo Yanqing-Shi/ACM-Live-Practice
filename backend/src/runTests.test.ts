@@ -453,25 +453,95 @@ test("the tests run on the files as they were when the run was asked for", async
   );
 });
 
-test("a stopped run starts no further test", async () => {
+test("a test run stopped between tests keeps what ran, and starts no further test", async () => {
   const seen: ExecRequest[] = [];
   const stop = new AbortController();
   const room = sampleRoom();
   const executor = fakeExecutor({
     seen,
     run: (req) => {
-      stop.abort();
+      stop.abort({ stoppedBy: "Bob" });
       return sum(req);
     },
   });
+  const { result, cases } = await runTests(room, executor, {}, { signal: stop.signal });
 
-  await assert.rejects(
-    runTests(room, executor, {}, { signal: stop.signal }),
-    /The run was stopped/
-  );
   assert.equal(runs(seen).length, 1);
-  assert.equal(room.testRun?.state, "system_error");
+  assert.deepEqual(
+    cases.map((message) => message.case.verdict),
+    ["accepted"]
+  );
+
+  // Older clients get an existing status and a summary that says so.
+  assert.equal(result.status, "runtime_error");
+  assert.equal(result.stopped, true);
+  assert.equal(result.kind, "tests");
+  assert.equal(result.exitCode, null);
+  assert.match(result.output, /^\[Stopped by Bob\]\n1 of 3 tests ran, 1 passed\.\n/);
+  assert.match(result.output, /\n2 {5}not run\n/);
+
+  const run = room.testRun;
+
+  assert.equal(run?.state, "finished");
+  assert.equal(run?.stopped, true);
+  assert.equal(run?.message, "Stopped by Bob after 1 of 3 tests.");
+  assert.deepEqual(verdicts(run?.cases || []), ["accepted", "not_run", "not_run"]);
+  assert.equal(room.runHistory.length, 1);
+  assert.equal(room.runHistory[0].stopped, true);
+  assert.equal(room.runHistory[0].status, "runtime_error");
+  assert.equal(room.runHistory[0].summary, "1/3 passed");
+});
+
+test("the test that was running when the run stopped is not run either", async () => {
+  const stop = new AbortController();
+  const room = sampleRoom();
+  const executor = fakeExecutor({
+    run: async (req) => {
+      if (req.stdin !== "2 2\n") return sum(req);
+
+      // The second test runs until it is stopped, and is killed.
+      setTimeout(() => stop.abort({ stoppedBy: "Alice" }), 10);
+      await new Promise<void>((resolve) => {
+        req.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+
+      return { verdict: "runtime_error", exitCode: null, stdout: "half", stopped: true };
+    },
+  });
+  const { result, cases } = await runTests(room, executor, {}, { signal: stop.signal });
+
+  assert.equal(cases.length, 1, "only the finished test is reported");
   assert.deepEqual(verdicts(room.testRun?.cases || []), ["accepted", "not_run", "not_run"]);
+  assert.equal(room.testRun?.passed, 1);
+  assert.match(result.output, /^\[Stopped by Alice\]\n1 of 3 tests ran, 1 passed\.\n/);
+});
+
+test("a test run stopped while it waits for a runner never starts", async () => {
+  const seen: ExecRequest[] = [];
+  const one = { ...limits, maxConcurrent: 1, queueMax: 4 };
+  const queue = createRunQueue(one);
+  const release = await queue.acquire();
+  const stop = new AbortController();
+  const room = sampleRoom();
+  const pending = runTests(room, fakeExecutor({ seen }), { limits: one, queue }, { signal: stop.signal });
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  stop.abort({ stoppedBy: "Alice" });
+
+  const { result, cases } = await pending;
+
+  release();
+  assert.deepEqual(seen, []);
+  assert.deepEqual(cases, []);
+  assert.equal(result.status, "rejected");
+  assert.equal(result.stopped, true);
+  assert.equal(result.kind, "tests");
+  assert.match(result.output, /^\[Stopped by Alice\]\nThe run was stopped while it waited/);
+  assert.equal(room.testRun?.state, "rejected");
+  assert.equal(room.testRun?.stopped, true);
+  assert.equal(room.testRun?.message, "Stopped by Alice before it started.");
+  assert.deepEqual(verdicts(room.testRun?.cases || []), ["not_run", "not_run", "not_run"]);
+  assert.equal(room.runHistory.length, 0);
 });
 
 test("a full queue refuses the run without touching the history", async () => {

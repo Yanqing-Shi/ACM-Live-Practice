@@ -30,7 +30,7 @@ import {
 } from "./roomActions";
 import { sendToRoom } from "./roomBroadcast";
 import { runCodeInRoom } from "./runner";
-import { forgetRoomBuilds, rejectedResult, type RunnerDeps } from "./runJob";
+import { forgetRoomBuilds, rejectedResult, type RunnerDeps, type StopReason } from "./runJob";
 import { prepareTestRun } from "./runTests";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
 import type {
@@ -124,9 +124,14 @@ export function registerRoomWebSocket(
   }
 
   function unloadRoomIfEmpty(roomId: string, room: Room): boolean {
-    // A room with a run in flight stays loaded: the run still holds this
-    // object, and unloading now could let its late save overwrite a newer copy.
-    if (room.clients.length > 0 || room.runInProgress) {
+    if (room.clients.length > 0) return false;
+
+    // Nobody is left to see the result, so the job is stopped. The room stays
+    // loaded until it has ended: the job still holds this object, and
+    // unloading now could let its late save overwrite a newer copy. The job's
+    // end comes back here.
+    if (room.runInProgress) {
+      stopRoomJob(roomId, room, { roomEmptied: true });
       return false;
     }
 
@@ -415,18 +420,46 @@ export function registerRoomWebSocket(
   }
 
   /**
+   * Stop the room's job, queued or running. Its result, which says it was
+   * stopped, still goes to every member when it ends. Returns false when
+   * there was nothing left to stop.
+   */
+  function stopRoomJob(roomId: string, room: Room, reason: StopReason): boolean {
+    const stop = room.runStop;
+
+    if (!stop || stop.signal.aborted) return false;
+
+    appendAuditEvent(room, {
+      action: "run_stopped",
+      actor: "stoppedBy" in reason ? reason.stoppedBy : "system",
+      target: roomId,
+      detail: "stoppedBy" in reason ? undefined : "everyone left the room",
+    });
+    log(
+      `[RUN STOPPED] room ${roomId}: ${
+        "stoppedBy" in reason ? `by ${reason.stoppedBy}` : "everyone left"
+      }`
+    );
+    stop.abort(reason);
+    return true;
+  }
+
+  /**
    * Run a job for the room and send its result to every member. The room
-   * shows a run in progress from the start to the end of it.
+   * shows a run in progress from the start to the end of it, and the job can
+   * be stopped through `room.runStop` until then.
    */
   async function runRoomJob(
     context: ClientRoomContext,
     describe: { target: string; detail: string; kind?: "tests" },
-    job: () => Promise<RunResultMessage>
+    job: (signal: AbortSignal) => Promise<RunResultMessage>
   ): Promise<void> {
     const { room, roomId, userName } = context;
     const { target, kind } = describe;
+    const stop = new AbortController();
 
     room.runInProgress = true;
+    room.runStop = stop;
     appendAuditEvent(room, {
       action: "run_started",
       actor: userName,
@@ -436,13 +469,17 @@ export function registerRoomWebSocket(
     broadcastRoomState(roomId);
 
     try {
-      const runResult = await job();
+      const runResult = await job(stop.signal);
 
       appendAuditEvent(room, {
         action: "run_finished",
         actor: userName,
         target,
-        detail: runResult.timedOut ? "timeout" : `exitCode=${runResult.exitCode}`,
+        detail: runResult.stopped
+          ? "stopped"
+          : runResult.timedOut
+            ? "timeout"
+            : `exitCode=${runResult.exitCode}`,
       });
       sendToRoom(room, runResult);
     } catch (error) {
@@ -467,6 +504,7 @@ export function registerRoomWebSocket(
       });
     } finally {
       room.runInProgress = false;
+      room.runStop = undefined;
 
       // Everyone may have left while the program was running.
       if (rooms[roomId] === room && !unloadRoomIfEmpty(roomId, room)) {
@@ -519,7 +557,8 @@ export function registerRoomWebSocket(
     await runRoomJob(
       context,
       { target: room.activeFilePath, detail: `stdinMode=${room.stdinMode}` },
-      () => runCodeInRoom(room, userName, (message) => sendToRoom(room, message), runner)
+      (signal) =>
+        runCodeInRoom(room, userName, (message) => sendToRoom(room, message), runner, signal)
     );
   }
 
@@ -563,10 +602,11 @@ export function registerRoomWebSocket(
     await runRoomJob(
       context,
       { target: solutionPath, detail: `tests=${run.total}`, kind: "tests" },
-      () =>
+      (signal) =>
         start({
           onProgress: (message) => sendToRoom(room, message),
           onCase: (message) => sendToRoom(room, message, { cap: "tests" }),
+          signal,
         })
     );
   }
@@ -579,6 +619,13 @@ export function registerRoomWebSocket(
   } = {
     run_code: handleRunCode,
     run_tests: handleRunTests,
+
+    // Whoever holds control may stop the room's job, even one a teammate
+    // started before handing control over. A stop that arrives after the
+    // job ended has nothing to do and is ignored.
+    stop_run(context) {
+      stopRoomJob(context.roomId, context.room, { stoppedBy: context.userName });
+    },
 
     request_control(context) {
       const result = requestControl(context.room, context.userName);

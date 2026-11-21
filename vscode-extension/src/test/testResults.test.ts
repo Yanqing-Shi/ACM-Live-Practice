@@ -110,6 +110,37 @@ test("the summary follows the run from start to end", () => {
   assert.equal(testViewItems(testRun({ state: "system_error", message: "no cgroup" }))[0].tooltip, "no cgroup");
 });
 
+test("a stopped run says how far it got, and keeps the tests that finished", () => {
+  const items = testViewItems(
+    testRun({
+      state: "finished",
+      stopped: true,
+      message: "Stopped by Bob after 1 of 2 tests.",
+      passed: 1,
+      cases: [testCase(), testCase({ name: "2", verdict: "not_run" })],
+    })
+  );
+
+  assert.deepEqual(
+    items.map((item) => [item.kind, item.label, item.icon]),
+    [
+      ["summary", "Stopped after 1 of 2 tests: 1 passed", "debug-stop"],
+      ["test", "Test 1", "pass"],
+      ["test", "Test 2", "circle-slash"],
+    ]
+  );
+  assert.equal(items[0].tooltip, "Stopped by Bob after 1 of 2 tests.");
+
+  const beforeStart = testViewItems(
+    testRun({ state: "rejected", stopped: true, message: "Stopped by Bob before it started." })
+  );
+
+  assert.deepEqual(
+    beforeStart.map((item) => [item.label, item.tooltip]),
+    [["Stopped before it started", "Stopped by Bob before it started."]]
+  );
+});
+
 test("each verdict has its icon and sentence", () => {
   const icon = (overrides: Partial<TestCaseResult>) =>
     testViewItems(testRun({ state: "finished", cases: [testCase(overrides)] }))[1].icon;

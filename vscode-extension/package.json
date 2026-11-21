@@ -100,6 +100,12 @@
         "icon": "$(beaker)"
       },
       {
+        "command": "icpcLive.stopRun",
+        "title": "Stop Run",
+        "category": "ICPC Live",
+        "icon": "$(debug-stop)"
+      },
+      {
         "command": "icpcLive.editInput",
         "title": "Edit Program Input",
         "category": "ICPC Live",
@@ -258,6 +264,10 @@
           "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.testsSupported"
         },
         {
+          "command": "icpcLive.stopRun",
+          "when": "icpcLive.joined && icpcLive.canStop"
+        },
+        {
           "command": "icpcLive.editInput",
           "when": "icpcLive.joined"
         },
@@ -281,12 +291,12 @@
       "editor/title/run": [
         {
           "command": "icpcLive.runCode",
-          "when": "resourceScheme == icpc-room && icpcLive.canEdit",
+          "when": "resourceScheme == icpc-room && icpcLive.canEdit && !icpcLive.canStop",
           "group": "navigation"
         },
         {
           "command": "icpcLive.runTests",
-          "when": "resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.testsSupported",
+          "when": "resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.testsSupported && !icpcLive.canStop",
           "group": "navigation@1"
         }
       ],
@@ -325,6 +335,11 @@
         }
       ],
       "editor/title": [
+        {
+          "command": "icpcLive.stopRun",
+          "when": "resourceScheme == icpc-room && icpcLive.canStop",
+          "group": "navigation@0"
+        },
         {
           "command": "icpcLive.requestControlButton",
           "when": "resourceScheme == icpc-room && icpcLive.joined && !icpcLive.isController && !icpcLive.controlRequested",

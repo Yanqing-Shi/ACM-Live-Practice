@@ -6,6 +6,7 @@ import test from "node:test";
 import { createDefaultRoom } from "../roomActions";
 import { runCodeInRoom } from "../runner";
 import type { FileItem, Room, RunResultMessage } from "../types";
+import type { Executor } from "./executor";
 import { createExecutorFromEnv } from "./index";
 import { compileCommand, CPP_PROFILE, findPrecompiledHeader } from "./languages";
 import { loadRunnerLimits } from "./limits";
@@ -133,6 +134,59 @@ test("sandbox: a fork bomb is contained and leaves nothing behind", options, asy
     [],
     "per-run cgroups are removed"
   );
+});
+
+test("sandbox: a stopped fork bomb and a stopped sleep end within a second and leave nothing behind", options, async () => {
+  assert.ok(executor);
+
+  const sandbox = executor;
+  const cgroupRoot = process.env.RUNNER_CGROUP_ROOT || "/sys/fs/cgroup/svc/runs";
+
+  for (const body of ["  while (1) fork();", "  sleep(100);"]) {
+    const stop = new AbortController();
+    let started: () => void = () => {};
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    // Tells when the program itself, not its compile, is running.
+    const watched: Executor = {
+      mode: sandbox.mode,
+      sandboxed: sandbox.sandboxed,
+      paths: (dirs) => sandbox.paths(dirs),
+      exec: (request) => {
+        if (request.step === "run") started();
+        return sandbox.exec(request);
+      },
+    };
+    const pending = runCodeInRoom(
+      room([{ path: "main.c", content: c(body) }], "main.c"),
+      "tester",
+      () => {},
+      { executor: watched, limits, queue },
+      stop.signal
+    );
+
+    await running;
+    // Long enough for the bomb to fill its process limit.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const stoppedAt = Date.now();
+
+    stop.abort({ stoppedBy: "tester" });
+
+    const result = await pending;
+    const took = Date.now() - stoppedAt;
+
+    assert.equal(result.stopped, true, result.output);
+    assert.equal(result.status, "runtime_error", result.output);
+    assert.match(result.output, /^\[Stopped by tester\]/);
+    assert.ok(took < 1000, `${body.trim()}: stopped after ${took} ms`);
+    assert.deepEqual(
+      fs.readdirSync(cgroupRoot).filter((name) => name.startsWith("run-")),
+      [],
+      "per-run cgroups are removed"
+    );
+  }
 });
 
 test("sandbox: memory above the limit is a memory-limit verdict", options, async () => {

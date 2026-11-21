@@ -377,6 +377,38 @@ export async function run(): Promise<void> {
     assert.equal((await vscode.workspace.openTextDocument(diff.modified)).getText(), "4\n");
     step("Run Tests runs every sample test; the Tests view shows each verdict and opens a comparison");
 
+    // --- Stop ----------------------------------------------------------------------------------
+    await fs.writeFile(at("loop.py"), text("while True:\n    pass\n"));
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("loop.py")));
+    await until("the room to switch to the endless program", () => client.state?.activeFilePath === "loop.py");
+    assert.equal(client.can("stop"), true, "the server can stop a run");
+
+    const seenBefore = bob.messages.length;
+
+    await vscode.commands.executeCommand("icpcLive.runCode");
+    await until("the program to be running", () => client.state?.running === true);
+    // Long enough for Python to start, well within the time limit.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await vscode.commands.executeCommand("icpcLive.stopRun");
+
+    const stopped = await until(
+      "the stopped run's result",
+      () =>
+        bob.messages
+          .slice(seenBefore)
+          .find(
+            (message): message is RunResultMessage =>
+              message.type === "run_result" && message.status !== "running" && message.status !== "queued"
+          ),
+      15_000
+    );
+
+    assert.equal(stopped.stopped, true, stopped.output);
+    assert.match(stopped.output, /^\[Stopped by Alice\]/);
+    await until("the room to show that nothing runs", () => client.state?.running === false);
+    assert.equal(client.state?.runHistory.at(-1)?.stopped, true);
+    step("Stop Run ends an endless program; the teammate sees that it was stopped");
+
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {
     console.error(`\n  ✗ failed after ${steps.length} step(s):`, error);

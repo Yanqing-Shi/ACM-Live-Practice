@@ -37,6 +37,7 @@ test("controller-only mutation message types reject observers", () => {
     "update_stdin_mode",
     "run_code",
     "run_tests",
+    "stop_run",
   ];
 
   for (const messageType of controllerOnlyTypes) {
@@ -62,6 +63,7 @@ test("controller can perform controller-only mutation message types", () => {
     "update_stdin_mode",
     "run_code",
     "run_tests",
+    "stop_run",
   ];
 
   for (const messageType of controllerOnlyTypes) {

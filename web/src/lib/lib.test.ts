@@ -269,6 +269,28 @@ describe("permissions and editor display", () => {
     });
 
     expect(availability.runCodeDisabled).toBe(true);
+    expect(availability.canStopRun).toBe(false);
+  });
+
+  test("Run turns into Stop for the controller while something runs, if the server can stop", () => {
+    const state = (overrides: Partial<Parameters<typeof getActionAvailabilityState>[0]>) =>
+      getActionAvailabilityState({
+        joined: true,
+        currentControllerName: "Alice",
+        currentUserName: "Alice",
+        activeFilePath: "a.cpp",
+        running: true,
+        serverCanStop: true,
+        ...overrides,
+      });
+
+    expect(state({}).canStopRun).toBe(true);
+    expect(state({ running: false }).canStopRun).toBe(false);
+    // An older server cannot stop a run: the button stays "Running…".
+    expect(state({ serverCanStop: false }).canStopRun).toBe(false);
+    // Only the member with control may stop it.
+    expect(state({ currentUserName: "Bob" }).canStopRun).toBe(false);
+    expect(state({ joined: false }).canStopRun).toBe(false);
   });
 });
 
@@ -513,6 +535,37 @@ describe("room state reducer", () => {
     expect(outputStatus({ output: "x", exitCode: 3, timedOut: false })).toBe("runtime_error");
     expect(outputStatus({ output: "x", exitCode: null, timedOut: true })).toBe("time_limit");
   });
+
+  test("a stopped run keeps its existing status and is marked as stopped", () => {
+    const stopped = applyServerMessage(
+      joined,
+      {
+        type: "run_result",
+        output: "[Stopped by Alice]\n",
+        stdout: "",
+        stderr: "",
+        exitCode: null,
+        timedOut: false,
+        runner: "Alice",
+        status: "runtime_error",
+        stopped: true,
+      },
+      5,
+      editContext()
+    ).output;
+
+    expect(stopped?.status).toBe("runtime_error");
+    expect(stopped?.stopped).toBe(true);
+
+    const finished = applyServerMessage(
+      joined,
+      { type: "run_result", output: "x", stdout: "", stderr: "", exitCode: 0, timedOut: false, runner: "Alice", status: "ok" },
+      6,
+      editContext()
+    ).output;
+
+    expect(finished?.stopped).toBeUndefined();
+  });
 });
 
 describe("contest clock", () => {
@@ -667,6 +720,6 @@ describe("capability handshake", () => {
   });
 
   test("announces the features it understands", () => {
-    expect(CLIENT_CAPABILITIES).toEqual(["tests"]);
+    expect(CLIENT_CAPABILITIES).toEqual(["tests", "stop"]);
   });
 });

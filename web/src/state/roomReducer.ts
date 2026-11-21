@@ -15,6 +15,8 @@ export type RunOutput = {
   receivedAt: number;
   /** "tests" for the results of a test run, which have a tab of their own. */
   kind?: "tests";
+  /** The run was stopped before it ended by itself. */
+  stopped?: boolean;
 };
 
 export type RoomClientState = {
@@ -218,6 +220,7 @@ export function applyServerMessage(
           runner: message.runner,
           receivedAt,
           ...(message.kind === "tests" ? { kind: "tests" as const } : {}),
+          ...(message.stopped ? { stopped: true } : {}),
         },
       };
 

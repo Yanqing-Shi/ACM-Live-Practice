@@ -30,8 +30,17 @@ export function recordStatus(record: RunRecord): RunStatus {
   return record.exitCode === 0 ? "ok" : "runtime_error";
 }
 
-export function StatusBadge({ status }: { status: RunStatus }) {
-  return <span className={`badge ${statusTone(status)}`}>{STATUS_LABELS[status]}</span>;
+/**
+ * A run's status. A stopped run carries an existing status for older
+ * clients ("runtime_error", or "rejected" before it started), but here it
+ * reads as what happened.
+ */
+export function StatusBadge({ status, stopped = false }: { status: RunStatus; stopped?: boolean }) {
+  return stopped ? (
+    <span className="badge neutral">Stopped</span>
+  ) : (
+    <span className={`badge ${statusTone(status)}`}>{STATUS_LABELS[status]}</span>
+  );
 }
 
 function formatTime(iso: string): string {
@@ -125,7 +134,9 @@ export function BottomPanel({
 
   const history = runHistory.slice().reverse();
   const testsLabel =
-    testRun && testRun.state === "finished" ? `Tests (${testRun.passed}/${testRun.total})` : "Tests";
+    testRun && testRun.state === "finished" && !testRun.stopped
+      ? `Tests (${testRun.passed}/${testRun.total})`
+      : "Tests";
 
   return (
     <section
@@ -211,7 +222,7 @@ export function BottomPanel({
           {output ? (
             <>
               <div className="output-meta">
-                <StatusBadge status={output.status} />
+                <StatusBadge status={output.status} stopped={output.stopped} />
                 <span className="muted">run by {output.runner}</span>
               </div>
               <pre className="console-output" data-testid="run-output">
@@ -252,7 +263,7 @@ export function BottomPanel({
                     }}
                   >
                     <span className="history-time">{formatTime(record.finishedAt)}</span>
-                    <StatusBadge status={recordStatus(record)} />
+                    <StatusBadge status={recordStatus(record)} stopped={record.stopped} />
                     <span className="history-file">{record.filePath}</span>
                     {record.kind === "tests" ? (
                       <span className="history-kind">

@@ -36,6 +36,8 @@ export type BuildRequest = {
   jobDir: string;
   /** Keep the build for this room and reuse it while nothing it depends on changes. */
   cache?: { store: BuildCache; room: object };
+  /** Stops the compile; it then fails with a result that has `stopped`. */
+  signal?: AbortSignal;
 };
 
 export type BuiltProgram = {
@@ -51,7 +53,7 @@ export type BuiltProgram = {
 
 export type BuildOutcome =
   | { ok: true; program: BuiltProgram }
-  /** The compile step's result, whose verdict is not "ok". */
+  /** The compile step's result: its verdict is not "ok", or it has `stopped`. */
   | { ok: false; compile: ExecResult };
 
 /**
@@ -367,14 +369,16 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
         language === "kotlin" ? request.limits.kotlinCompile : request.limits.compile,
       ...dirs(buildDir),
       logDir: request.jobDir,
+      signal: request.signal,
     });
   } catch (error) {
     discard();
     throw error;
   }
 
-  // Failed compiles are never kept: the next run should show the errors again.
-  if (result.verdict !== "ok") {
+  // Failed compiles are never kept: the next run should show the errors
+  // again. Nor are stopped ones, whatever they managed to write.
+  if (result.verdict !== "ok" || result.stopped) {
     discard();
     return { ok: false, compile: result };
   }

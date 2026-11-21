@@ -179,20 +179,29 @@ test("snapshot restore sanitizes run history and ignores auditEvents", () => {
   assert.deepEqual(room.auditEvents, []);
 });
 
-test("compileCached survives saving and snapshot import; a malformed value is dropped", () => {
+test("compileCached and stopped survive saving and snapshot import; malformed values are dropped", () => {
   const roomId = uniqueRoomId("compile-cached");
   const room = createDefaultRoom();
-  const malformed = { ...createRunRecord({ id: "run-2" }), compileCached: "yes" };
+  const malformed = { ...createRunRecord({ id: "run-2" }), compileCached: "yes", stopped: 1 };
 
-  room.runHistory = [createRunRecord({ compileCached: true }), malformed as unknown as RunRecord];
+  room.runHistory = [
+    createRunRecord({ compileCached: true, stopped: true }),
+    malformed as unknown as RunRecord,
+  ];
+  // The way to stop the room's job exists only while it runs.
+  room.runStop = new AbortController();
 
   try {
     saveRoomToDisk(roomId, room);
 
+    const saved = fs.readFileSync(roomFilePath(roomId), "utf8");
     const loaded = loadRoomFromDisk(roomId) as Room;
 
+    assert.equal(saved.includes("runStop"), false);
     assert.equal(loaded.runHistory[0].compileCached, true);
+    assert.equal(loaded.runHistory[0].stopped, true);
     assert.equal("compileCached" in loaded.runHistory[1], false);
+    assert.equal("stopped" in loaded.runHistory[1], false);
   } finally {
     deleteRoomFromDisk(roomId);
   }
@@ -204,7 +213,9 @@ test("compileCached survives saving and snapshot import; a malformed value is dr
     runHistory: JSON.parse(JSON.stringify(room.runHistory)),
   });
   assert.equal(restored.runHistory[0].compileCached, true);
+  assert.equal(restored.runHistory[0].stopped, true);
   assert.equal("compileCached" in restored.runHistory[1], false);
+  assert.equal("stopped" in restored.runHistory[1], false);
 });
 
 test("a test run's history entry keeps its kind and summary; the live results are not saved", () => {

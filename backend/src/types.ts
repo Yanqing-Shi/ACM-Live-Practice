@@ -27,6 +27,7 @@ export type AuditEventAction =
   | "console_input_updated"
   | "stdin_mode_updated"
   | "run_started"
+  | "run_stopped"
   | "run_finished"
   | "snapshot_restored";
 
@@ -72,6 +73,11 @@ export type Room = {
   contest: ContestState;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;
+  /**
+   * Runtime only: stops the room's current job, set for as long as
+   * `runInProgress` is. Aborted with a `StopReason` (see `runJob.ts`).
+   */
+  runStop?: AbortController;
   /** Runtime only: the latest test run, for members who join after it. */
   testRun?: TestRun;
 };

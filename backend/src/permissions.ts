@@ -43,6 +43,7 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
   switch_file: controllerOnly("switch the active file"),
   run_code: controllerOnly("run code"),
   run_tests: controllerOnly("run tests"),
+  stop_run: controllerOnly("stop a run"),
   create_file: controllerOnly("create files"),
   create_folder: controllerOnly("create folders"),
   rename_item: controllerOnly("rename files or folders"),

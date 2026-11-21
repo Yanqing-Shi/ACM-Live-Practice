@@ -126,11 +126,17 @@ export class RoomViewProvider extends RoomTree<vscode.TreeItem> {
           command: "icpcLive.clockMenu",
         }
       ),
-      item("Run the open file", {
-        description: "Ctrl+Enter",
-        icon: "play",
-        command: "icpcLive.runCode",
-      }),
+      state.running && this.client.isController && this.client.can("stop")
+        ? item("Stop the run", {
+            description: "something is running",
+            icon: "debug-stop",
+            command: "icpcLive.stopRun",
+          })
+        : item("Run the open file", {
+            description: "Ctrl+Enter",
+            icon: "play",
+            command: "icpcLive.runCode",
+          }),
       item("Program input", {
         description:
           state.stdinMode === "console" ? "typed · click to edit" : "from input.in · click to change",
@@ -223,11 +229,13 @@ export class RunHistoryViewProvider extends RoomTree<RunRecord> {
     const status = recordStatus(record);
     const time = new Date(record.finishedAt);
 
+    // A stopped run keeps an existing status for older clients; here it
+    // reads as what happened.
     return item(record.filePath, {
-      description: `${STATUS_LABELS[status]} · ${record.runner} · ${
+      description: `${record.stopped ? "stopped" : STATUS_LABELS[status]} · ${record.runner} · ${
         Number.isNaN(time.getTime()) ? "" : time.toLocaleTimeString()
       }`,
-      icon: status === "ok" ? "pass" : "error",
+      icon: record.stopped ? "debug-stop" : status === "ok" ? "pass" : "error",
       command: "icpcLive.openRunOutput",
       args: [record],
       tooltip: "Show this run's output",

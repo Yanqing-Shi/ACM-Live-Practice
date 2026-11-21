@@ -19,10 +19,12 @@ import { getLanguageFromPath, type SupportedLanguage } from "./sandbox/languages
 import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
 import {
   createRunQueue,
+  RunQueueAbortedError,
   RunQueueFullError,
   RunQueueTimeoutError,
   type RunQueue,
 } from "./sandbox/runQueue";
+import { stoppedBeforeStart } from "./sandbox/supervise";
 import type { FileItem, Room, RunRecord, RunResultMessage } from "./types";
 import {
   mergeSyncedFilesIntoRoom,
@@ -185,12 +187,40 @@ export function rejectedResult(
   };
 }
 
-/** Thrown by `Job.execute` once the job's signal has fired. */
-export class JobAbortedError extends Error {
-  constructor() {
-    super("The run was stopped.");
-    this.name = "JobAbortedError";
+/**
+ * Why a job was stopped, as passed to `AbortController.abort`: a member
+ * pressed Stop, or the last member left the room.
+ */
+export type StopReason = { stoppedBy: string } | { roomEmptied: true };
+
+/** "Stopped by Alice": who or what stopped a job, from its signal's reason. */
+export function stopLabel(signal: AbortSignal): string {
+  const reason = signal.reason as { stoppedBy?: unknown; roomEmptied?: unknown } | undefined;
+
+  if (reason && typeof reason === "object") {
+    if (typeof reason.stoppedBy === "string") return `Stopped by ${reason.stoppedBy}`;
+    if (reason.roomEmptied === true) return "Stopped because everyone left the room";
   }
+
+  return "Stopped";
+}
+
+/**
+ * The result of a job that never got a runner: the queue refused it, or it
+ * was stopped while it waited. Neither goes into the run history.
+ */
+export function notStartedResult(
+  userName: string,
+  outcome: { reason: string; stopped?: boolean },
+  kind?: "tests"
+): RunResultMessage {
+  if (!outcome.stopped) return rejectedResult(userName, outcome.reason, kind);
+
+  return {
+    ...rejectedResult(userName, outcome.reason, kind),
+    output: `[${outcome.reason}]\nThe run was stopped while it waited for a free runner.\n`,
+    stopped: true,
+  };
 }
 
 export type Job = {
@@ -203,16 +233,18 @@ export type Job = {
   /** When the job got its queue slot. */
   readonly startedAt: string;
   /**
-   * Fires when the job should stop. Recipes check it between steps, and
-   * `execute` refuses to start a new execution once it has fired. (Stopping
-   * an execution that is already running needs the executor's help: B4.)
+   * Fires when the job is stopped (`StopReason`). The compile or execution
+   * in progress is killed and returns with `stopped`; later ones return
+   * `stopped` at once without starting anything. Recipes check `stopped` on
+   * each result and report the stop (`stopLabel`).
    */
   readonly signal: AbortSignal;
   /** Tell everyone how the job is getting on, as a "running" `run_result`. */
   progress(output: string): void;
   /**
    * Compile a source file, or reuse the room's kept build of it. Programs
-   * built here are released when the job ends.
+   * built here are released when the job ends. A compile that was stopped
+   * comes back as a failed build whose result has `stopped`.
    */
   build(sourcePath: string, language: SupportedLanguage): Promise<BuildOutcome>;
   /**
@@ -223,7 +255,9 @@ export type Job = {
   /**
    * Between two executions: when another room is waiting for a runner, give
    * this job's slot to it and queue again behind it. Rooms keep their order,
-   * and a long job cannot hold a runner while others wait.
+   * and a long job cannot hold a runner while others wait. When the job is
+   * stopped while it waits, it returns without a slot, and the next
+   * execution reports the stop.
    */
   yieldSlot(): Promise<void>;
   /**
@@ -248,8 +282,12 @@ export type JobOptions = {
 
 export type JobOutcome<T> =
   | { ok: true; value: T }
-  /** The queue was full or the wait for a runner timed out. */
-  | { ok: false; reason: string };
+  /**
+   * The queue was full or the wait for a runner timed out; or, with
+   * `stopped`, the job was stopped while it waited (`reason` is then its
+   * `stopLabel`). See `notStartedResult`.
+   */
+  | { ok: false; reason: string; stopped?: boolean };
 
 /**
  * Wait for a runner, prepare the job's workspace and run the recipe in it.
@@ -271,17 +309,24 @@ export async function runJob<T>(
   let release: (() => void) | null;
 
   try {
-    release = await queue.acquire((position) => {
-      report(
-        progressResult(
-          userName,
-          "queued",
-          `[Queued, position ${position}]\nWaiting for a free runner...\n`,
-          kind
-        )
-      );
-    });
+    release = await queue.acquire(
+      (position) => {
+        report(
+          progressResult(
+            userName,
+            "queued",
+            `[Queued, position ${position}]\nWaiting for a free runner...\n`,
+            kind
+          )
+        );
+      },
+      { signal }
+    );
   } catch (error) {
+    if (error instanceof RunQueueAbortedError) {
+      return { ok: false, reason: stopLabel(signal), stopped: true };
+    }
+
     if (error instanceof RunQueueFullError || error instanceof RunQueueTimeoutError) {
       return { ok: false, reason: error.message };
     }
@@ -328,6 +373,7 @@ export async function runJob<T>(
           workspaceDir,
           jobDir,
           cache: runner.buildCache ? { store: runner.buildCache, room } : undefined,
+          signal,
         });
 
         if (outcome.ok) programs.push(outcome.program);
@@ -336,7 +382,8 @@ export async function runJob<T>(
       },
 
       async execute(program, { dir, stdin }) {
-        if (signal.aborted) throw new JobAbortedError();
+        // Executors check this too; a stopped job must not even prepare one.
+        if (signal.aborted) return stoppedBeforeStart();
 
         const top = dir === "" || dir === ".";
 
@@ -358,18 +405,26 @@ export async function runJob<T>(
           workspaceDir,
           buildDir: program.buildDir,
           logDir,
+          signal,
         });
       },
 
       async yieldSlot() {
-        if (!release || queue.waiting === 0) return;
+        if (!release || queue.waiting === 0 || signal.aborted) return;
 
         // The slot goes straight to the first room in line, and this job
         // queues behind the others. It already waited its turn once, so it
         // is not timed out now.
         release();
         release = null;
-        release = await queue.acquire(undefined, { timeout: false });
+
+        try {
+          release = await queue.acquire(undefined, { timeout: false, signal });
+        } catch (error) {
+          // Stopped while waiting: the job carries on without a slot, and
+          // its next execution reports the stop without starting anything.
+          if (!(error instanceof RunQueueAbortedError)) throw error;
+        }
       },
 
       syncBack() {

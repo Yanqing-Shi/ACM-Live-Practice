@@ -39,8 +39,9 @@ export type ContestState = {
  *
  * - `tests`: sample tests as files (`run_tests`, `test_case_result`,
  *   `room_state.testRun`).
+ * - `stop`: stopping the room's run (`stop_run`; `stopped` on results).
  */
-export type Capability = "tests";
+export type Capability = "tests" | "stop";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -143,6 +144,15 @@ export type RunTestsMessage = {
   activeFilePath?: string;
 };
 
+/**
+ * Stop the room's run, test run or other job, whether it is running or still
+ * waiting for a runner. Its result says so with `stopped`. Ignored when
+ * nothing is running. Capability `stop`.
+ */
+export type StopRunMessage = {
+  type: "stop_run";
+};
+
 export type UpdateConsoleInputMessage = {
   type: "update_console_input";
   consoleInput: string;
@@ -183,6 +193,7 @@ export type ClientMessage =
   | SwitchFileMessage
   | RunCodeMessage
   | RunTestsMessage
+  | StopRunMessage
   | CreateFileMessage
   | CreateFolderMessage
   | RenameItemMessage
@@ -239,6 +250,12 @@ export type RunRecord = {
   kind?: "tests";
   /** For a test run, how many tests passed, such as "3/4 passed". */
   summary?: string;
+  /**
+   * True when the run was stopped before it ended by itself (Stop, or
+   * everyone left the room). The status is then "runtime_error", or
+   * "rejected" when it was stopped before it started.
+   */
+  stopped?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -249,7 +266,7 @@ export type RunRecord = {
  * The outcome of one test. "accepted" and "wrong_answer" compare the output
  * with the `.ans` file; "no_answer" means the program finished normally but
  * there is no `.ans` file to compare with; "not_run" means the run ended
- * before this test, for example after a sandbox failure.
+ * before this test finished, for example after a sandbox failure or a stop.
  */
 export type TestVerdict =
   | "accepted"
@@ -302,10 +319,11 @@ export type TestCaseResult = {
 
 export type TestRunState =
   | "running"
+  /** The run is over; with `stopped`, it was stopped before the last test. */
   | "finished"
   | "compile_error"
   | "system_error"
-  /** The server was too busy to start it. */
+  /** The server was too busy to start it, or it was stopped before it started. */
   | "rejected";
 
 /**
@@ -322,8 +340,17 @@ export type TestRun = {
   state: TestRunState;
   /** The compiler's output, with "compile_error". */
   compileOutput?: string;
-  /** Why the run failed or was refused, with "system_error" and "rejected". */
+  /**
+   * Why the run failed, was refused or was stopped, with "system_error",
+   * "rejected" and `stopped`.
+   */
   message?: string;
+  /**
+   * True when the run was stopped (capability `stop`): the tests it did not
+   * finish are "not_run". The state is "finished", or "rejected" when it was
+   * stopped before it started.
+   */
+  stopped?: boolean;
   /** Tests accepted so far. */
   passed: number;
   /** Tests this run covers. */
@@ -454,6 +481,8 @@ export type RunResultMessage = {
    * `output` then summarises all tests for clients without the feature.
    */
   kind?: "tests";
+  /** As in `RunRecord`; the output then starts with "[Stopped by <name>]". */
+  stopped?: boolean;
 };
 
 /**

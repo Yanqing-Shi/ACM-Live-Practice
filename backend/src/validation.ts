@@ -153,6 +153,7 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
 
     case "leave_room":
     case "request_control":
+    case "stop_run":
     case "contest_start":
     case "contest_end":
     case "contest_reset":

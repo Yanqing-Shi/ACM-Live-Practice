@@ -5,6 +5,7 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
 import WebSocket from "ws";
+import type { FolderChoice } from "../companion";
 import type { ExtensionApi } from "../extension";
 import type {
   ClientMessage,
@@ -15,6 +16,8 @@ import type {
 } from "../protocol";
 import { inputUri, roomUri } from "../roomFileSystemProvider";
 import { seatFolderName } from "../roomUris";
+import { castleDefense } from "../test/companionSample";
+import { freePort } from "./freePort";
 
 const identity = JSON.parse(process.env.ICPC_LIVE_TEST_IDENTITY as string) as {
   serverUrl: string;
@@ -348,6 +351,89 @@ export async function run(): Promise<void> {
     assert.match(result.stdout, /answer 42/);
     await until("the run to appear in the history", () => client.state?.runHistory.length === 1);
     step("Run executes the open file with the typed input; everyone gets the result");
+
+    // --- Samples from Competitive Companion ----------------------------------------------
+    // The request is the one the browser extension sends; the questions an
+    // import asks are answered through the test hooks.
+    const settings = vscode.workspace.getConfiguration("icpcLive");
+    const companionPort = await until("the Competitive Companion listener", () => api.companion.port());
+    const post = (port: number, data: unknown) =>
+      fetch(`http://127.0.0.1:${port}/`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+    let offered: FolderChoice[] = [];
+    let existing: string[] = [];
+
+    assert.equal(companionPort, settings.get<number>("companion.port"));
+    api.companion.prompts.chooseFolder = async (_problem, choices) => {
+      offered = choices;
+      return "C";
+    };
+    api.companion.prompts.chooseExisting = async (_problem, _folder, replacing) => {
+      existing = replacing.filter((file) => file.exists).map((file) => file.path);
+      return "replace";
+    };
+
+    const cards = {
+      ...castleDefense,
+      name: "C. Cards",
+      tests: [
+        { input: "3\r\n1 2 3\r\n", output: "6" },
+        { input: "1\n5\n\n", output: "5\n" },
+      ],
+    };
+
+    assert.equal((await post(companionPort, cards)).status, 200);
+    await until("the samples to reach the teammate", () => bob.content("C/2.ans") === "5\n");
+    assert.equal(bob.content("C/1.in"), "3\n1 2 3\n");
+    assert.equal(bob.content("C/1.ans"), "6\n");
+    assert.equal(bob.content("C/2.in"), "1\n5\n");
+    assert.deepEqual(await fs.readDirectory(at("C")), [
+      ["1.ans", vscode.FileType.File],
+      ["1.in", vscode.FileType.File],
+      ["2.ans", vscode.FileType.File],
+      ["2.in", vscode.FileType.File],
+    ]);
+    // The open file, run.py, is at the top: that folder came first, then a
+    // new one named after the problem.
+    assert.deepEqual(
+      offered.slice(0, 2).map((choice) => [choice.path, choice.reason, choice.exists]),
+      [
+        ["", "open file", true],
+        ["C", "problem", false],
+      ]
+    );
+    // New files do not take over the room's active file.
+    await until("the file being worked on to stay the room's active file", () =>
+      client.state?.activeFilePath === "run.py" && bob.state?.activeFilePath === "run.py"
+    );
+
+    // Sent again with other samples, the tests of the same names are
+    // replaced, also in an editor that has one open.
+    const sample = await vscode.workspace.openTextDocument(at("C/1.in"));
+
+    assert.equal(sample.getText(), "3\n1 2 3\n");
+    assert.equal((await post(companionPort, { ...cards, tests: [{ input: "2\n7 8\n", output: "15\n" }] })).status, 200);
+    await until("the teammate to get the new sample", () =>
+      bob.content("C/1.in") === "2\n7 8\n" && bob.content("C/1.ans") === "15\n"
+    );
+    await until("the open document to show the new sample", () => sample.getText() === "2\n7 8\n");
+    assert.deepEqual(existing, ["C/1.in", "C/1.ans"]);
+    assert.equal(sample.isDirty, false);
+    assert.equal(bob.content("C/2.in"), "1\n5\n", "other tests are left alone");
+
+    // The settings stop the listener and move it to another port.
+    const otherPort = await freePort();
+
+    await settings.update("companion.enabled", false, vscode.ConfigurationTarget.Global);
+    await until("the listener to stop", () => api.companion.port() === null);
+    await rejects("sending while it is off", () => post(companionPort, cards), /fetch failed|ECONNREFUSED/);
+    await settings.update("companion.port", otherPort, vscode.ConfigurationTarget.Global);
+    await settings.update("companion.enabled", true, vscode.ConfigurationTarget.Global);
+    await until("the listener on the new port", () => api.companion.port() === otherPort);
+    step("samples sent by Competitive Companion become test files for everyone; settings move or stop the listener");
 
     // --- Giving control without being asked ----------------------------------------------
     assert.equal(client.can("handoff"), true, "the server can hand control over directly");

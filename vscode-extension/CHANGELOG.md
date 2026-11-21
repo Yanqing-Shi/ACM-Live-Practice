@@ -9,6 +9,7 @@
 - Any member can lock the room against newcomers: **Lock room** in the room menu, or **ICPC Live: Lock Room**. The Room view shows **Room locked** (click to unlock), and Leave Room warns that you could not get back in. Someone refused by a locked room is told so at once. Needs a server that supports it.
 - On servers with coach seats, **Join Room** asks whether you join as a member of the team or as a coach. A coach watches without taking a team seat: no Request Control, no room lock, and "coach" next to their name in the **Members** view.
 - On servers that pass control on from an idle controller, a member who asked sees when control comes to them next to the title of the **ICPC Live** section under the file tree, and the controller sees the countdown on the request. Shortly before control passes, what you typed is saved, as when you hand it over yourself. If control passed while you were idle, a notification says so and offers to ask for it back.
+- Imports a problem's sample tests from the Competitive Companion browser extension: click its button on the problem page, pick a folder in VS Code, and the samples are added to the room for everyone as `1.in`, `1.ans`, `2.in`, `2.ans`, and so on. Only the member with control can import. New settings: `icpcLive.companion.enabled` and `icpcLive.companion.port` (default 4244, which is in Competitive Companion's own list).
 
 ## 0.2.3
 

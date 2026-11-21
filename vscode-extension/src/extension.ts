@@ -1,5 +1,18 @@
 import * as vscode from "vscode";
 import {
+  checkFolderName,
+  folderChoices,
+  planSampleFiles,
+  type CompanionProblem,
+  type FolderChoice,
+  type SampleFile,
+} from "./companion";
+import {
+  COMPANION_DEFAULT_PORT,
+  startCompanionListener,
+  type CompanionListener,
+} from "./companionListener";
+import {
   clockAlertDecision,
   clockAlertThresholds,
   describeClockAlert,
@@ -122,12 +135,34 @@ function syncFileSystemAccess(): void {
     });
 }
 
+/** The questions an import from Competitive Companion asks. */
+export type CompanionPrompts = {
+  /** The folder for the samples; undefined cancels the import. */
+  chooseFolder: (problem: CompanionProblem, choices: FolderChoice[]) => Thenable<string | undefined>;
+  /**
+   * Tests with the new tests' names exist: replace them, or add the new ones
+   * after them (`adding` has the names they would get). undefined cancels.
+   */
+  chooseExisting: (
+    problem: CompanionProblem,
+    folder: string,
+    replacing: SampleFile[],
+    adding: SampleFile[]
+  ) => Thenable<"replace" | "after" | undefined>;
+};
+
 /** What integration tests reach through `extension.exports`. */
 export type ExtensionApi = {
   client: RoomClient;
   flushTyping: () => void;
   /** What Join Room does once the server, code and name have been typed. */
   enterRoom: (identity: RoomIdentity) => Promise<void>;
+  companion: {
+    /** The port the listener is on, or null while it is not listening. */
+    port: () => number | null;
+    /** Tests replace these to answer instead of a person. */
+    prompts: CompanionPrompts;
+  };
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
@@ -215,6 +250,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     createStatusBar(client),
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration("icpcLive.companion")) void syncCompanionListener();
+    }),
+    { dispose: stopCompanionListener },
     { dispose: () => client.disconnect() },
     { dispose: () => clearInterval(clockAlertTimer) },
 
@@ -247,6 +286,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     updateContext();
 
     if (accessChanged || current === null) syncFileSystemAccess();
+
+    // Competitive Companion is listened for while this window is in a room.
+    if ((previous === null) !== (current === null)) void syncCompanionListener();
 
     notifyControlRequest();
     watchClockAlerts();
@@ -306,7 +348,15 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   updateContext();
   void connectToOpenRoomFolder();
 
-  return { client, flushTyping, enterRoom };
+  return {
+    client,
+    flushTyping,
+    enterRoom,
+    companion: {
+      port: () => companionListener?.listener.port ?? null,
+      prompts: companionPrompts,
+    },
+  };
 }
 
 export function deactivate(): void {
@@ -1235,4 +1285,365 @@ async function followActiveFile(path: string, firstState: boolean): Promise<void
   } catch {
     // The file may have been deleted or renamed in the meantime.
   }
+}
+
+// --- Competitive Companion ------------------------------------------------------
+
+/** The listener and the port setting it was started with. */
+let companionListener: { listener: CompanionListener; port: number } | null = null;
+let companionSync: Promise<void> = Promise.resolve();
+let companionRetry: ReturnType<typeof setTimeout> | undefined;
+let companionStopped = false;
+/** Imports run one at a time, so their questions never overlap. */
+let companionImports: Promise<void> = Promise.resolve();
+
+const companionPrompts: CompanionPrompts = {
+  chooseFolder: chooseSampleFolder,
+  chooseExisting: chooseExistingSamples,
+};
+
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function errorCode(error: unknown): unknown {
+  return typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+}
+
+/**
+ * Start, stop or move the listener to match the settings. It runs only while
+ * this window is in a room: a window where Join Room was merely typed must
+ * leave the port to the room window it opens.
+ */
+function syncCompanionListener(retrying = false): Promise<void> {
+  clearTimeout(companionRetry);
+
+  companionSync = companionSync
+    .then(async () => {
+      const config = vscode.workspace.getConfiguration("icpcLive.companion");
+      const port = config.get<number>("port", COMPANION_DEFAULT_PORT);
+      const wanted = !companionStopped && config.get<boolean>("enabled", true) && client.state !== null;
+
+      if (companionListener && (!wanted || companionListener.port !== port)) {
+        const { listener } = companionListener;
+
+        companionListener = null;
+        await listener.close();
+      }
+
+      if (!wanted || companionListener) return;
+
+      try {
+        const listener = await startCompanionListener({
+          port,
+          onProblem: queueCompanionImport,
+          onRefused: (reason) => {
+            void vscode.window.showWarningMessage(
+              `ICPC Live: a problem from Competitive Companion could not be read. ${reason}`
+            );
+          },
+        });
+
+        companionListener = { listener, port };
+      } catch (error) {
+        // A window that has just taken over this seat can find the port still
+        // held by the window it replaced, which lets go of it a moment later.
+        if (!retrying && errorCode(error) === "EADDRINUSE") {
+          companionRetry = setTimeout(() => void syncCompanionListener(true), 1500);
+          return;
+        }
+
+        reportCompanionListenError(port, error);
+      }
+    })
+    .then(undefined, (error: unknown) => {
+      console.error("[ICPC Live] could not update the Competitive Companion listener", error);
+    });
+
+  return companionSync;
+}
+
+function stopCompanionListener(): void {
+  companionStopped = true;
+  void syncCompanionListener();
+}
+
+function reportCompanionListenError(port: number, error: unknown): void {
+  const code = errorCode(error);
+  const reason =
+    code === "EADDRINUSE"
+      ? `port ${port} is in use, probably by another tool that receives problems from Competitive Companion, or by another ICPC Live window`
+      : code === "EACCES"
+        ? `this computer does not allow listening on port ${port}`
+        : errorText(error);
+
+  void vscode.window
+    .showWarningMessage(
+      `ICPC Live cannot receive problems from Competitive Companion: ${reason}. Choose another port, and add the same port under Custom ports in Competitive Companion's settings.`,
+      "Choose Port…",
+      "Try Again"
+    )
+    .then((choice) => {
+      if (choice === "Try Again") {
+        void syncCompanionListener(true);
+      } else if (choice) {
+        void vscode.commands.executeCommand("workbench.action.openSettings", "icpcLive.companion.port");
+      }
+    });
+}
+
+function queueCompanionImport(problem: CompanionProblem): void {
+  companionImports = companionImports
+    .then(() => importCompanionProblem(problem))
+    .then(undefined, (error: unknown) => {
+      void vscode.window.showErrorMessage(
+        `ICPC Live: could not import the samples of “${problem.name}”. ${errorText(error)}`
+      );
+    });
+}
+
+function samplesCount(count: number): string {
+  return count === 1 ? "1 sample" : `${count} samples`;
+}
+
+function folderLabel(folder: string): string {
+  return folder ? `${folder}/` : "the room's top folder";
+}
+
+function baseName(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** "1.in" or "1.in to 3.ans". */
+function nameRange(files: SampleFile[]): string {
+  const names = files.map((file) => baseName(file.path));
+
+  return names.length === 1 ? names[0] : `${names[0]} to ${names[names.length - 1]}`;
+}
+
+/**
+ * Whether this window may change room files right now. If not, says why
+ * nothing was imported: the server would refuse the files anyway, and
+ * silence would look as if Competitive Companion had not worked.
+ */
+function canImport(title: string): boolean {
+  const state = client.state;
+
+  if (state && client.canEdit) return true;
+
+  const notImported = `so the samples of ${title} were not imported`;
+
+  if (!state) {
+    void vscode.window.showWarningMessage(`ICPC Live: this window is not in a room, ${notImported}.`);
+  } else if (client.isController) {
+    void vscode.window.showWarningMessage(
+      `ICPC Live: you are offline, ${notImported}. Send the problem again once you are back online.`
+    );
+  } else {
+    const who = state.currentController ? `${state.currentController} has control` : "nobody has control";
+
+    void vscode.window
+      .showWarningMessage(
+        `ICPC Live: ${who}, ${notImported}. Ask for control, then send the problem again.`,
+        "Request Control"
+      )
+      .then((choice) => {
+        if (choice) void vscode.commands.executeCommand("icpcLive.requestControl");
+      });
+  }
+
+  return false;
+}
+
+async function importCompanionProblem(problem: CompanionProblem): Promise<void> {
+  const title = `“${problem.name}”`;
+
+  if (problem.interactive) {
+    void vscode.window.showWarningMessage(
+      `ICPC Live: ${title} is interactive, so nothing was imported. Its samples are an exchange with the judge's program, which ICPC Live cannot run yet.`
+    );
+    return;
+  }
+
+  if (problem.tests.length === 0) {
+    void vscode.window.showWarningMessage(
+      `ICPC Live: ${title} has no sample tests, so nothing was imported.`
+    );
+    return;
+  }
+
+  if (!canImport(title)) return;
+
+  const openFile =
+    roomPathOf(vscode.window.activeTextEditor?.document.uri) || requireRoom().activeFilePath || null;
+  const folder = await companionPrompts.chooseFolder(
+    problem,
+    folderChoices(requireRoom(), openFile, problem)
+  );
+
+  // Questions can stay open for a while; control may have moved meanwhile.
+  if (folder === undefined || !canImport(title)) return;
+
+  let mode: "new" | "replace" | "after" = "new";
+  let files = planSampleFiles(requireRoom(), folder, problem.tests, "replace");
+
+  if (files.some((file) => file.exists)) {
+    const adding = planSampleFiles(requireRoom(), folder, problem.tests, "after");
+    const answer = await companionPrompts.chooseExisting(problem, folder, files, adding);
+
+    if (!answer || !canImport(title)) return;
+
+    mode = answer;
+    files = planSampleFiles(requireRoom(), folder, problem.tests, answer);
+  }
+
+  const { written, error } = await writeSampleFiles(files);
+  const where = folderLabel(folder);
+
+  if (error !== undefined) {
+    void vscode.window.showErrorMessage(
+      `ICPC Live: imported ${Math.floor(written / 2)} of ${samplesCount(problem.tests.length)} of ${title} into ${where}. ${errorText(error)}`
+    );
+    return;
+  }
+
+  const how =
+    mode === "after"
+      ? ` as ${nameRange(files)}`
+      : mode === "replace"
+        ? ", replacing the tests with the same names"
+        : "";
+
+  void vscode.window.showInformationMessage(
+    `ICPC Live: imported ${samplesCount(problem.tests.length)} of ${title} into ${where}${how}.`
+  );
+}
+
+/**
+ * Create or replace the files in order, waiting for the server to confirm
+ * each new one. Says how many were written, and why it stopped if it did.
+ */
+async function writeSampleFiles(files: SampleFile[]): Promise<{ written: number; error?: unknown }> {
+  const activeFile = requireRoom().activeFilePath;
+  const replaced = new Set(files.filter((file) => file.exists).map((file) => file.path));
+
+  if (replaced.size > 0) {
+    // An open editor shows replaced text only if it has nothing unsaved;
+    // what was typed is already in the room, so saving loses nothing.
+    flushTyping();
+
+    for (const document of openRoomDocuments()) {
+      const path = roomPathOf(document.uri);
+
+      if (document.isDirty && path && replaced.has(path)) await document.save();
+    }
+  }
+
+  let written = 0;
+  let error: unknown;
+
+  try {
+    for (const file of files) {
+      if (file.exists) {
+        client.updateFile(file.path, file.content, { external: true });
+      } else {
+        await client.request(
+          // activate: false keeps everyone's editor where it is; servers
+          // from before that field ignore it (see the restore below).
+          { type: "create_file", path: file.path, content: file.content, activate: false },
+          (state) => state.files.some((item) => item.path === file.path)
+        );
+      }
+
+      written += 1;
+    }
+  } catch (failure) {
+    error = failure;
+  }
+
+  // Older servers make each new file the room's active file, and teammates'
+  // editors follow it. Afterwards the file being worked on is put back.
+  const state = client.state;
+
+  if (client.canEdit && state && activeFile && state.activeFilePath !== activeFile && findFile(state, activeFile)) {
+    await client
+      .request({ type: "switch_file", path: activeFile }, (next) => next.activeFilePath === activeFile)
+      .catch(() => undefined);
+  }
+
+  return { written, error };
+}
+
+async function chooseSampleFolder(
+  problem: CompanionProblem,
+  choices: FolderChoice[]
+): Promise<string | undefined> {
+  type Item = vscode.QuickPickItem & { path?: string };
+
+  const toItem = (choice: FolderChoice): Item => {
+    const name = choice.path ? `${choice.path}/` : "Top folder";
+
+    if (choice.reason === "open file") {
+      return { label: `$(folder-opened) ${name}`, description: "folder of the open file", path: choice.path };
+    }
+
+    if (choice.reason === "problem") {
+      return choice.exists
+        ? { label: `$(folder) ${name}`, description: "named after the problem", path: choice.path }
+        : { label: `$(new-folder) ${name}`, description: "new folder for this problem", path: choice.path };
+    }
+
+    return { label: `$(${choice.path ? "folder" : "root-folder"}) ${name}`, path: choice.path };
+  };
+
+  const picked = await vscode.window.showQuickPick(
+    [...choices.map(toItem), { label: "$(edit) Another folder…", description: "type its name" } as Item],
+    {
+      title: `Import ${samplesCount(problem.tests.length)} of “${problem.name}” into…`,
+      placeHolder: "Folder for the sample tests",
+      // The browser has the focus when this opens.
+      ignoreFocusOut: true,
+    }
+  );
+
+  if (!picked) return undefined;
+  if (picked.path !== undefined) return picked.path;
+
+  const workspace = () => client.state ?? { files: [], folders: [] };
+  const typed = await vscode.window.showInputBox({
+    title: `Folder for the samples of “${problem.name}”`,
+    prompt: "A folder in the room, created if needed. Use / for a folder inside another, for example contest/A.",
+    value: choices.find((choice) => choice.reason === "problem")?.path ?? "",
+    ignoreFocusOut: true,
+    validateInput: (text) => {
+      const checked = checkFolderName(text, workspace());
+      return checked.ok ? null : checked.error;
+    },
+  });
+
+  if (typed === undefined) return undefined;
+
+  const checked = checkFolderName(typed, workspace());
+
+  return checked.ok ? checked.path : undefined;
+}
+
+async function chooseExistingSamples(
+  problem: CompanionProblem,
+  folder: string,
+  replacing: SampleFile[],
+  adding: SampleFile[]
+): Promise<"replace" | "after" | undefined> {
+  const where = folder ? `${folder}/` : "The room's top folder";
+  const choice = await vscode.window.showWarningMessage(
+    `${where} already has ${nameRange(replacing.filter((file) => file.exists))}.`,
+    {
+      modal: true,
+      detail: `Replace them with the samples of “${problem.name}”, or keep them and add the new samples as ${nameRange(adding)}?`,
+    },
+    "Replace",
+    "Add After"
+  );
+
+  return choice === "Replace" ? "replace" : choice === "Add After" ? "after" : undefined;
 }

@@ -60,8 +60,8 @@ The end-to-end tests run in Chromium, Firefox and WebKit, one after another. `np
 | --- | --- | --- |
 | Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, limits, persistence |
 | Web | `web/src/lib/lib.test.ts` | File tree, permissions, room state merging, contest clock, session storage, editor settings |
-| Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
-| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room |
+| Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, Competitive Companion's data and listener, and the client against the real server |
+| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room, samples from Competitive Companion |
 | End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, editor settings, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container, as the CI `sandbox` job does. |
 

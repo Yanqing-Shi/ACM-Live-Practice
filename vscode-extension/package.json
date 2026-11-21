@@ -46,6 +46,20 @@
             1
           ],
           "description": "Minutes before the end of a contest at which to show a warning. One is also shown when time is up. An empty list turns these warnings off."
+        },
+        "icpcLive.companion.enabled": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "markdownDescription": "Receive problems from the [Competitive Companion](https://github.com/jmerle/competitive-companion) browser extension while this window is in a room, and add their sample tests to the room as `1.in`, `1.ans`, `2.in`, `2.ans`, and so on. Only works while you hold control."
+        },
+        "icpcLive.companion.port": {
+          "type": "integer",
+          "default": 4244,
+          "minimum": 1024,
+          "maximum": 65535,
+          "scope": "application",
+          "markdownDescription": "Port on this computer where ICPC Live listens for Competitive Companion. The default, 4244, is in Competitive Companion's own list. Any other port must also be added under **Custom ports** in Competitive Companion's settings."
         }
       }
     },

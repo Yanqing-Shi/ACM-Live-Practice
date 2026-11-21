@@ -322,6 +322,32 @@ test("typed text reaches teammates and never moves the file's modification time"
   });
 });
 
+test("text replaced from outside the editors is reported like a teammate's edit", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
+    const roomId = await createRoom();
+    const alice = newClient();
+    const bob = newClient();
+
+    await alice.connect({ serverUrl, roomId, userName: "Alice" });
+    await alice.request({ type: "create_file", path: "1.in", content: "old\n" }, (state) => state.files.length === 1);
+    await bob.connect({ serverUrl, roomId, userName: "Bob" });
+
+    const before = alice.fileClock.get("1.in").mtime;
+    const changes: StateChange[] = [];
+
+    alice.onDidChangeState((change) => changes.push(change));
+    alice.updateFile("1.in", "new\n", { external: true });
+
+    // Reported at once, with a new modification time, so that open editors
+    // reload the file.
+    assert.equal(changes.length, 1);
+    assert.deepEqual(changes[0].changes, [{ type: "changed", kind: "file", path: "1.in" }]);
+    assert.equal(alice.fileClock.get("1.in").mtime > before, true);
+    assert.equal(alice.state?.files[0].content, "new\n");
+    await until(() => bob.state?.files[0].content === "new\n", "Bob to receive the new text");
+  });
+});
+
 test("a room update older than the typist's text does not replace it", options, async () => {
   await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
     const roomId = await createRoom();

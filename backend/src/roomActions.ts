@@ -413,7 +413,8 @@ export function createFolder(room: Room, rawPath: string): ActionResult {
 export function createFile(
   room: Room,
   rawPath: string,
-  content = ""
+  content = "",
+  options: { activate?: boolean } = {}
 ): ActionResult {
   const newPath = rawPath.trim();
 
@@ -475,7 +476,10 @@ export function createFile(
     content,
   });
 
-  room.activeFilePath = newPath;
+  // Uploads add files without moving everyone's editor to each of them.
+  if (options.activate !== false) {
+    room.activeFilePath = newPath;
+  }
 
   return { ok: true };
 }

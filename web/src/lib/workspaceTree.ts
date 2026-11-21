@@ -176,3 +176,77 @@ export function resolveNewEntry(
 
   return { ok: true, path };
 }
+
+/**
+ * Where a copy of a file or folder goes: beside it, named as editors name
+ * copies ("main copy.cpp", then "main copy 2.cpp"). Copying a copy numbers
+ * on from the original name instead of adding "copy" again.
+ */
+export function duplicateTarget(
+  item: { type: "file" | "folder"; path: string },
+  existing: ReadonlySet<string>
+): { ok: true; path: string } | { ok: false; error: string } {
+  const parent = parentOf(item.path);
+  const name = baseName(item.path);
+  // A file keeps its extension last; a leading dot (".gitignore") is not one.
+  const dot = item.type === "file" ? name.lastIndexOf(".") : -1;
+  const extension = dot > 0 ? name.slice(dot) : "";
+  const stem = (dot > 0 ? name.slice(0, dot) : name).replace(/ copy(?: \d+)?$/, "");
+
+  for (let number = 1; number <= existing.size + 1; number++) {
+    const candidate = `${stem} copy${number === 1 ? "" : ` ${number}`}${extension}`;
+    const resolved = resolveNewEntry(candidate, parent, existing);
+
+    // A taken name moves on to the next number; any other problem is final.
+    if (resolved.ok || !existing.has(parent ? `${parent}/${candidate}` : candidate)) {
+      return resolved;
+    }
+  }
+
+  return { ok: false, error: "No free name was found for the copy." };
+}
+
+/**
+ * Everything to create for a copy of `item`: the file, or the folder with
+ * its subfolders and files, moved under the copy's path.
+ */
+export function planDuplicate(
+  item: { type: "file" | "folder"; path: string },
+  files: ReadonlyArray<FileItem>,
+  folders: readonly string[]
+):
+  | { ok: true; target: string; folders: string[]; files: FileItem[] }
+  | { ok: false; error: string } {
+  const target = duplicateTarget(item, new Set([...files.map((file) => file.path), ...folders]));
+
+  if (!target.ok) return target;
+
+  if (item.type === "file") {
+    const file = files.find((candidate) => candidate.path === item.path);
+
+    if (!file) return { ok: false, error: `"${item.path}" no longer exists.` };
+
+    return {
+      ok: true,
+      target: target.path,
+      folders: [],
+      files: [{ path: target.path, content: file.content }],
+    };
+  }
+
+  const prefix = `${item.path}/`;
+  const moved = (path: string) => target.path + path.slice(item.path.length);
+  const copy = {
+    // The folder itself first, so that an empty folder is copied too.
+    folders: [target.path, ...folders.filter((path) => path.startsWith(prefix)).map(moved)],
+    files: files
+      .filter((file) => file.path.startsWith(prefix))
+      .map((file) => ({ path: moved(file.path), content: file.content })),
+  };
+
+  if ([...copy.folders, ...copy.files.map((file) => file.path)].some((path) => path.length > MAX_PATH_LENGTH)) {
+    return { ok: false, error: "A path inside the copy would be too long." };
+  }
+
+  return { ok: true, target: target.path, ...copy };
+}

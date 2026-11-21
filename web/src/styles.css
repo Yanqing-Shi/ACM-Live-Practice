@@ -696,6 +696,16 @@ select {
   align-items: center;
 }
 
+/* Where something dragged over the tree would land. */
+.tree-row.drop-target {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.tree-scroll.drop-root {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
 /* One block per level of nesting, with a guide line down its middle. */
 .tree-indent {
   flex: none;

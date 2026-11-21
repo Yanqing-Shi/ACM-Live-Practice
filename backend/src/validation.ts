@@ -191,6 +191,9 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       if (value.content !== undefined && typeof value.content !== "string") {
         return invalid("Invalid file content");
       }
+      if (value.activate !== undefined && typeof value.activate !== "boolean") {
+        return invalid("Invalid activate");
+      }
       break;
 
     case "rename_item":

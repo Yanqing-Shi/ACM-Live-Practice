@@ -189,10 +189,19 @@ export function RoomView({
           onOpenFile={openFile}
           onCreateFile={(path) => send({ type: "create_file", path })}
           onCreateFolder={(path) => send({ type: "create_folder", path })}
+          onAddEntries={(entries) => {
+            for (const path of entries.folders) send({ type: "create_folder", path });
+
+            // The room stays on the file it is on rather than jumping to each new one.
+            for (const file of entries.files) {
+              send({ type: "create_file", path: file.path, content: file.content, activate: false });
+            }
+          }}
           onRename={(item, newPath) =>
             send({ type: "rename_item", itemType: item.type, oldPath: item.path, newPath })
           }
           onDelete={(item) => setDialog({ kind: "delete", item })}
+          onNotice={addNotice}
         />
 
         <div className="center">

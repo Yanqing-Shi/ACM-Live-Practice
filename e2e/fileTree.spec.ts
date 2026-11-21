@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import fs from "fs";
 
 function row(page: Page, path: string): Locator {
   return page.locator(`.tree-row[data-path="${path}"]`);
@@ -123,4 +124,103 @@ test("files and folders are created inline in the tree, nested with indentation"
   await expect(bob.getByLabel("Workspace files").getByRole("button", { name: "New File" })).toBeDisabled();
   await expect(bob.getByLabel("Workspace files").getByRole("button", { name: "New Folder" })).toBeDisabled();
   await expect(bob.getByRole("button", { name: /^Rename / })).toHaveCount(0);
+});
+
+test("files are uploaded, dropped in, duplicated and downloaded; a teammate sees the results", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+
+  await alice.goto("/");
+  await alice.getByLabel("Your name").fill("Alice");
+  await alice.getByRole("button", { name: "Create a new room" }).click();
+
+  const code = ((await alice.getByTestId("room-code").textContent()) as string).replace("-", "");
+  const aliceFiles = alice.getByLabel("Workspace files");
+
+  await aliceFiles.getByRole("button", { name: "New File" }).click();
+  await alice.getByLabel("New file name").fill("A/main.cpp");
+  await alice.getByLabel("New file name").press("Enter");
+  await alice.locator(".editor-host").click();
+  await alice.keyboard.insertText("int main() { return 0; }\n");
+
+  const bob = await (await browser.newContext()).newPage();
+  const bobEditor = bob.locator(".editor-host .view-lines");
+
+  await bob.goto(`/r/${code}`);
+  await bob.getByLabel("Your name").fill("Bob");
+  await bob.getByRole("button", { name: "Join room" }).click();
+  await expect(bobEditor).toContainText("return 0;");
+
+  // --- Upload: text files only, and nobody's editor jumps to them ------------------
+  await alice.locator(".tree-scroll").click({ position: { x: 100, y: 300 } }); // top level
+
+  const chooser = alice.waitForEvent("filechooser");
+
+  await aliceFiles.getByRole("button", { name: "Upload files" }).click();
+  await (await chooser).setFiles([
+    { name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("check the edge cases\n") },
+    { name: "a.out", mimeType: "application/octet-stream", buffer: Buffer.from([0x7f, 0x45, 0, 0]) },
+  ]);
+
+  await expect(row(bob, "notes.txt")).toHaveAttribute("data-depth", "0");
+  await expect(alice.getByText("Not uploaded: a.out is not a text file.")).toBeVisible();
+  await expect(row(bob, "a.out")).toHaveCount(0);
+  await expect(alice.locator(".editor-path")).toHaveText("A/main.cpp");
+  await expect(bob.locator(".editor-path")).toHaveText("A/main.cpp");
+
+  await row(bob, "notes.txt").click();
+  await expect(bobEditor).toContainText("check the edge cases");
+
+  // --- A name that is taken is skipped, never overwritten ----------------------------
+  await alice.getByTestId("upload-input").setInputFiles({
+    name: "notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("REPLACED\n"),
+  });
+  await expect(alice.getByText(/^Skipped notes\.txt: that name is already taken/)).toBeVisible();
+  await expect(bobEditor).toContainText("check the edge cases");
+  await expect(bobEditor).not.toContainText("REPLACED");
+
+  // --- Files dropped from the computer onto a folder go into it ----------------------
+  const dataTransfer = await alice.evaluateHandle(() => {
+    const transfer = new DataTransfer();
+
+    transfer.items.add(new File(["1 2\n"], "1.in", { type: "text/plain" }));
+    return transfer;
+  });
+
+  await row(alice, "A").dispatchEvent("dragover", { dataTransfer });
+  await row(alice, "A").dispatchEvent("drop", { dataTransfer });
+  await expect(row(bob, "A/1.in")).toHaveAttribute("data-depth", "1");
+
+  // --- Duplicate a file twice, then a whole folder ------------------------------------
+  for (const copy of ["A/main copy.cpp", "A/main copy 2.cpp"]) {
+    await row(alice, "A/main.cpp").hover();
+    await alice.getByRole("button", { name: "Duplicate A/main.cpp" }).click();
+    await expect(row(bob, copy)).toBeVisible();
+  }
+
+  await row(bob, "A/main copy 2.cpp").click();
+  await expect(bob.locator(".editor-path")).toHaveText("A/main copy 2.cpp");
+  await expect(bobEditor).toContainText("return 0;");
+
+  await row(alice, "A").hover();
+  await alice.getByRole("button", { name: "Duplicate A", exact: true }).click();
+  await expect(row(bob, "A copy/main.cpp")).toHaveAttribute("data-depth", "1");
+  await expect(row(bob, "A copy/1.in")).toBeVisible();
+  await expect(alice.locator(".editor-path")).toHaveText("A/main.cpp");
+
+  // --- Without control: download yes, upload and duplicate no --------------------------
+  await expect(
+    bob.getByLabel("Workspace files").getByRole("button", { name: "Upload files" })
+  ).toBeDisabled();
+  await row(bob, "notes.txt").hover();
+  await expect(bob.getByRole("button", { name: "Duplicate notes.txt" })).toHaveCount(0);
+
+  const download = bob.waitForEvent("download");
+
+  await bob.getByRole("button", { name: "Download notes.txt" }).click();
+  expect((await download).suggestedFilename()).toBe("notes.txt");
+  expect(fs.readFileSync(await (await download).path(), "utf8")).toBe("check the edge cases\n");
 });

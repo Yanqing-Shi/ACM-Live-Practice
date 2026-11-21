@@ -28,7 +28,8 @@ export async function createRoom(): Promise<string> {
   return body.roomId;
 }
 
-function saveBlob(blob: Blob, fileName: string): void {
+/** Hand the browser a file to save, as a download. */
+export function saveBlob(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
 

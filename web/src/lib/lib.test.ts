@@ -22,6 +22,14 @@ import {
 import { createSessionStore } from "./sessionStore";
 import { applyTextEdit, minimalEdit } from "./textDiff";
 import {
+  decodeTextFile,
+  describeUpload,
+  MAX_UPLOAD_CHARS,
+  planUpload,
+  readUploadCandidate,
+  uploadTooLarge,
+} from "./upload";
+import {
   cleanRoomInput,
   formatRoomCode,
   isJoinableRoomInput,
@@ -35,9 +43,11 @@ import {
   baseName,
   buildFileTree,
   creationParent,
+  duplicateTarget,
   getEmptyWorkspaceMessage,
   parentFolders,
   parentOf,
+  planDuplicate,
   resolveNewEntry,
   shouldShowItemActions,
 } from "./workspaceTree";
@@ -185,6 +195,210 @@ describe("workspace tree", () => {
       ok: true,
       path: "A/solution.cpp",
     });
+  });
+});
+
+describe("duplicate", () => {
+  const file = (path: string) => ({ type: "file" as const, path });
+  const folder = (path: string) => ({ type: "folder" as const, path });
+  const target = (item: { type: "file" | "folder"; path: string }, names: string[]) => {
+    const resolved = duplicateTarget(item, new Set(names));
+    return resolved.ok ? resolved.path : resolved.error;
+  };
+
+  test("copies are named like an editor names them", () => {
+    expect(target(file("main.cpp"), ["main.cpp"])).toBe("main copy.cpp");
+    expect(target(file("main.cpp"), ["main.cpp", "main copy.cpp"])).toBe("main copy 2.cpp");
+    expect(
+      target(file("A/main.cpp"), ["A", "A/main.cpp", "A/main copy.cpp", "A/main copy 2.cpp"])
+    ).toBe("A/main copy 3.cpp");
+    // The extension is the last one; a leading dot is part of the name.
+    expect(target(file("in.tar.gz"), ["in.tar.gz"])).toBe("in.tar copy.gz");
+    expect(target(file(".gitignore"), [".gitignore"])).toBe(".gitignore copy");
+    expect(target(file("Makefile"), ["Makefile"])).toBe("Makefile copy");
+    // A folder name has no extension, even with a dot in it.
+    expect(target(folder("A"), ["A", "A/main.cpp"])).toBe("A copy");
+    expect(target(folder("v1.2"), ["v1.2"])).toBe("v1.2 copy");
+  });
+
+  test("copying a copy numbers on instead of adding copy again", () => {
+    const names = ["main.cpp", "main copy.cpp", "main copy 2.cpp"];
+
+    expect(target(file("main copy.cpp"), names)).toBe("main copy 3.cpp");
+    expect(target(file("main copy 2.cpp"), names)).toBe("main copy 3.cpp");
+    expect(target(folder("A copy"), ["A", "A copy"])).toBe("A copy 2");
+  });
+
+  test("a copy whose path would be too long is refused", () => {
+    const long = `${"x".repeat(195)}.cpp`;
+
+    expect(target(file(long), [long])).toMatch(/too long/);
+  });
+
+  test("a folder copy brings its subfolders and files along", () => {
+    const files = [
+      { path: "A/main.cpp", content: "int main(){}" },
+      { path: "A/tests/1.in", content: "1 2" },
+      { path: "AB/other.cpp", content: "no" },
+    ];
+    const folders = ["A", "A/tests", "A/empty", "AB"];
+
+    expect(planDuplicate(folder("A"), files, folders)).toEqual({
+      ok: true,
+      target: "A copy",
+      folders: ["A copy", "A copy/tests", "A copy/empty"],
+      files: [
+        { path: "A copy/main.cpp", content: "int main(){}" },
+        { path: "A copy/tests/1.in", content: "1 2" },
+      ],
+    });
+    expect(planDuplicate(file("A/main.cpp"), files, folders)).toEqual({
+      ok: true,
+      target: "A/main copy.cpp",
+      folders: [],
+      files: [{ path: "A/main copy.cpp", content: "int main(){}" }],
+    });
+    expect(planDuplicate(file("gone.cpp"), files, folders).ok).toBe(false);
+  });
+
+  test("a folder copy with a path inside that would be too long is refused", () => {
+    const deep = `A/${"d".repeat(190)}`;
+    const copy = planDuplicate(folder("A"), [{ path: `${deep}/x.txt`, content: "" }], ["A", deep]);
+
+    expect(copy.ok ? "" : copy.error).toMatch(/too long/);
+  });
+});
+
+describe("upload", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+
+  test("text files are read as UTF-8; binaries and other encodings are refused", () => {
+    expect(decodeTextFile(bytes("int main() {}\n"))).toEqual({ ok: true, text: "int main() {}\n" });
+    expect(decodeTextFile(bytes("héllo, 世界\r\n"))).toEqual({ ok: true, text: "héllo, 世界\r\n" });
+    // A byte-order mark is not part of the text.
+    expect(decodeTextFile(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]))).toEqual({ ok: true, text: "a" });
+    expect(decodeTextFile(new Uint8Array())).toEqual({ ok: true, text: "" });
+    expect(decodeTextFile(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1]))).toEqual({
+      ok: false,
+      error: "is not a text file",
+    });
+    // Latin-1 "é" on its own is not valid UTF-8.
+    expect(decodeTextFile(new Uint8Array([0x63, 0x61, 0x66, 0xe9]))).toEqual({
+      ok: false,
+      error: "is not UTF-8 text",
+    });
+  });
+
+  test("the server's per-file limit is checked before sending", () => {
+    expect(decodeTextFile(bytes("x".repeat(MAX_UPLOAD_CHARS))).ok).toBe(true);
+    expect(decodeTextFile(bytes("x".repeat(MAX_UPLOAD_CHARS + 1)))).toEqual({
+      ok: false,
+      error: "is larger than 256 KiB, the most one room file can hold",
+    });
+    // Too big to be worth reading at all.
+    expect(uploadTooLarge(3 * MAX_UPLOAD_CHARS)).toBe(false);
+    expect(uploadTooLarge(3 * MAX_UPLOAD_CHARS + 1)).toBe(true);
+  });
+
+  test("reading a file turns it into a candidate or a reason", async () => {
+    const fakeFile = (name: string, content: Uint8Array) => ({
+      name,
+      size: content.length,
+      arrayBuffer: async () => content.slice().buffer,
+    });
+
+    expect(await readUploadCandidate(fakeFile("a.txt", bytes("hi")))).toEqual({
+      name: "a.txt",
+      text: "hi",
+    });
+    expect(await readUploadCandidate(fakeFile("a.out", new Uint8Array([0, 0])))).toEqual({
+      name: "a.out",
+      error: "is not a text file",
+    });
+    expect(
+      await readUploadCandidate({
+        name: "huge.in",
+        size: 10_000_000,
+        arrayBuffer: async () => {
+          throw new Error("must not be read");
+        },
+      })
+    ).toMatchObject({ name: "huge.in", error: expect.stringMatching(/256 KiB/) });
+    expect(
+      await readUploadCandidate({
+        name: "folder",
+        size: 0,
+        arrayBuffer: async () => {
+          throw new Error("NotFoundError");
+        },
+      })
+    ).toMatchObject({ error: expect.stringMatching(/folders cannot be uploaded/) });
+  });
+
+  test("names that are taken are skipped, never overwritten", () => {
+    const existing = new Set(["A", "A/main.cpp", "notes.txt"]);
+    const plan = planUpload(
+      [
+        { name: "main.cpp", text: "new" },
+        { name: "1.in", text: "1 2" },
+        { name: "data.bin", error: "is not a text file" },
+        { name: "a..b.txt", text: "x" },
+        { name: "1.in", text: "dropped twice" },
+      ],
+      "A",
+      existing
+    );
+
+    expect(plan.create).toEqual([{ path: "A/1.in", content: "1 2" }]);
+    expect(plan.skipped).toEqual(["main.cpp", "1.in"]);
+    expect(plan.refused).toEqual([
+      { name: "data.bin", error: "is not a text file" },
+      {
+        name: "a..b.txt",
+        error: "has a name that cannot be used (The name cannot contain two dots in a row.)",
+      },
+    ]);
+    expect(planUpload([{ name: "notes.txt", text: "x" }], "", existing).skipped).toEqual([
+      "notes.txt",
+    ]);
+    expect(planUpload([{ name: "notes.txt", text: "x" }], "A", existing).create).toEqual([
+      { path: "A/notes.txt", content: "x" },
+    ]);
+  });
+
+  test("the uploader hears about skipped and refused files only", () => {
+    const quiet = { create: [{ path: "a.txt", content: "" }], skipped: [], refused: [] };
+
+    expect(describeUpload(quiet, "")).toEqual([]);
+    expect(
+      describeUpload(
+        {
+          create: [],
+          skipped: ["main.cpp"],
+          refused: [{ name: "data.bin", error: "is not a text file" }],
+        },
+        "A"
+      )
+    ).toEqual([
+      {
+        kind: "info",
+        text: "Skipped main.cpp: that name is already taken in A. Nothing was overwritten.",
+      },
+      { kind: "error", text: "Not uploaded: data.bin is not a text file." },
+    ]);
+    expect(
+      describeUpload({ create: [], skipped: ["a", "b", "c", "d", "e"], refused: [] }, "")[0].text
+    ).toBe("Skipped a, b, c and 2 more: those names are already taken at the top level. Nothing was overwritten.");
+    expect(
+      describeUpload(
+        {
+          create: [],
+          skipped: [],
+          refused: ["1", "2", "3", "4", "5"].map((name) => ({ name, error: "is bad" })),
+        },
+        ""
+      )[0].text
+    ).toBe("Not uploaded: 1 is bad; 2 is bad; 3 is bad; and 2 more.");
   });
 });
 

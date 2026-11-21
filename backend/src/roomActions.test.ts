@@ -118,6 +118,22 @@ test("file creation adds parent folders and switches active file", () => {
   assert.equal(room.files.some((file) => file.path === "A/main.cpp"), true);
 });
 
+test("a file created with activate false leaves the active file alone", () => {
+  const room = createDefaultRoom();
+
+  createFile(room, "A/main.cpp");
+  const result = createFile(room, "A/tests/1.in", "1 2\n", { activate: false });
+
+  assert.equal(result.ok, true);
+  assert.equal(room.activeFilePath, "A/main.cpp");
+  assert.equal(room.files.find((file) => file.path === "A/tests/1.in")?.content, "1 2\n");
+  assert.deepEqual(room.folders, ["A", "A/tests"]);
+
+  // Only false opts out; leaving it out or true still switches.
+  createFile(room, "B/main.cpp", "", { activate: true });
+  assert.equal(room.activeFilePath, "B/main.cpp");
+});
+
 test("folder creation creates missing parents", () => {
   const room = createDefaultRoom();
 

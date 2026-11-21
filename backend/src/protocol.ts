@@ -100,6 +100,13 @@ export type CreateFileMessage = {
   type: "create_file";
   path: string;
   content?: string;
+  /**
+   * Whether the new file becomes the room's active file, which everyone's
+   * editor follows. Defaults to true; uploads send false, so the room does
+   * not jump to each uploaded file. Servers from before this field ignore
+   * it and activate the file, which is harmless, so it needs no capability.
+   */
+  activate?: boolean;
 };
 
 export type CreateFolderMessage = {

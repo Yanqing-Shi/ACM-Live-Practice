@@ -2,13 +2,15 @@ import assert from "assert/strict";
 import fs from "fs";
 import path from "path";
 import test from "node:test";
+import { WebSocket } from "ws";
+import { ROOM_LIMITS } from "./limits";
 import {
   clearPersistedAuditEvents,
   deleteRoomFromDisk,
   loadRoomFromDisk,
   saveRoomToDisk,
 } from "./persistence";
-import { buildRoomStateMessage } from "./roomBroadcast";
+import { broadcastRoomStateMessage, buildRoomStateMessage } from "./roomBroadcast";
 import {
   createDefaultRoom,
   createFile,
@@ -19,7 +21,13 @@ import {
   buildRoomSnapshot,
   restoreRoomFromSnapshot,
 } from "./snapshot";
-import type { Room, RunRecord } from "./types";
+import type {
+  Capability,
+  ClientInfo,
+  Room,
+  RoomStateMessage,
+  RunRecord,
+} from "./types";
 
 function createRunRecord(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
@@ -88,6 +96,267 @@ test("room_state message does not expose auditEvents", () => {
   const roomState = buildRoomStateMessage("room-state-audit", room);
 
   assertNoAuditSurface(roomState);
+});
+
+/** A room update without the fields that differ between the two shapes. */
+function withoutRunFields(message: RoomStateMessage): Partial<RoomStateMessage> {
+  const copy: Partial<RoomStateMessage> = { ...message };
+
+  delete copy.runHistory;
+  delete copy.runs;
+  delete copy.serverTime;
+  return copy;
+}
+
+test("room_state lists full run records, or summaries without output and input", () => {
+  const room = createDefaultRoom();
+  createFile(room, "src/main.py", "print(input())\n");
+  room.runHistory = [
+    createRunRecord({
+      id: "run-ok",
+      status: "ok",
+      cpuTimeMs: 12,
+      wallTimeMs: 30,
+      memoryKb: 2048,
+      outputTruncated: false,
+    }),
+    // Saved before verdicts existed: the summary still has a status.
+    createRunRecord({
+      id: "run-old",
+      output: "[Compile failed]\n\nmain.cpp:1:1: error: expected ';'\n",
+      stdout: "",
+      stderr: "main.cpp:1:1: error: expected ';'\n",
+      exitCode: 1,
+    }),
+  ];
+
+  const full = buildRoomStateMessage("shapes", room);
+
+  assert.deepEqual(full.runHistory, room.runHistory);
+  assert.equal(Object.prototype.hasOwnProperty.call(full, "runs"), false);
+
+  const slim = buildRoomStateMessage("shapes", room, "summaries");
+  const common = {
+    runner: "Alice",
+    filePath: "src/main.py",
+    language: "python",
+    startedAt: "2026-05-15T00:00:00.000Z",
+    finishedAt: "2026-05-15T00:00:01.000Z",
+    timedOut: false,
+    stdinMode: "file",
+  };
+
+  assert.deepEqual(slim.runHistory, []);
+  assert.deepEqual(slim.runs, [
+    {
+      ...common,
+      id: "run-ok",
+      exitCode: 0,
+      status: "ok",
+      cpuTimeMs: 12,
+      wallTimeMs: 30,
+      memoryKb: 2048,
+      outputTruncated: false,
+    },
+    { ...common, id: "run-old", exitCode: 1, status: "compile_error" },
+  ]);
+  // Everything else is the same in both shapes.
+  assert.deepEqual(withoutRunFields(slim), withoutRunFields(full));
+  // The room itself keeps the full records.
+  assert.equal(room.runHistory[1].stdinContent, "from-file\n");
+});
+
+function fakeClient(
+  userName: string,
+  caps: Capability[],
+  editSeq?: number
+): ClientInfo & { sent: string[] } {
+  const sent: string[] = [];
+  const socket = {
+    readyState: WebSocket.OPEN,
+    send: (data: string) => sent.push(data),
+  } as unknown as WebSocket;
+
+  return { userName, socket, caps: new Set(caps), editSeq, sent };
+}
+
+/** How many times `action` calls JSON.stringify. */
+function countSerialisations(action: () => void): number {
+  const stringify = JSON.stringify;
+  let calls = 0;
+
+  JSON.stringify = ((...args: Parameters<typeof stringify>) => {
+    calls += 1;
+    return stringify(...args);
+  }) as typeof JSON.stringify;
+
+  try {
+    action();
+  } finally {
+    JSON.stringify = stringify;
+  }
+
+  return calls;
+}
+
+test("a room update is serialised once per shape, with each connection's acknowledgement", () => {
+  const room = createDefaultRoom();
+  const oldOne = fakeClient("Old1", [], 3);
+  const newOne = fakeClient("New1", ["runs"], 5);
+  const oldTwo = fakeClient("Old2", []);
+  const newTwo = fakeClient("New2", ["runs"]);
+
+  room.runHistory = [createRunRecord()];
+  room.clients = [oldOne, newOne, oldTwo, newTwo];
+
+  assert.equal(countSerialisations(() => broadcastRoomStateMessage("ROOM01", room)), 2);
+
+  const received = (client: { sent: string[] }) => {
+    assert.equal(client.sent.length, 1);
+    return JSON.parse(client.sent[0]) as RoomStateMessage;
+  };
+
+  assert.deepEqual(
+    [oldOne, newOne, oldTwo, newTwo].map((client) => received(client).ackSeq),
+    [3, 5, 0, 0]
+  );
+
+  for (const client of [oldOne, oldTwo]) {
+    assert.equal(received(client).runHistory[0].output, "ok");
+    assert.equal(received(client).runs, undefined);
+  }
+
+  for (const client of [newOne, newTwo]) {
+    assert.deepEqual(received(client).runHistory, []);
+    assert.equal(received(client).runs?.[0].id, "run-1");
+  }
+
+  // Connections that all want one shape share one serialisation, and
+  // nothing is serialised for nobody.
+  room.clients = [fakeClient("Old3", []), fakeClient("Old4", [])];
+  assert.equal(countSerialisations(() => broadcastRoomStateMessage("ROOM01", room)), 1);
+  room.clients = [];
+  assert.equal(countSerialisations(() => broadcastRoomStateMessage("ROOM01", room)), 0);
+});
+
+/** `line` repeated up to `length` characters. */
+function textOf(line: string, length: number): string {
+  return line.repeat(Math.ceil(length / line.length)).slice(0, length);
+}
+
+/** A workspace in the middle of a contest: six problems and a template. */
+function contestRoom(): Room {
+  const room = createDefaultRoom();
+
+  createFile(room, "template.cpp", textOf("#include <bits/stdc++.h>\nusing namespace std;\n", 1500));
+
+  for (const problem of ["A", "B", "C", "D", "E", "F"]) {
+    createFile(
+      room,
+      `${problem}/main.cpp`,
+      textOf("    for (int i = 0; i < n; i++) cin >> a[i];\n", 2500)
+    );
+    createFile(room, `${problem}/input.in`, "3\n1 2 3\n4 5 6\n7 8 9\n");
+  }
+
+  return room;
+}
+
+/**
+ * Run records like a practice session's: mostly accepted runs with short
+ * output, some compile errors with a screen of compiler messages, a few
+ * runtime errors and time limits. The text is laid out as the runner does.
+ */
+function typicalRun(index: number): RunRecord {
+  const started = Date.parse("2026-11-21T10:00:00.000Z") + index * 90_000;
+  const kind = index % 25 < 18 ? "ok" : index % 25 < 22 ? "compile" : index % 25 < 24 ? "crash" : "slow";
+  const stdin = textOf("3\n1 2 3\n4 5 6\n7 8 9\n", 80);
+  const stdout = kind === "ok" ? textOf("6 15 24 1000000007\n", 120) : kind === "crash" ? "6\n15\n" : "";
+  const stderr =
+    kind === "compile"
+      ? textOf(
+          "A/main.cpp:14:5: error: 'dp' was not declared in this scope\n   14 |     dp[i] = max(dp[i - 1], a[i]);\n      |     ^~\n",
+          1200
+        )
+      : kind === "crash"
+        ? textOf("terminate called after throwing an instance of 'std::out_of_range'\n", 150)
+        : "";
+  const usage = "[CPU 4 ms, wall 12 ms, memory 3.4 MB]\n[Workspace files synced]\n";
+  const output =
+    kind === "compile"
+      ? `[Compile failed]\n\n${stderr}`
+      : kind === "slow"
+        ? `[Time limit exceeded by Alice]\nProgram timed out after 3 seconds.\n\n[Input mode: Console]\n\n(No console output)\n\n${usage}`
+        : `[Finished by Alice]\nExit code: ${kind === "ok" ? 0 : 134}\n\n[Input mode: Console]\n\n` +
+          `stdout:\n${stdout}\n${stderr ? `stderr:\n${stderr}\n` : ""}\n${usage}`;
+
+  return {
+    id: `run_${started}_${index.toString(36).padStart(8, "k")}`,
+    runner: "Alice",
+    filePath: `${"ABCDEF"[index % 6]}/main.cpp`,
+    language: "cpp",
+    startedAt: new Date(started).toISOString(),
+    finishedAt: new Date(started + 1400).toISOString(),
+    output,
+    stdout,
+    stderr,
+    exitCode: kind === "ok" ? 0 : kind === "crash" ? 134 : kind === "compile" ? 1 : null,
+    timedOut: kind === "slow",
+    stdinMode: "console",
+    stdinContent: stdin,
+    status:
+      kind === "ok" ? "ok" : kind === "compile" ? "compile_error" : kind === "crash" ? "runtime_error" : "time_limit",
+    cpuTimeMs: kind === "slow" ? 3001 : 4,
+    wallTimeMs: kind === "slow" ? 3050 : 12,
+    memoryKb: 3482,
+    outputTruncated: false,
+  };
+}
+
+/** A record whose every text field was cut at the history limit. */
+function largestRun(index: number): RunRecord {
+  const keep = ROOM_LIMITS.storedRunOutputSize;
+  const clipped = (length: number) => `${"x".repeat(length)}\n[... truncated for history]\n`;
+
+  return {
+    ...typicalRun(index),
+    output: clipped(keep * 2),
+    stdout: clipped(keep),
+    stderr: clipped(keep),
+    stdinContent: clipped(keep),
+  };
+}
+
+test("with 50 runs in the history, summaries keep room updates small", (t) => {
+  const bytes = (message: RoomStateMessage) =>
+    Buffer.byteLength(`${JSON.stringify(message).slice(0, -1)},"ackSeq":0}`);
+  const kib = (size: number) => `${(size / 1024).toFixed(1)} KiB`;
+  const measure = (label: string, makeRun: (index: number) => RunRecord) => {
+    const room = contestRoom();
+
+    room.runHistory = Array.from({ length: 50 }, (_, index) => makeRun(index));
+
+    const full = bytes(buildRoomStateMessage("ABCDEF", room));
+    const slim = bytes(buildRoomStateMessage("ABCDEF", room, "summaries"));
+
+    room.runHistory = [];
+    const empty = bytes(buildRoomStateMessage("ABCDEF", room));
+
+    t.diagnostic(
+      `${label}: full records ${kib(full)}, summaries ${kib(slim)} ` +
+        `(the same room with no runs: ${kib(empty)})`
+    );
+    return { full, slim, empty };
+  };
+
+  const typical = measure("typical room_state, 50 runs", typicalRun);
+  const largest = measure("largest room_state, 50 runs at the history limits", largestRun);
+
+  // A summary costs the same whatever the run printed.
+  assert.equal(largest.slim, typical.slim);
+  assert.ok(typical.slim < typical.full);
+  assert.ok(largest.full > 3.5 * 1024 * 1024);
+  assert.ok(largest.slim - largest.empty < 25 * 1024);
 });
 
 test("non-empty snapshot includes workspace state and control timeline only", () => {
@@ -177,6 +446,38 @@ test("snapshot restore sanitizes run history and ignores auditEvents", () => {
   assert.equal(room.runHistory[0].stdinContent, "");
   assert.equal(room.controlTimeline[0].id, "control-legacy");
   assert.deepEqual(room.auditEvents, []);
+});
+
+test("restored and loaded run histories give every run its own id", () => {
+  // Runs are fetched by id, so a hand-edited file must not hide one.
+  const runs = [undefined, "dup", "dup", "", "keep"].map((id) => ({ ...createRunRecord(), id }));
+  const room = createDefaultRoom();
+
+  restoreRoomFromSnapshot(room, { files: [], folders: [], activeFilePath: "", runHistory: runs });
+
+  const restored = room.runHistory.map((record) => record.id);
+
+  assert.equal(new Set(restored).size, runs.length);
+  assert.equal(restored.every((id) => id.length > 0), true);
+  assert.equal(restored[1], "dup");
+  assert.equal(restored[4], "keep");
+
+  const roomId = uniqueRoomId("run-ids");
+  const filePath = roomFilePath(roomId);
+
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({ files: [], runHistory: runs }), "utf8");
+
+    const loaded = (loadRoomFromDisk(roomId) as Room).runHistory.map((record) => record.id);
+
+    assert.equal(new Set(loaded).size, runs.length);
+    // Loading the same file again gives the same ids, so a run listed while
+    // the room was loaded can still be fetched after it was unloaded.
+    assert.deepEqual((loadRoomFromDisk(roomId) as Room).runHistory.map((record) => record.id), loaded);
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
 });
 
 test("persisted room saves and loads state without auditEvents", () => {

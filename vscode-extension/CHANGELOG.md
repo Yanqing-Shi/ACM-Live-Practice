@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
+- Room updates no longer carry the output of every run in Run History, which kept them large in a long session. A run's output is loaded from the server the first time you open it, then kept. With an older server, Run History works as before.
 
 ## 0.2.3
 

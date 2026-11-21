@@ -1,6 +1,7 @@
 import { sanitizeContest } from "./contestActions";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
 import { sanitizeRunExtras } from "./persistence";
+import { withUniqueRunIds } from "./runHistory";
 import type { FileItem, Room, RunRecord } from "./types";
 import {
   addParentFolders,
@@ -119,7 +120,7 @@ function sanitizeRunHistory(value: unknown): Room["runHistory"] {
     return [];
   }
 
-  return value
+  const records = value
     .filter((item): item is Partial<Room["runHistory"][number]> => {
       return typeof item === "object" && item !== null;
     })
@@ -141,6 +142,8 @@ function sanitizeRunHistory(value: unknown): Room["runHistory"] {
       ...sanitizeRunExtras(item),
     }))
     .slice(-50);
+
+  return withUniqueRunIds(records);
 }
 
 export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {

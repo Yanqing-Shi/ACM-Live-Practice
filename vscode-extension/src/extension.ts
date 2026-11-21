@@ -7,7 +7,7 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { ClientDescription, RunRecord } from "./protocol";
+import type { Capability, ClientDescription, RunRecord, RunSummary } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -25,6 +25,7 @@ import {
   roomRootUriString,
   seatFolderName,
 } from "./roomUris";
+import { fetchRunDetails, inlineRecord, RunDetailsCache } from "./runDetails";
 import {
   createSessionRegistry,
   type RoomIdentity,
@@ -41,12 +42,18 @@ import {
 
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
+/** Optional protocol features this extension understands (see `Capability`). */
+const CLIENT_CAPABILITIES: Capability[] = ["runs"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
 /** How this extension introduces itself to the server. */
 let clientDescription: ClientDescription | undefined;
 let output: vscode.OutputChannel;
+/** The history run the output panel shows or is loading, if any. */
+let outputRunId: string | undefined;
+/** Run records fetched for Run History, for the room they belong to. */
+let runDetails: { room: string; cache: RunDetailsCache } | undefined;
 let lastControlRequestKey: string | null = null;
 let restoringText = false;
 const pendingSync = new Map<string, { document: vscode.TextDocument; timer: ReturnType<typeof setTimeout> }>();
@@ -115,7 +122,11 @@ export type ExtensionApi = {
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
   registry = createSessionRegistry(context.globalState);
   clientDescription = { app: "vscode", version: String(context.extension.packageJSON.version) };
-  client = new RoomClient({ tokens: registry, client: clientDescription });
+  client = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CLIENT_CAPABILITIES,
+  });
   output = vscode.window.createOutputChannel("ICPC Live");
 
   roomProvider = new RoomFileSystemProvider(client);
@@ -175,13 +186,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
     command("icpcLive.clockMenu", clockMenu),
-    command("icpcLive.openRunOutput", (record?: RunRecord) => {
-      if (!record) return;
-
-      output.clear();
-      output.append(record.output || "(No saved output)");
-      output.show(true);
-    })
+    command("icpcLive.openRunOutput", showRunOutput)
   );
 
   client.onDidChangeState(({ previous, current, accessChanged }) => {
@@ -206,6 +211,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   });
 
   client.onDidReceiveRunResult((result) => {
+    outputRunId = undefined;
     output.clear();
     output.append(result.output);
 
@@ -257,11 +263,13 @@ function command<A extends unknown[]>(
 ): vscode.Disposable {
   return vscode.commands.registerCommand(id, async (...args: unknown[]) => {
     try {
-      await handler(...(args as A));
+      // `executeCommand` resolves to what the handler returns.
+      return await handler(...(args as A));
     } catch (error) {
       void vscode.window.showErrorMessage(
         `ICPC Live: ${error instanceof Error ? error.message : String(error)}`
       );
+      return undefined;
     }
   });
 }
@@ -405,7 +413,11 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
     return;
   }
 
-  const probe = new RoomClient({ tokens: registry, client: clientDescription });
+  const probe = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CLIENT_CAPABILITIES,
+  });
   let joined: RoomIdentity;
 
   try {
@@ -660,9 +672,72 @@ function runCode(): void {
   // The server runs what it has, so what was just typed goes first.
   flushTyping();
   client.send({ type: "run_code", activeFilePath: target });
+  outputRunId = undefined;
   output.clear();
   output.appendLine(`Running ${target}…`);
   output.show(true);
+}
+
+/** Run records fetched for the room this window is in, with its seat token. */
+function runDetailsCache(): RunDetailsCache {
+  const identity = client.identity;
+
+  if (!identity) throw new Error("Join a room first (ICPC Live: Join Room).");
+
+  const room = `${identity.serverUrl}|${identity.roomId}`;
+
+  if (runDetails?.room !== room) {
+    runDetails = {
+      room,
+      cache: new RunDetailsCache((runId) => {
+        const token = registry.getToken(identity);
+
+        if (!token) throw new Error("This window has no seat in the room. Join it again.");
+
+        return fetchRunDetails(identity.serverUrl, identity.roomId, runId, token);
+      }),
+    };
+  }
+
+  return runDetails.cache;
+}
+
+/**
+ * Show a run from Run History in the output panel. Newer servers list runs
+ * without their output, so it is fetched the first time the run is opened.
+ * Resolves to the full record.
+ */
+async function showRunOutput(run?: RunSummary | RunRecord): Promise<RunRecord | undefined> {
+  if (!run) return undefined;
+
+  let record = inlineRecord(run);
+
+  outputRunId = run.id;
+
+  if (!record) {
+    output.clear();
+    output.appendLine(`Loading the output of this run of ${run.filePath}…`);
+    output.show(true);
+
+    try {
+      record = await runDetailsCache().load(run.id);
+    } catch (error) {
+      const message = `Could not load the output of that run. ${
+        error instanceof Error ? error.message : String(error)
+      }`;
+
+      if (outputRunId === run.id) output.appendLine(message);
+      throw new Error(message, { cause: error });
+    }
+
+    // Another run, or a new result, took the panel while this one loaded.
+    if (outputRunId !== run.id) return record;
+  }
+
+  output.clear();
+  output.append(record.output || "(No saved output)");
+  output.show(true);
+  return record;
 }
 
 async function editInput(): Promise<void> {

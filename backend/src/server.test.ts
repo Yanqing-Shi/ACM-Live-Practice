@@ -4,6 +4,7 @@ import os from "os";
 import path from "path";
 import test, { after } from "node:test";
 import WebSocket from "ws";
+import { SERVER_CAPABILITIES } from "./capabilities";
 import { createRateLimiter } from "./rateLimit";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
@@ -11,6 +12,7 @@ import type {
   ErrorMessage,
   FileUpdatedMessage,
   RoomStateMessage,
+  RunRecord,
   ServerMessage,
   SessionMessage,
 } from "./types";
@@ -491,7 +493,8 @@ test("the handshake: clients may announce features; old and new clients both joi
       "session"
     );
 
-    assert.deepEqual(session.caps, []);
+    // The server lists its own features, never the unknown one it was offered.
+    assert.deepEqual(session.caps, [...SERVER_CAPABILITIES]);
     await modern.state((state) => state.members.includes("Modern"));
 
     // A malformed announcement is refused like any other malformed message.
@@ -626,6 +629,136 @@ test("HTTP export needs a member token; import needs the controller", async () =
     );
     assert.equal(state.files.length, 1);
     assert.equal(state.currentController, "Alice");
+  });
+});
+
+function runRecord(overrides: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id: "run-ok",
+    runner: "Alice",
+    filePath: "main.py",
+    language: "python",
+    startedAt: "2026-11-21T10:00:00.000Z",
+    finishedAt: "2026-11-21T10:00:01.000Z",
+    output: "[Finished by Alice]\nExit code: 0\n\nstdout:\n42\n",
+    stdout: "42\n",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+    stdinMode: "console",
+    stdinContent: "6 7\n",
+    status: "ok",
+    ...overrides,
+  };
+}
+
+/** Recorded before verdicts existed: no status, a compile failure in the output. */
+const legacyRun = runRecord({
+  id: "run-old",
+  output: "[Compile failed]\n\nmain.py:1: bad\n",
+  stdout: "",
+  stderr: "main.py:1: bad\n",
+  exitCode: 1,
+  status: undefined,
+});
+
+/** Put runs in a room's history the way a member can: by importing a snapshot. */
+async function importRuns(
+  baseUrl: string,
+  roomId: string,
+  controllerToken: string,
+  runHistory: RunRecord[]
+): Promise<void> {
+  const response = await fetch(`${baseUrl}/rooms/${roomId}/snapshot`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${controllerToken}` },
+    body: JSON.stringify({
+      files: [{ path: "main.py", content: "print(6 * 7)\n" }],
+      folders: [],
+      activeFilePath: "main.py",
+      runHistory,
+    }),
+  });
+
+  assert.equal(response.status, 200);
+}
+
+test("in one room, a client that announced runs gets summaries and an old one full records", async () => {
+  await withServer({}, async ({ baseUrl, connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await connect();
+
+    bob.send({ type: "join_room", roomId, userName: "Bob", caps: ["runs"] });
+    await bob.state((state) => state.members.includes("Bob"));
+
+    await importRuns(baseUrl, roomId, alice.token, [runRecord(), legacyRun]);
+
+    const full = await alice.client.state((state) => state.runHistory.length === 2);
+    const slim = await bob.state((state) => state.runs?.length === 2);
+
+    assert.equal(full.runs, undefined);
+    assert.equal(full.runHistory[0].output, runRecord().output);
+    assert.equal(full.runHistory[1].stdinContent, "6 7\n");
+
+    assert.deepEqual(slim.runHistory, []);
+    assert.deepEqual(
+      slim.runs?.map((run) => [run.id, run.status, run.exitCode]),
+      [
+        ["run-ok", "ok", 0],
+        ["run-old", "compile_error", 1],
+      ]
+    );
+
+    for (const run of slim.runs ?? []) {
+      for (const field of ["output", "stdout", "stderr", "stdinContent"]) {
+        assert.equal(field in run, false, `${field} is left out of summaries`);
+      }
+    }
+
+    // The rest of the update is the same for both, acknowledgement included.
+    assert.deepEqual(slim.files, full.files);
+    assert.deepEqual(slim.memberStates, full.memberStates);
+    assert.equal(slim.ackSeq, 0);
+  });
+});
+
+test("one run's details need a member token and a run still in the history", async () => {
+  await withServer({}, async ({ baseUrl, createRoom, join }) => {
+    const roomId = await createRoom();
+    const otherRoomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+    const outsider = await join(otherRoomId, "Mallory");
+
+    await importRuns(baseUrl, roomId, alice.token, [runRecord(), legacyRun]);
+    await bob.client.state((state) => state.runHistory.length === 2);
+
+    const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+    const runUrl = (runId: string, room = roomId) =>
+      `${baseUrl}/rooms/${room}/runs/${encodeURIComponent(runId)}`;
+
+    assert.equal((await fetch(runUrl("run-ok"))).status, 401);
+    assert.equal((await fetch(runUrl("run-ok"), { headers: auth("guess") })).status, 403);
+    assert.equal((await fetch(runUrl("run-ok"), { headers: auth(outsider.token) })).status, 403);
+    // Unknown rooms answer exactly like rooms you are not in.
+    assert.equal(
+      (await fetch(runUrl("run-ok", "ZZZZZZ"), { headers: auth(outsider.token) })).status,
+      403
+    );
+
+    const missing = await fetch(runUrl("run-missing"), { headers: auth(bob.token) });
+
+    assert.equal(missing.status, 404);
+    assert.match(((await missing.json()) as { message: string }).message, /no longer in the room/);
+
+    // Any member may read a run, not only the controller, and the status is
+    // filled in for runs recorded without one.
+    const response = await fetch(runUrl("run-old"), { headers: auth(bob.token) });
+
+    assert.equal(response.status, 200);
+    assert.match(response.headers.get("cache-control") ?? "", /^private, max-age=\d+$/);
+    assert.deepEqual(await response.json(), { ...legacyRun, status: "compile_error" });
   });
 });
 

@@ -1,8 +1,9 @@
 import * as vscode from "vscode";
 import { formatClock, formatDuration, getContestClock } from "./contestClock";
-import type { RunRecord, RunStatus } from "./protocol";
+import type { RunStatus, RunSummary } from "./protocol";
 import type { RoomClient } from "./roomClient";
 import { formatRoomCode } from "./roomUris";
+import { listRuns } from "./runDetails";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "queued",
@@ -16,13 +17,6 @@ const STATUS_LABELS: Record<RunStatus, string> = {
   rejected: "not run",
   system_error: "system error",
 };
-
-export function recordStatus(record: RunRecord): RunStatus {
-  if (record.status) return record.status;
-  if (record.timedOut) return "time_limit";
-  if (record.output.startsWith("[Compile failed]")) return "compile_error";
-  return record.exitCode === 0 ? "ok" : "runtime_error";
-}
 
 function item(
   label: string,
@@ -217,24 +211,27 @@ export class ControlViewProvider extends RoomTree<MemberNode> {
   }
 }
 
-export class RunHistoryViewProvider extends RoomTree<RunRecord> {
-  getTreeItem(record: RunRecord): vscode.TreeItem {
-    const status = recordStatus(record);
-    const time = new Date(record.finishedAt);
+/**
+ * The room's runs, newest first. Newer servers list them without output;
+ * opening one fetches its output (`icpcLive.openRunOutput`).
+ */
+export class RunHistoryViewProvider extends RoomTree<RunSummary> {
+  getTreeItem(run: RunSummary): vscode.TreeItem {
+    const time = new Date(run.finishedAt);
 
-    return item(record.filePath, {
-      description: `${STATUS_LABELS[status]} · ${record.runner} · ${
+    return item(run.filePath, {
+      description: `${STATUS_LABELS[run.status]} · ${run.runner} · ${
         Number.isNaN(time.getTime()) ? "" : time.toLocaleTimeString()
       }`,
-      icon: status === "ok" ? "pass" : "error",
+      icon: run.status === "ok" ? "pass" : "error",
       command: "icpcLive.openRunOutput",
-      args: [record],
+      args: [run],
       tooltip: "Show this run's output",
     });
   }
 
-  getChildren(): RunRecord[] {
-    return (this.client.state?.runHistory || []).slice().reverse();
+  getChildren(): RunSummary[] {
+    return listRuns(this.client.state).slice().reverse();
   }
 }
 

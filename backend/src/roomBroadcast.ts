@@ -1,11 +1,23 @@
 import { WebSocket } from "ws";
+import { summarizeRuns } from "./runHistory";
 import type {
   Capability,
+  ClientInfo,
   MemberState,
   Room,
   RoomStateMessage,
   ServerMessage,
 } from "./types";
+
+/**
+ * How a room update lists the run history: full records, as every client
+ * understands, or summaries for connections that announced "runs".
+ */
+export type RunHistoryShape = "records" | "summaries";
+
+function runHistoryShape(client: ClientInfo): RunHistoryShape {
+  return client.caps?.has("runs") ? "summaries" : "records";
+}
 
 function buildMemberStates(room: Room): MemberState[] {
   const connected = new Set(room.clients.map((client) => client.userName));
@@ -26,7 +38,8 @@ function buildMemberStates(room: Room): MemberState[] {
 
 export function buildRoomStateMessage(
   roomId: string,
-  room: Room
+  room: Room,
+  shape: RunHistoryShape = "records"
 ): RoomStateMessage {
   return {
     type: "room_state",
@@ -40,7 +53,11 @@ export function buildRoomStateMessage(
     activeFilePath: room.activeFilePath,
     consoleInput: room.consoleInput,
     stdinMode: room.stdinMode,
-    runHistory: room.runHistory,
+    // Outputs and inputs are most of a full history's size (up to about
+    // 4 MB), so clients that can fetch them on demand get summaries.
+    ...(shape === "summaries"
+      ? { runHistory: [], runs: summarizeRuns(room.runHistory) }
+      : { runHistory: room.runHistory }),
     controlTimeline: room.controlTimeline,
     contest: room.contest,
     running: room.runInProgress === true,
@@ -77,13 +94,22 @@ export function broadcastRoomStateMessage(
   roomId: string,
   room: Room
 ): void {
-  // The state is serialised once; only the per-connection acknowledgement
-  // differs between recipients, so it is appended to the shared text.
-  const shared = JSON.stringify(buildRoomStateMessage(roomId, room)).slice(0, -1);
+  // The state is serialised at most once per shape, and only for shapes
+  // some connection needs. Only the per-connection acknowledgement differs
+  // between recipients of one shape, so it is appended to the shared text.
+  const shared = new Map<RunHistoryShape, string>();
 
   for (const client of room.clients) {
-    if (client.socket.readyState === WebSocket.OPEN) {
-      client.socket.send(`${shared},"ackSeq":${client.editSeq ?? 0}}`);
+    if (client.socket.readyState !== WebSocket.OPEN) continue;
+
+    const shape = runHistoryShape(client);
+    let text = shared.get(shape);
+
+    if (text === undefined) {
+      text = JSON.stringify(buildRoomStateMessage(roomId, room, shape)).slice(0, -1);
+      shared.set(shape, text);
     }
+
+    client.socket.send(`${text},"ackSeq":${client.editSeq ?? 0}}`);
   }
 }

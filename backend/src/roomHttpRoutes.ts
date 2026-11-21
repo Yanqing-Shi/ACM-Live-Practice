@@ -10,6 +10,7 @@ import {
   saveRoomToDisk,
 } from "./persistence";
 import { clientAddress, createRateLimiter, type RateLimiter } from "./rateLimit";
+import { findRunDetails } from "./runHistory";
 import { findMemberByToken, safeEqual } from "./session";
 import {
   buildRoomSnapshot,
@@ -272,6 +273,24 @@ export function registerRoomHttpRoutes({
     if (!access) return;
 
     res.json(buildRoomSnapshot(access.roomId, access.room));
+  });
+
+  // One run with its output and input. Room updates list runs without them
+  // for clients that announced "runs"; those fetch a run when it is shown.
+  app.get("/rooms/:roomId/runs/:runId", (req, res) => {
+    const access = authorizeMember(req, res);
+    if (!access) return;
+
+    const record = findRunDetails(access.room, String(req.params.runId));
+
+    if (!record) {
+      sendError(res, 404, "That run is no longer in the room's history");
+      return;
+    }
+
+    // A finished run never changes, so the browser may keep its copy.
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.json(record);
   });
 
   app.get("/rooms/:roomId/workspace.zip", (req, res) => {

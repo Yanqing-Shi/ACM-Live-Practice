@@ -10,7 +10,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | --- | --- |
 | Team codes and session tokens | Done. Names cannot be taken over; a refresh or reconnect resumes the seat. |
 | Server lock-down | Done. HTTP export needs a member token, import needs the controller, listing and deletion need an admin token; messages are validated and size-capped; joins and room creation are rate limited. |
-| Sync protocol | Done. Edits go to other members only, with per-connection acknowledgements so the typist's text is never rolled back. |
+| Sync protocol | Done. Edits go to other members only, with per-connection acknowledgements so the typist's text is never rolled back. Room updates list runs without their output for clients that support it; a run's output is fetched (member token required) when it is opened. |
 | Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. |
 | Contest clock | Done. Any length from 1 minute to 30 days; any member can set, start, end and reset it. |
 | Runner | Reworked behind an executor interface with output caps, a run queue, and verdicts. |

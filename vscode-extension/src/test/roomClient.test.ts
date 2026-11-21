@@ -3,7 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
-import { JoinError, RoomClient, type StateChange } from "../roomClient";
+import type { RunRecord } from "../protocol";
+import { JoinError, RoomClient, type RoomClientOptions, type StateChange } from "../roomClient";
+import { fetchRunDetails, inlineRecord, listRuns } from "../runDetails";
 import type { RoomIdentity } from "../sessionRegistry";
 
 // These tests run the extension's client against the real server.
@@ -38,7 +40,8 @@ async function withServer(
   callback: (context: {
     serverUrl: string;
     createRoom: () => Promise<string>;
-    newClient: () => RoomClient;
+    newClient: (options?: Partial<RoomClientOptions>) => RoomClient;
+    tokens: ReturnType<typeof memoryTokens>;
     restart: () => Promise<void>;
     stop: () => Promise<void>;
   }) => Promise<void>
@@ -62,16 +65,18 @@ async function withServer(
         const response = await fetch(`${serverUrl}/rooms`, { method: "POST" });
         return ((await response.json()) as { roomId: string }).roomId;
       },
-      newClient: () => {
+      newClient: (clientOptions = {}) => {
         const client = new RoomClient({
           tokens: sharedTokens,
           reconnectDelaysMs: [30, 60, 120],
           requestTimeoutMs: 3000,
+          ...clientOptions,
         });
 
         clients.push(client);
         return client;
       },
+      tokens: sharedTokens,
       stop: () => server.close(),
       restart: async () => {
         await server.close();
@@ -299,6 +304,67 @@ test("the connection comes back after a server restart with the same seat", opti
     // Editing was paused while offline and is possible again.
     assert.equal(alice.canEdit, true);
     alice.updateFile("main.py", "print(2)");
+  });
+});
+
+test("with the runs feature, Run History gets summaries and each run comes over HTTP", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom, newClient, tokens }) => {
+    const roomId = await createRoom();
+    const alice = newClient({ capabilities: ["runs"] });
+    const older = newClient();
+
+    await alice.connect({ serverUrl, roomId, userName: "Alice" });
+    await older.connect({ serverUrl, roomId, userName: "Old" });
+    assert.equal(alice.can("runs"), true);
+
+    const token = tokens.getToken(alice.identity as RoomIdentity) as string;
+    const run: RunRecord = {
+      id: "run-1",
+      runner: "Alice",
+      filePath: "main.py",
+      language: "python",
+      startedAt: "2026-11-21T10:00:00.000Z",
+      finishedAt: "2026-11-21T10:00:01.000Z",
+      output: "[Finished by Alice]\nExit code: 0\n\nstdout:\nanswer 42\n",
+      stdout: "answer 42\n",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      stdinMode: "console",
+      stdinContent: "6 7\n",
+      status: "ok",
+    };
+
+    // Alice holds control, so she may import a snapshot that has a run.
+    const imported = await fetch(`${serverUrl}/rooms/${roomId}/snapshot`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        files: [{ path: "main.py", content: "print('answer', 6 * 7)\n" }],
+        folders: [],
+        activeFilePath: "main.py",
+        runHistory: [run],
+      }),
+    });
+
+    assert.equal(imported.status, 200);
+    await until(
+      () => alice.state?.runs?.length === 1 && older.state?.runHistory.length === 1,
+      "both clients to see the run"
+    );
+
+    const [listed] = listRuns(alice.state);
+
+    assert.deepEqual(alice.state?.runHistory, []);
+    assert.equal(listed.status, "ok");
+    assert.equal(inlineRecord(listed), undefined, "a summary carries no output");
+    // A client without the feature still gets full records.
+    assert.equal(inlineRecord(listRuns(older.state)[0])?.output, run.output);
+
+    const details = await fetchRunDetails(serverUrl, roomId, listed.id, token);
+
+    assert.equal(details.output, run.output);
+    assert.equal(details.stdinContent, "6 7\n");
   });
 });
 

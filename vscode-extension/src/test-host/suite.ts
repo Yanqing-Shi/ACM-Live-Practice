@@ -6,7 +6,13 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import WebSocket from "ws";
 import type { ExtensionApi } from "../extension";
-import type { ClientMessage, RoomStateMessage, RunResultMessage, ServerMessage } from "../protocol";
+import type {
+  ClientMessage,
+  RoomStateMessage,
+  RunRecord,
+  RunResultMessage,
+  ServerMessage,
+} from "../protocol";
 import { inputUri, roomUri } from "../roomFileSystemProvider";
 import { seatFolderName } from "../roomUris";
 
@@ -315,8 +321,27 @@ export async function run(): Promise<void> {
 
     assert.equal(result.status, "ok", result.output);
     assert.match(result.stdout, /answer 42/);
-    await until("the run to appear in the history", () => client.state?.runHistory.length === 1);
     step("Run executes the open file with the typed input; everyone gets the result");
+
+    // --- Run History ---------------------------------------------------------------------
+    // This window announced "runs": room updates list the run without its
+    // output, and opening it in Run History fetches the output.
+    const listed = await until("the run to appear in the history", () => client.state?.runs?.[0]);
+
+    assert.equal(client.state?.runHistory.length, 0);
+    assert.equal("output" in listed, false, "the room update carries no output");
+
+    const opened = await vscode.commands.executeCommand<RunRecord | undefined>(
+      "icpcLive.openRunOutput",
+      listed
+    );
+
+    assert.match(opened?.output ?? "", /answer 42/);
+    assert.equal(opened?.stdinContent, "6 7\n");
+    // The teammate announced nothing, as an older client, and gets full records.
+    await until("the teammate's history", () => bob.state?.runHistory.length === 1);
+    assert.match(bob.state?.runHistory[0].output ?? "", /answer 42/);
+    step("Run History lists runs without output and fetches it when a run is opened");
 
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {

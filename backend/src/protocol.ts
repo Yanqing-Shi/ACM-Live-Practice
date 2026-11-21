@@ -34,9 +34,12 @@ export type ContestState = {
  * listed it, and the server sends a feature's messages only to connections
  * that listed it. Names the other side does not know are ignored.
  *
- * No optional feature exists yet; each one adds its name here.
+ * Each optional feature adds its name here:
+ * - "runs": room updates list runs as summaries (`room_state.runs`) instead
+ *   of full records; a run's output and input come from
+ *   `GET /rooms/:roomId/runs/:runId`.
  */
-export type Capability = never;
+export type Capability = "runs";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -215,6 +218,19 @@ export type RunRecord = {
   outputTruncated?: boolean;
 };
 
+/**
+ * A run record without the program's output and input, as `room_state.runs`
+ * lists it. The full record comes from `GET /rooms/:roomId/runs/:runId`
+ * (member token required) and never changes once the run has finished.
+ */
+export type RunSummary = Omit<
+  RunRecord,
+  "output" | "stdout" | "stderr" | "stdinContent" | "status"
+> & {
+  /** Always set, also for runs recorded before verdicts existed. */
+  status: RunStatus;
+};
+
 export type ControlEventType =
   | "assigned"
   | "requested"
@@ -262,7 +278,13 @@ export type RoomStateMessage = {
   activeFilePath: string;
   consoleInput: string;
   stdinMode: StdinMode;
+  /** Empty for connections that announced "runs": they get `runs` instead. */
   runHistory: RunRecord[];
+  /**
+   * Every run in the history, oldest first, without output and input. Sent
+   * only to connections that announced "runs".
+   */
+  runs?: RunSummary[];
   controlTimeline: ControlEvent[];
   contest: ContestState;
   running: boolean;

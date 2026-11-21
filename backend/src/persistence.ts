@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { sanitizeContest } from "./contestActions";
 import { createDefaultRoom } from "./roomActions";
+import { withUniqueRunIds } from "./runHistory";
 import { sanitizeMembers } from "./session";
 import type { Room, RunRecord, RunStatus } from "./types";
 
@@ -123,7 +124,7 @@ function sanitizeRunHistory(value: unknown): RunRecord[] {
     return [];
   }
 
-  return value
+  const records = value
     .filter((item): item is Partial<RunRecord> => {
       return typeof item === "object" && item !== null;
     })
@@ -144,6 +145,8 @@ function sanitizeRunHistory(value: unknown): RunRecord[] {
         typeof item.stdinContent === "string" ? item.stdinContent : "",
       ...sanitizeRunExtras(item),
     }));
+
+  return withUniqueRunIds(records);
 }
 
 export function clearPersistedAuditEvents(): void {

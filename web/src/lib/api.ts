@@ -1,3 +1,5 @@
+import type { RunRecord } from "../protocol";
+
 async function readError(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { message?: unknown };
@@ -48,6 +50,28 @@ export async function downloadWorkspaceZip(roomId: string, token: string): Promi
   if (!response.ok) throw new Error(await readError(response));
 
   saveBlob(await response.blob(), `icpc-${roomId}-workspace.zip`);
+}
+
+/** One run with its output and input, which room updates leave out. */
+export async function fetchRunDetails(
+  roomId: string,
+  token: string,
+  runId: string
+): Promise<RunRecord> {
+  const response = await fetch(
+    `/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}`,
+    { headers: authHeaders(token) }
+  );
+
+  if (!response.ok) throw new Error(await readError(response));
+
+  const record = (await response.json()) as Partial<RunRecord> | null;
+
+  if (!record || typeof record.id !== "string" || typeof record.output !== "string") {
+    throw new Error("The server sent a run that could not be read");
+  }
+
+  return record as RunRecord;
 }
 
 export async function downloadSnapshot(roomId: string, token: string): Promise<void> {

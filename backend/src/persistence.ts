@@ -7,7 +7,7 @@ import type { Room, RunRecord, RunStatus } from "./types";
 
 type PersistedRoom = Omit<
   Room,
-  "clients" | "auditEvents" | "runInProgress" | "runStop" | "testRun"
+  "clients" | "auditEvents" | "runInProgress" | "runStop" | "testRun" | "stressRun"
 > & {
   savedAt: string;
 };
@@ -112,8 +112,8 @@ export function sanitizeRunExtras(
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
 
-  if (item.kind === "tests") {
-    extras.kind = "tests";
+  if (item.kind === "tests" || item.kind === "stress") {
+    extras.kind = item.kind;
   }
 
   if (typeof item.summary === "string") {

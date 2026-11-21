@@ -21,6 +21,7 @@ import type {
   RunResultMessage,
   ServerMessage,
   SessionMessage,
+  StressProgressMessage,
   TestCaseResultMessage,
 } from "./types";
 
@@ -1003,6 +1004,201 @@ test("a run is stopped when everyone has left the room", async () => {
     assert.equal(back.state.runHistory.length, 1);
     assert.equal(back.state.runHistory[0].stopped, true);
     assert.match(back.state.runHistory[0].output, /^\[Stopped because everyone left the room\]/);
+  });
+});
+
+/**
+ * A runner for stress tests: the generator prints its seed, the brute force
+ * doubles it, and the solution does too, except for `wrongFrom` and above.
+ * Each program takes `delayMs`, and the brute force waits for a stop on
+ * `blockOn`.
+ */
+function stressRunner(options: { wrongFrom?: number; delayMs?: number; blockOn?: number } = {}) {
+  const limits = loadRunnerLimits({});
+  const executor: Executor = {
+    mode: "nsjail",
+    sandboxed: true,
+    paths: () => ({ ws: "/box", build: "/build" }),
+    exec: async (req) => {
+      const name = path.posix.basename(req.argv[1] || "");
+      const stdin = Number(req.stdin || "");
+      const done = (stdout: string) => ({
+        stdout,
+        stderr: "",
+        exitCode: 0,
+        signal: null,
+        verdict: "ok" as const,
+        wallTimeMs: 5,
+        outputTruncated: false,
+      });
+
+      if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+
+      if (name === "gen.py") return done(`${req.argv[2]}\n`);
+
+      if (name === "brute.py" && stdin === options.blockOn) {
+        await new Promise<void>((resolve) => req.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return { ...done(""), verdict: "runtime_error" as const, exitCode: null, signal: "SIGKILL", stopped: true };
+      }
+
+      const wrong = name === "sol.py" && options.wrongFrom !== undefined && stdin >= options.wrongFrom;
+
+      return done(`${stdin * 2 + (wrong ? 1 : 0)}\n`);
+    },
+  };
+
+  return { executor, limits, queue: createRunQueue(limits), workDir: dataDir, buildCache: null } satisfies RunnerDeps;
+}
+
+const stressFiles = [
+  { path: "A/sol.py", content: "solution" },
+  { path: "A/gen.py", content: "generator" },
+  { path: "A/brute.py", content: "brute force" },
+];
+
+test("only the controller can start a stress test", async () => {
+  await withServer({ runner: stressRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["stress"]);
+    const bob = await join(roomId, "Bob", undefined, ["stress"]);
+
+    for (const file of stressFiles) alice.client.send({ type: "create_file", ...file });
+    await bob.client.state((state) => state.files.length === stressFiles.length);
+
+    bob.client.send({ type: "stress_start", solutionPath: "A/sol.py" });
+
+    const error = await bob.client.error();
+
+    assert.equal(error.code, "not_controller");
+    assert.equal(error.message, "Only controller can run a stress test");
+
+    // Malformed requests are refused before anything else.
+    alice.client.send({ type: "stress_start", seed: 1.5 });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+    alice.client.send({ type: "stress_start", budgetMs: -1 });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+  });
+});
+
+test("everyone with the stress feature follows a stress test; older clients get the summary", async () => {
+  await withServer({ runner: stressRunner({ wrongFrom: 140, delayMs: 3 }) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests", "stop", "stress"]);
+    const bob = await join(roomId, "Bob", undefined, ["stress"]);
+    // Carol's client predates stress tests.
+    const carol = await join(roomId, "Carol");
+
+    for (const file of stressFiles) alice.client.send({ type: "create_file", ...file });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await carol.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "stress_start", solutionPath: "A/sol.py", seed: 100, budgetMs: 25_000 });
+
+    // The room shows the search, and its solution as the active file, as it starts.
+    const started = await carol.client.state((state) => state.running);
+
+    assert.equal(started.activeFilePath, "A/sol.py");
+    assert.equal(started.stressRun?.outcome, "running");
+    assert.deepEqual(
+      [started.stressRun?.generatorPath, started.stressRun?.brutePath, started.stressRun?.seed],
+      ["A/gen.py", "A/brute.py", 100]
+    );
+
+    for (const member of [alice, bob]) {
+      const progress = await member.client.next<StressProgressMessage>(
+        (message) => message.type === "stress_progress",
+        "progress"
+      );
+
+      assert.equal(progress.runId, started.stressRun?.id);
+      assert.ok(progress.iterations > 0);
+
+      const result = await member.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+      assert.equal(result.kind, "stress");
+      assert.equal(result.status, "ok");
+    }
+
+    const summary = await carol.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.match(summary.output, /^\[Stress test by Alice: the outputs differ on seed 140\]\n/);
+    assert.equal(
+      carol.client.messages.some((message) => message.type === "stress_progress"),
+      false,
+      "a client without the feature is sent none of its messages"
+    );
+
+    const finished = await carol.client.state((state) => !state.running);
+    const run = finished.stressRun;
+
+    assert.equal(run?.outcome, "difference");
+    assert.equal(run?.failingSeed, 140);
+    assert.equal(run?.iterations, 41);
+    assert.deepEqual(run?.savedPaths, ["A/stress.in", "A/stress.ans", "A/stress.out"]);
+    assert.equal(finished.files.find((file) => file.path === "A/stress.in")?.content, "140\n");
+    assert.equal(finished.files.find((file) => file.path === "A/stress.ans")?.content, "280\n");
+    assert.equal(finished.runHistory[finished.runHistory.length - 1]?.kind, "stress");
+    assert.equal(finished.runHistory[finished.runHistory.length - 1]?.summary, "difference at seed 140");
+
+    // Whoever joins later finds the result in the room state.
+    const dave = await join(roomId, "Dave", undefined, ["stress"]);
+
+    assert.equal(dave.state.stressRun?.id, run?.id);
+  });
+});
+
+test("a stress test without a generator is refused to the sender only, and nothing changes", async () => {
+  await withServer({ runner: stressRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["stress"]);
+    const bob = await join(roomId, "Bob", undefined, ["stress"]);
+
+    alice.client.send({ type: "create_file", path: "B/sol.py", content: "print(1)\n" });
+    alice.client.send({ type: "create_file", path: "B/brute.py", content: "print(1)\n" });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await bob.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "stress_start", solutionPath: "B/sol.py" });
+
+    const refused = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(refused.status, "rejected");
+    assert.equal(refused.kind, "stress");
+    assert.match(refused.output, /No generator next to B\/sol\.py\. Add one to B, such as gen\.py/);
+    assert.deepEqual(await bob.client.quiet(), []);
+
+    bob.client.send({ type: "request_control" });
+
+    const state = await alice.client.state((message) => message.controlRequests.includes("Bob"));
+
+    assert.equal(state.activeFilePath, "notes.txt");
+    assert.equal(state.stressRun, undefined);
+  });
+});
+
+test("Stop ends a stress test, and the room says how far it got", async () => {
+  await withServer({ runner: stressRunner({ blockOn: 103 }) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["stop", "stress"]);
+
+    for (const file of stressFiles) alice.client.send({ type: "create_file", ...file });
+    await alice.client.state((state) => state.files.length === stressFiles.length);
+    alice.client.send({ type: "stress_start", solutionPath: "A/sol.py", seed: 100 });
+    await alice.client.state((state) => state.running);
+
+    // Let it reach the seed it hangs on.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    alice.client.send({ type: "stop_run" });
+
+    const result = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.stopped, true);
+    assert.match(result.output, /^\[Stopped by Alice\]\nStress test: no difference in 3 runs before it was stopped\.\n/);
+
+    const finished = await alice.client.state((state) => !state.running);
+
+    assert.equal(finished.stressRun?.outcome, "stopped");
+    assert.equal(finished.stressRun?.iterations, 3);
   });
 });
 

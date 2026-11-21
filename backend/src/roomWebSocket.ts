@@ -32,6 +32,7 @@ import { sendToRoom } from "./roomBroadcast";
 import { runCodeInRoom } from "./runner";
 import { forgetRoomBuilds, rejectedResult, type RunnerDeps, type StopReason } from "./runJob";
 import { prepareTestRun } from "./runTests";
+import { prepareStressRun } from "./stressTest";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
 import type {
   ClientMessage,
@@ -39,9 +40,11 @@ import type {
   JoinRoomMessage,
   Room,
   RunCodeMessage,
+  RunKind,
   RunResultMessage,
   RunTestsMessage,
   ServerMessage,
+  StressStartMessage,
 } from "./types";
 import {
   isValidUserName,
@@ -409,7 +412,7 @@ export function registerRoomWebSocket(
   }
 
   /** One job per room: a second one is refused while the first is queued or running. */
-  function refuseWhileRunning(context: ClientRoomContext, kind?: "tests"): boolean {
+  function refuseWhileRunning(context: ClientRoomContext, kind?: RunKind): boolean {
     if (!context.room.runInProgress) return false;
 
     sendMessage(
@@ -451,7 +454,7 @@ export function registerRoomWebSocket(
    */
   async function runRoomJob(
     context: ClientRoomContext,
-    describe: { target: string; detail: string; kind?: "tests" },
+    describe: { target: string; detail: string; kind?: RunKind },
     job: (signal: AbortSignal) => Promise<RunResultMessage>
   ): Promise<void> {
     const { room, roomId, userName } = context;
@@ -611,6 +614,43 @@ export function registerRoomWebSocket(
     );
   }
 
+  async function handleStressStart(
+    context: ClientRoomContext,
+    data: StressStartMessage
+  ): Promise<void> {
+    const { socket, room, userName } = context;
+
+    if (refuseWhileRunning(context, "stress")) return;
+
+    // Checked before anything changes, so a refusal concerns only the sender.
+    const prepared = prepareStressRun(room, userName, data, runner);
+
+    if (!prepared.ok) {
+      sendMessage(socket, rejectedResult(userName, prepared.reason, "stress"));
+      return;
+    }
+
+    const { run, start } = prepared;
+
+    // As with a run, the solution becomes the room's active file.
+    switchActiveFile(room, run.solutionPath);
+
+    await runRoomJob(
+      context,
+      {
+        target: run.solutionPath,
+        detail: `stress generator=${run.generatorPath} brute=${run.brutePath} seed=${run.seed}`,
+        kind: "stress",
+      },
+      (signal) =>
+        start({
+          onProgress: (message) => sendToRoom(room, message),
+          onStressProgress: (message) => sendToRoom(room, message, { cap: "stress" }),
+          signal,
+        })
+    );
+  }
+
   const handlers: {
     [T in ClientMessage["type"]]?: (
       context: ClientRoomContext,
@@ -619,6 +659,7 @@ export function registerRoomWebSocket(
   } = {
     run_code: handleRunCode,
     run_tests: handleRunTests,
+    stress_start: handleStressStart,
 
     // Whoever holds control may stop the room's job, even one a teammate
     // started before handing control over. A stop that arrives after the

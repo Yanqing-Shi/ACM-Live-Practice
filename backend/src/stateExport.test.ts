@@ -221,11 +221,12 @@ test("compileCached and stopped survive saving and snapshot import; malformed va
 test("a test run's history entry keeps its kind and summary; the live results are not saved", () => {
   const roomId = uniqueRoomId("test-run");
   const room = createDefaultRoom();
-  const malformed = { ...createRunRecord({ id: "run-2" }), kind: "stress", summary: 3 };
+  const malformed = { ...createRunRecord({ id: "run-2" }), kind: "fuzz", summary: 3 };
 
   room.runHistory = [
     createRunRecord({ kind: "tests", summary: "3/4 passed" }),
     malformed as unknown as RunRecord,
+    createRunRecord({ id: "run-3", kind: "stress", summary: "difference at seed 42" }),
   ];
   room.testRun = {
     id: "tests_1",
@@ -237,6 +238,19 @@ test("a test run's history entry keeps its kind and summary; the live results ar
     total: 0,
     cases: [],
   };
+  room.stressRun = {
+    id: "stress_1",
+    runner: "Alice",
+    solutionPath: "src/main.py",
+    generatorPath: "src/gen.py",
+    brutePath: "src/brute.py",
+    startedAt: "2026-05-15T00:00:00.000Z",
+    outcome: "no_difference",
+    seed: 1,
+    iterations: 10,
+    elapsedMs: 1000,
+    budgetMs: 1000,
+  };
 
   try {
     saveRoomToDisk(roomId, room);
@@ -245,11 +259,15 @@ test("a test run's history entry keeps its kind and summary; the live results ar
     const loaded = loadRoomFromDisk(roomId) as Room;
 
     assert.equal(saved.includes("tests_1"), false, "test results stay in memory");
+    assert.equal(saved.includes("stress_1"), false, "so do stress tests");
     assert.equal(loaded.testRun, undefined);
+    assert.equal(loaded.stressRun, undefined);
     assert.equal(loaded.runHistory[0].kind, "tests");
     assert.equal(loaded.runHistory[0].summary, "3/4 passed");
     assert.equal("kind" in loaded.runHistory[1], false);
     assert.equal("summary" in loaded.runHistory[1], false);
+    assert.equal(loaded.runHistory[2].kind, "stress");
+    assert.equal(loaded.runHistory[2].summary, "difference at seed 42");
   } finally {
     deleteRoomFromDisk(roomId);
   }
@@ -263,6 +281,7 @@ test("a test run's history entry keeps its kind and summary; the live results ar
   assert.equal(restored.runHistory[0].kind, "tests");
   assert.equal(restored.runHistory[0].summary, "3/4 passed");
   assert.equal("kind" in restored.runHistory[1], false);
+  assert.equal(restored.runHistory[2].kind, "stress");
 });
 
 test("persisted room saves and loads state without auditEvents", () => {

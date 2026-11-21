@@ -5,6 +5,7 @@ import path from "path";
 import test from "node:test";
 import { createDefaultRoom } from "../roomActions";
 import { runCodeInRoom } from "../runner";
+import { prepareStressRun } from "../stressTest";
 import type { FileItem, Room, RunResultMessage } from "../types";
 import type { Executor } from "./executor";
 import { createExecutorFromEnv } from "./index";
@@ -185,6 +186,60 @@ test("sandbox: a stopped fork bomb and a stopped sleep end within a second and l
       fs.readdirSync(cgroupRoot).filter((name) => name.startsWith("run-")),
       [],
       "per-run cgroups are removed"
+    );
+  }
+});
+
+test("sandbox: stress test iterations per second (benchmark)", options, async (t) => {
+  assert.ok(executor);
+
+  // Each iteration starts three jails: generator, brute force, solution.
+  const sumOfList = "#include <stdio.h>\nint main(void) { int n, x; long s = 0; scanf(\"%d\", &n); while (n-- > 0 && scanf(\"%d\", &x) == 1) s += x; printf(\"%ld\\n\", s); return 0; }\n";
+  const sets: Array<[string, FileItem[], string]> = [
+    [
+      "C",
+      [
+        {
+          path: "gen.c",
+          content:
+            "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) { srand(atoi(argv[1])); int n = rand() % 10 + 1; printf(\"%d\\n\", n); for (int i = 0; i < n; i++) printf(\"%d \", rand() % 100); puts(\"\"); return 0; }\n",
+        },
+        { path: "brute.c", content: sumOfList },
+        { path: "sol.c", content: sumOfList },
+      ],
+      "sol.c",
+    ],
+    [
+      "Python",
+      [
+        {
+          path: "gen.py",
+          content:
+            "import random, sys\nrandom.seed(int(sys.argv[1]))\nn = random.randint(1, 10)\nprint(n)\nprint(*[random.randint(0, 99) for _ in range(n)])\n",
+        },
+        { path: "brute.py", content: "input()\nprint(sum(map(int, input().split())))\n" },
+        { path: "sol.py", content: "input()\nprint(sum(map(int, input().split())))\n" },
+      ],
+      "sol.py",
+    ],
+  ];
+
+  for (const [language, files, solution] of sets) {
+    const target = room(files, solution);
+    const prepared = prepareStressRun(target, "tester", { seed: 1, budgetMs: 5000 }, { executor, limits, queue });
+
+    assert.ok(prepared.ok, prepared.ok ? "" : prepared.reason);
+
+    const result = await prepared.start();
+    const run = target.stressRun;
+
+    assert.equal(run?.outcome, "no_difference", result.output);
+    assert.ok((run?.iterations ?? 0) > 0, result.output);
+    t.diagnostic(
+      `${language} in the sandbox: ${run?.iterations} iterations in ${run?.elapsedMs} ms (${(
+        ((run?.iterations ?? 0) * 1000) /
+        (run?.elapsedMs || 1)
+      ).toFixed(1)} per second)`
     );
   }
 });

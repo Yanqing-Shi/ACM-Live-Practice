@@ -46,6 +46,7 @@ export function buildRoomStateMessage(
     running: room.runInProgress === true,
     serverTime: new Date().toISOString(),
     ...(room.testRun ? { testRun: room.testRun } : {}),
+    ...(room.stressRun ? { stressRun: room.stressRun } : {}),
   };
 }
 

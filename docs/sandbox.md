@@ -27,6 +27,8 @@ Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor
 
 A press of Run or Run tests is one job (`backend/src/runJob.ts`): one copy of the room's files in one workspace directory, and one slot of the run queue. A test run builds once and starts a separate jail for each test, all on that workspace, so a file one test writes is still there for the next; files are copied back to the room once, at the end. Between tests the job gives its slot to a room that is waiting and queues again behind it.
 
+A stress test (`backend/src/stressTest.ts`) is one job too: it builds the generator, the brute force and the solution once, then starts three jails per iteration (generator, brute force, solution), all on one workspace, giving its slot to a waiting room between iterations. The generator gets 2 seconds and an output cap of the room's file size limit, the brute force 10 seconds, the solution the run limits. Without the sandbox this machine managed about 90 to 115 iterations a second with C programs and 11 to 15 with Python; the benchmark in the integration suite reports the rate inside the sandbox.
+
 A job can be stopped (Stop, or everyone leaving the room) through an abort signal that reaches every step. A step that is running is killed through the executor's own kill path, the same one the time limit uses: `cgroup.kill` on the step's cgroup plus `SIGKILL` to nsjail, or `SIGKILL` to the process group without the sandbox. A job still waiting for a slot leaves the queue without taking one. The result keeps an existing status (`runtime_error`, or `rejected` before it started) and says `stopped`.
 
 ### Compile cache
@@ -78,6 +80,7 @@ The suite runs real hostile programs and must pass completely:
 | Endless output | Output limit, cut at 64 KiB |
 | Busy loop; `sleep(100)` | Time limit |
 | Fork bomb; `sleep(100)`; each stopped half a second in | Stopped within a second; no cgroup left behind |
+| A 5-second stress test with C programs, then with Python | No difference; the iterations per second are printed (a benchmark, not a pass mark) |
 | Connect to 1.1.1.1 | Fails |
 | Read rooms data, server code, `/etc/shadow`, `/proc/1/environ` | Not found; environment shows only the jail's variables |
 | Symlink to rooms data left in the workspace | Not copied back |

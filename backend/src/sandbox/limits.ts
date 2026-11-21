@@ -17,6 +17,8 @@ export type RunnerLimits = {
   maxConcurrent: number;
   queueMax: number;
   queueTimeoutMs: number;
+  /** The longest time budget a stress test may ask for. */
+  stressMaxBudgetMs: number;
 };
 
 type Env = Record<string, string | undefined>;
@@ -82,5 +84,6 @@ export function loadRunnerLimits(env: Env = process.env): RunnerLimits {
     maxConcurrent: envInt(env, "RUN_MAX_CONCURRENT", 2, 1, 64),
     queueMax: envInt(env, "RUN_QUEUE_MAX", 16, 0, 1000),
     queueTimeoutMs: envInt(env, "RUN_QUEUE_TIMEOUT_MS", 60_000, 1000, 600_000),
+    stressMaxBudgetMs: envInt(env, "STRESS_MAX_BUDGET_MS", 30_000, 1000, 600_000),
   };
 }

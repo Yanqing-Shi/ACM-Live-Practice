@@ -6,6 +6,7 @@ import type {
   FileItem,
   RunRecord,
   StdinMode,
+  StressRun,
   TestRun,
 } from "./protocol";
 
@@ -80,4 +81,6 @@ export type Room = {
   runStop?: AbortController;
   /** Runtime only: the latest test run, for members who join after it. */
   testRun?: TestRun;
+  /** Runtime only: the latest stress test, for members who join after it. */
+  stressRun?: StressRun;
 };

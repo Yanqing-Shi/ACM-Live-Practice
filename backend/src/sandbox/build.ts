@@ -344,8 +344,12 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
     };
   }
 
-  // A build that may be kept is compiled straight into the cache.
-  const buildDir = cache ? cache.store.createDir() : path.join(request.jobDir, "build");
+  // A build that may be kept is compiled straight into the cache. Otherwise
+  // each build gets its own directory in the job's, since a job may build
+  // several programs (a stress test builds three).
+  const buildDir = cache
+    ? cache.store.createDir()
+    : fs.mkdtempSync(path.join(request.jobDir, "build-"));
   const discard = (): void => {
     if (cache) fs.rmSync(buildDir, { recursive: true, force: true });
   };

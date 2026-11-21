@@ -44,6 +44,7 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
   run_code: controllerOnly("run code"),
   run_tests: controllerOnly("run tests"),
   stop_run: controllerOnly("stop a run"),
+  stress_start: controllerOnly("run a stress test"),
   create_file: controllerOnly("create files"),
   create_folder: controllerOnly("create folders"),
   rename_item: controllerOnly("rename files or folders"),

@@ -237,6 +237,25 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       }
       break;
 
+    case "stress_start":
+      if (
+        !isOptionalString(value.solutionPath, path) ||
+        !isOptionalString(value.generatorPath, path) ||
+        !isOptionalString(value.brutePath, path)
+      ) {
+        return invalid("Invalid program path");
+      }
+      if (value.seed !== undefined && !Number.isSafeInteger(value.seed)) {
+        return invalid("The seed must be a whole number");
+      }
+      if (
+        value.budgetMs !== undefined &&
+        (typeof value.budgetMs !== "number" || !Number.isFinite(value.budgetMs) || value.budgetMs <= 0)
+      ) {
+        return invalid("Invalid budgetMs");
+      }
+      break;
+
     case "update_console_input":
       if (!isString(value.consoleInput, limits.maxConsoleInputSize)) {
         return invalid("Console input is too large");

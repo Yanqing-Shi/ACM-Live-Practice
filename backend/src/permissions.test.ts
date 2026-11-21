@@ -38,6 +38,7 @@ test("controller-only mutation message types reject observers", () => {
     "run_code",
     "run_tests",
     "stop_run",
+    "stress_start",
   ];
 
   for (const messageType of controllerOnlyTypes) {
@@ -64,6 +65,7 @@ test("controller can perform controller-only mutation message types", () => {
     "run_code",
     "run_tests",
     "stop_run",
+    "stress_start",
   ];
 
   for (const messageType of controllerOnlyTypes) {

@@ -16,7 +16,7 @@ import {
 } from "./sandbox/buildCache";
 import type { ExecResult, Executor } from "./sandbox/executor";
 import { getLanguageFromPath, type SupportedLanguage } from "./sandbox/languages";
-import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
+import { loadRunnerLimits, type RunnerLimits, type StepLimits } from "./sandbox/limits";
 import {
   createRunQueue,
   RunQueueAbortedError,
@@ -25,7 +25,7 @@ import {
   type RunQueue,
 } from "./sandbox/runQueue";
 import { stoppedBeforeStart } from "./sandbox/supervise";
-import type { FileItem, Room, RunRecord, RunResultMessage } from "./types";
+import type { FileItem, Room, RunKind, RunRecord, RunResultMessage } from "./types";
 import {
   mergeSyncedFilesIntoRoom,
   scanWorkspace,
@@ -154,7 +154,7 @@ export function progressResult(
   userName: string,
   status: "queued" | "running",
   output: string,
-  kind?: "tests"
+  kind?: RunKind
 ): RunResultMessage {
   return {
     type: "run_result",
@@ -172,7 +172,7 @@ export function progressResult(
 export function rejectedResult(
   userName: string,
   reason: string,
-  kind?: "tests"
+  kind?: RunKind
 ): RunResultMessage {
   return {
     type: "run_result",
@@ -212,7 +212,7 @@ export function stopLabel(signal: AbortSignal): string {
 export function notStartedResult(
   userName: string,
   outcome: { reason: string; stopped?: boolean },
-  kind?: "tests"
+  kind?: RunKind
 ): RunResultMessage {
   if (!outcome.stopped) return rejectedResult(userName, outcome.reason, kind);
 
@@ -249,9 +249,13 @@ export type Job = {
   build(sourcePath: string, language: SupportedLanguage): Promise<BuildOutcome>;
   /**
    * Run a built program once, in the job's workspace, with the workspace
-   * folder `dir` ("" or "." for the top) as its working directory.
+   * folder `dir` ("" or "." for the top) as its working directory. `args`
+   * follow the program's command line; `limits` default to the run limits.
    */
-  execute(program: BuiltProgram, options: { dir: string; stdin: string }): Promise<ExecResult>;
+  execute(
+    program: BuiltProgram,
+    options: { dir: string; stdin: string; args?: readonly string[]; limits?: StepLimits }
+  ): Promise<ExecResult>;
   /**
    * Between two executions: when another room is waiting for a runner, give
    * this job's slot to it and queue again behind it. Rooms keep their order,
@@ -275,7 +279,7 @@ export type JobOptions = {
   /** Receives the job's "queued" and "running" results. */
   onProgress?: (message: RunResultMessage) => void;
   /** Set on every result the job reports itself. */
-  kind?: "tests";
+  kind?: RunKind;
   /** Stops the job; see `Job.signal`. */
   signal?: AbortSignal;
 };
@@ -381,7 +385,9 @@ export async function runJob<T>(
         return outcome;
       },
 
-      async execute(program, { dir, stdin }) {
+      async execute(program, options) {
+        const { dir, stdin, args = [] } = options;
+
         // Executors check this too; a stopped job must not even prepare one.
         if (signal.aborted) return stoppedBeforeStart();
 
@@ -397,11 +403,11 @@ export async function runJob<T>(
 
         return executor.exec({
           step: "run",
-          argv: program.run.argv,
+          argv: [...program.run.argv, ...args],
           env: program.run.env,
           cwd: top ? view.ws : join(view.ws, ...dir.split("/")),
           stdin,
-          limits: limits.run,
+          limits: options.limits ?? limits.run,
           workspaceDir,
           buildDir: program.buildDir,
           logDir,

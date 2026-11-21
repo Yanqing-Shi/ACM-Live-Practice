@@ -4,6 +4,7 @@ import { spawnSync } from "child_process";
 import test from "node:test";
 import { runCodeInRoom } from "./runner";
 import { runTestsInRoom } from "./runTests";
+import { prepareStressRun } from "./stressTest";
 import type { FileItem, Room, RunResultMessage, TestCaseResultMessage } from "./types";
 
 function commandExists(command: string): boolean {
@@ -184,6 +185,85 @@ test("sample tests run a real compiled solution: one passes, one fails", { skip:
   });
   assert.equal(room.testRun?.state, "finished");
   assert.equal(room.runHistory[0].summary, "1/2 passed");
+});
+
+/** Prints n, then n random numbers, from the seed given as its first argument. */
+const randomListGenerator = `import random, sys
+random.seed(int(sys.argv[1]))
+n = random.randint(1, 5)
+print(n)
+print(*[random.randint(1, 10) for _ in range(n)])
+`;
+
+const maximumBruteForce = "input()\nprint(max(map(int, input().split())))\n";
+
+test("a stress test with real Python programs finds where the solution goes wrong", { skip: !hasPython() }, async () => {
+  const room = createRoom(
+    [
+      { path: "S/gen.py", content: randomListGenerator },
+      { path: "S/brute.py", content: maximumBruteForce },
+      // Wrong when the largest number comes only first.
+      { path: "S/sol.py", content: "input()\na = list(map(int, input().split()))\nprint(max(a[1:] or a))\n" },
+    ],
+    "S/sol.py"
+  );
+  const prepared = prepareStressRun(room, "Alice", { seed: 1, budgetMs: 20_000 });
+
+  assert.ok(prepared.ok, prepared.ok ? "" : prepared.reason);
+
+  const result = await prepared.start();
+  const run = room.stressRun;
+
+  assert.equal(run?.outcome, "difference", result.output);
+  assert.equal(result.status, "ok");
+  assert.deepEqual(run?.savedPaths, ["S/stress.in", "S/stress.ans", "S/stress.out"]);
+
+  // The saved input really is one the two disagree on.
+  const input = room.files.find((file) => file.path === "S/stress.in")?.content || "";
+  const numbers = input.split("\n")[1].split(" ").map(Number);
+
+  assert.equal(room.files.find((file) => file.path === "S/stress.ans")?.content.trim(), String(Math.max(...numbers)));
+  assert.notEqual(room.files.find((file) => file.path === "S/stress.out")?.content.trim(), String(Math.max(...numbers)));
+
+  // stress.in with stress.ans is now a sample test: it fails until the solution is fixed.
+  const before = await runTestsInRoom(room, "Alice");
+
+  assert.match(before.output, /0 of 1 passed/, before.output);
+
+  const solution = room.files.find((file) => file.path === "S/sol.py");
+
+  assert.ok(solution);
+  solution.content = maximumBruteForce;
+
+  const after = await runTestsInRoom(room, "Alice");
+
+  assert.match(after.output, /1 of 1 passed/, after.output);
+});
+
+test("a correct solution survives its time budget; how many iterations a second", { skip: !hasPython() }, async (t) => {
+  const room = createRoom(
+    [
+      { path: "gen.py", content: randomListGenerator },
+      { path: "brute.py", content: maximumBruteForce },
+      { path: "sol.py", content: "input()\nprint(max(map(int, input().split())))\n" },
+    ],
+    "sol.py"
+  );
+  const prepared = prepareStressRun(room, "Alice", { budgetMs: 2000 });
+
+  assert.ok(prepared.ok);
+
+  const result = await prepared.start();
+  const run = room.stressRun;
+
+  assert.equal(run?.outcome, "no_difference", result.output);
+  assert.ok((run?.iterations ?? 0) > 0);
+  t.diagnostic(
+    `Python generator, brute force and solution, without a sandbox: ${run?.iterations} iterations in ${run?.elapsedMs} ms (${(
+      ((run?.iterations ?? 0) * 1000) /
+      (run?.elapsedMs || 1)
+    ).toFixed(1)} per second)`
+  );
 });
 
 test("runs Python with console stdin", { skip: !hasPython() }, async () => {

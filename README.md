@@ -89,6 +89,7 @@ All settings are environment variables read by the backend.
 | `RUN_MEMORY_LIMIT_MB` | `256` | Memory per run (sandbox only) |
 | `RUN_OUTPUT_LIMIT_BYTES` | `65536` | Output kept per stream before the run is stopped |
 | `RUN_MAX_CONCURRENT` | `2` | Runs at once across all rooms; others queue |
+| `STRESS_MAX_BUDGET_MS` | `30000` | The longest a stress test may search (1000 to 600000); a team asks for 10 seconds by default |
 | `ENABLE_KOTLIN` | off | Allow Kotlin in the sandbox (needs about 1 GB to compile) |
 | `ICPC_PCH_DIR` | `/usr/local/lib/icpc-pch` | Where C++ compiles look for a precompiled `bits/stdc++.h`. The Docker image builds one; elsewhere, build it with `node backend/dist/sandbox/buildPch.js <folder>` and point this at the folder. With the sandbox it must be under `/usr`. |
 | `ICPC_MAX_ROOM_MEMBERS` | `6` | Seats per room |

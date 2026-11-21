@@ -40,8 +40,10 @@ export type ContestState = {
  * - `tests`: sample tests as files (`run_tests`, `test_case_result`,
  *   `room_state.testRun`).
  * - `stop`: stopping the room's run (`stop_run`; `stopped` on results).
+ * - `stress`: stress testing (`stress_start`, `stress_progress`,
+ *   `room_state.stressRun`).
  */
-export type Capability = "tests" | "stop";
+export type Capability = "tests" | "stop" | "stress";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -153,6 +155,28 @@ export type StopRunMessage = {
   type: "stop_run";
 };
 
+/**
+ * Look for an input on which the solution and a brute-force solution
+ * disagree. The server runs the generator with a seed as its first argument,
+ * feeds what it prints to both programs and compares their outputs, again
+ * and again with the next seed, until they differ, a program fails, the time
+ * budget is spent or the run is stopped. Each program runs in its own
+ * folder. Capability `stress`.
+ */
+export type StressStartMessage = {
+  type: "stress_start";
+  /** The room's active file when omitted; it becomes the active file. */
+  solutionPath?: string;
+  /** `gen.*` next to the solution when omitted (any language that runs). */
+  generatorPath?: string;
+  /** `brute.*` next to the solution when omitted. */
+  brutePath?: string;
+  /** The first seed, an integer; a random one when omitted. */
+  seed?: number;
+  /** How long to look, in ms: 10 s when omitted, at most the server's maximum. */
+  budgetMs?: number;
+};
+
 export type UpdateConsoleInputMessage = {
   type: "update_console_input";
   consoleInput: string;
@@ -194,6 +218,7 @@ export type ClientMessage =
   | RunCodeMessage
   | RunTestsMessage
   | StopRunMessage
+  | StressStartMessage
   | CreateFileMessage
   | CreateFolderMessage
   | RenameItemMessage
@@ -221,6 +246,12 @@ export type RunStatus =
   | "rejected"
   | "system_error";
 
+/**
+ * What kind of job a result or history entry belongs to: "tests" for a run
+ * of the sample tests, "stress" for a stress test; absent for an ordinary run.
+ */
+export type RunKind = "tests" | "stress";
+
 export type RunRecord = {
   id: string;
   runner: string;
@@ -246,9 +277,12 @@ export type RunRecord = {
    * without a compile step and from older servers.
    */
   compileCached?: boolean;
-  /** "tests" for a run of the sample tests; absent for an ordinary run. */
-  kind?: "tests";
-  /** For a test run, how many tests passed, such as "3/4 passed". */
+  /** Absent for an ordinary run; see `RunKind`. */
+  kind?: RunKind;
+  /**
+   * For a test run, how many tests passed, such as "3/4 passed"; for a
+   * stress test, what it found, such as "difference at seed 42".
+   */
   summary?: string;
   /**
    * True when the run was stopped before it ended by itself (Stop, or
@@ -366,6 +400,62 @@ export type TestRun = {
   cases: TestCaseResult[];
 };
 
+// ---------------------------------------------------------------------------
+// Stress testing (capability `stress`)
+// ---------------------------------------------------------------------------
+
+/**
+ * How a stress test went. "difference": the outputs differed. The program
+ * outcomes say which program failed (crashed or hit a limit) on the seed:
+ * the solution's failure is a finding like a difference, the generator's and
+ * the brute force's are not. "no_difference": the time budget ran out first.
+ * "rejected": the server was too busy to start it. "system_error": the
+ * sandbox failed.
+ */
+export type StressOutcome =
+  | "running"
+  | "no_difference"
+  | "difference"
+  | "solution_failed"
+  | "generator_failed"
+  | "brute_failed"
+  | "compile_error"
+  | "stopped"
+  | "rejected"
+  | "system_error";
+
+/** The room's latest stress test, kept in memory only. */
+export type StressRun = {
+  id: string;
+  runner: string;
+  /** The three programs, as used. */
+  solutionPath: string;
+  generatorPath: string;
+  brutePath: string;
+  startedAt: string;
+  finishedAt?: string;
+  outcome: StressOutcome;
+  /** The first seed; iteration n gets seed + n. */
+  seed: number;
+  /** Iterations so far: each ran the generator, then both programs, and compared. */
+  iterations: number;
+  /** Time spent on iterations so far, without waiting for a runner or compiling. */
+  elapsedMs: number;
+  budgetMs: number;
+  /** The seed of the iteration that found the difference or failed. */
+  failingSeed?: number;
+  /**
+   * Where the failing case was saved, next to the solution: `stress.in` (the
+   * input), `stress.ans` (the brute force's output) and `stress.out` (the
+   * solution's output). Together the first two are a sample test.
+   */
+  savedPaths?: string[];
+  /** One or two sentences: the difference, how a program failed, why nothing was saved. */
+  detail?: string;
+  /** Something that looks wrong, such as a generator that ignores its seed. */
+  warning?: string;
+};
+
 export type ControlEventType =
   | "assigned"
   | "requested"
@@ -426,6 +516,8 @@ export type RoomStateMessage = {
   ackSeq?: number;
   /** The latest test run since the room was loaded. Capability `tests`. */
   testRun?: TestRun;
+  /** The latest stress test since the room was loaded. Capability `stress`. */
+  stressRun?: StressRun;
 };
 
 /** Sent to everyone except the editor after an `update_file`. */
@@ -477,10 +569,11 @@ export type RunResultMessage = {
   /** As in `RunRecord`. */
   compileCached?: boolean;
   /**
-   * "tests" on every result of a test run, including its progress. Its
-   * `output` then summarises all tests for clients without the feature.
+   * "tests" or "stress" on every result of such a job, including its
+   * progress (see `RunKind`). Its `output` then summarises the job for
+   * clients without the feature.
    */
-  kind?: "tests";
+  kind?: RunKind;
   /** As in `RunRecord`; the output then starts with "[Stopped by <name>]". */
   stopped?: boolean;
 };
@@ -500,6 +593,18 @@ export type TestCaseResultMessage = {
   case: TestCaseResult;
 };
 
+/**
+ * How far the room's stress test has got, a few times a second while it
+ * runs. Sent only to connections that announced capability `stress`.
+ */
+export type StressProgressMessage = {
+  type: "stress_progress";
+  /** `StressRun.id`. */
+  runId: string;
+  iterations: number;
+  elapsedMs: number;
+};
+
 export type ServerMessage =
   | SessionMessage
   | RoomStateMessage
@@ -507,4 +612,5 @@ export type ServerMessage =
   | ConsoleInputUpdatedMessage
   | ErrorMessage
   | RunResultMessage
-  | TestCaseResultMessage;
+  | TestCaseResultMessage
+  | StressProgressMessage;

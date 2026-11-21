@@ -7,7 +7,7 @@ One member at a time holds control and can edit and run code. Everyone else sees
 ## Using it
 
 1. Install the extension (see below) and click the **ICPC Live** icon in the activity bar.
-2. Choose **Join Room** (or **Create Room**), enter the server address, the team code, and your name.
+2. Choose **Join Room** (or **Create Room**), enter the server address, the team code, and your name. If the server has coach seats, Join Room then asks whether you join as a member of the team or as a coach, who watches without taking a team seat and never holds control.
 3. The room opens in a new window. If the current window has no folder open, it is reused.
 
 The window says who you are: its folder is named after the team code and your name, for example `ZNA-MR7 (Alice)`, and the status bar starts with your name.
@@ -20,14 +20,15 @@ In the room window:
 | --- | --- |
 | Create, rename, delete files and folders | Use the Explorer as usual: New File, New Folder, F2, Delete. Only possible while you hold control. |
 | See what the controller types | Just watch: open files update as they type, and your editor follows the file they switch to (`icpcLive.followController`). |
-| Ask for control | Click **Request Control** in the **ICPC Live** section under the file tree, the key button in the Explorer's folder header, or the **Request Control** button at the top right of a read-only editor. |
-| Give control away | Answer the notification, or use the buttons on the request in the **ICPC Live** section under the file tree. |
+| Ask for control | Click **Request Control** in the **ICPC Live** section under the file tree, the key button in the Explorer's folder header, or the **Request Control** button at the top right of a read-only editor. If the teammate with control stays idle, control passes to you by itself; the time left is shown next to the section's title. |
+| Give control away | Answer the notification, or use the buttons on the request in the **ICPC Live** section under the file tree. To give it to someone who has not asked, click the key button next to their name in the **Members** view. While someone is asking, doing nothing for a while also gives it to them (a minute by default); typing, running code or **Decline** keeps it. |
 | Run the open file | `Ctrl+Enter`, the ▶ button in the editor title, or **ICPC Live: Run File**. Output appears in the **ICPC Live** output panel. |
 | Type the program's input | **ICPC Live: Edit Program Input** opens it as a tab beside the code. |
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
 | Get warned before the end | A warning appears at 60, 15, 5 and 1 minutes left and when time is up, and the status-bar clock turns yellow in the last five minutes. Change the minutes with `icpcLive.clockAlerts`; an empty list turns the warnings off. |
 | Invite teammates | **ICPC Live: Copy Invite Link**. They can join from a browser or from VS Code. |
+| Keep newcomers out | Click the status bar item for the room menu and choose **Lock room** (or **ICPC Live: Lock Room**). Nobody new can join with the code; teammates with a seat can still come back. **Room locked** in the Room view, or **Unlock room** in the same menu, opens it again. Any member of the team can do both; a coach cannot. |
 
 While you do not hold control, the room is read-only: VS Code greys out New File, New Folder, Rename and Delete in the Explorer and locks the editors, and the server refuses changes in any case.
 

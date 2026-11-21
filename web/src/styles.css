@@ -232,6 +232,19 @@ select {
   font-size: 13px;
 }
 
+/* A choice under a form, such as joining as a coach. */
+.form .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.checkbox-row input {
+  margin: 0;
+  padding: 0;
+}
+
 .field-hint {
   color: var(--muted);
   font-size: 13px;
@@ -283,6 +296,13 @@ select {
 .chip.readonly {
   background: var(--warn-soft);
   color: var(--warn);
+}
+
+/* Next to the team code: the code alone no longer lets anyone in. */
+.chip.locked {
+  background: var(--warn-soft);
+  color: var(--warn);
+  cursor: default;
 }
 
 .spinner {
@@ -496,10 +516,42 @@ select {
   font-weight: 500;
 }
 
+/* A coach watches the team: marked on their pill. */
+.member .role-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
+}
+
 .member-name {
   max-width: 110px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* For the member with control, a teammate's pill gives them control. */
+.member.giveable {
+  padding: 0;
+}
+
+.member-give {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.member.giveable:hover,
+.member.giveable:focus-within {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .control-state.mine {
@@ -581,6 +633,16 @@ select {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+/* For the member asking: control comes to them unless the controller acts. */
+.banner.countdown-banner {
+  background: var(--accent-soft);
+}
+
+.countdown {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 
 .workspace {

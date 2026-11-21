@@ -5,7 +5,10 @@ import { createDefaultRoom } from "./roomActions";
 import { sanitizeMembers } from "./session";
 import type { Room, RunRecord, RunStatus } from "./types";
 
-type PersistedRoom = Omit<Room, "clients" | "auditEvents" | "runInProgress"> & {
+type PersistedRoom = Omit<
+  Room,
+  "clients" | "auditEvents" | "runInProgress" | "controllerActiveAt" | "controlRequestedAt"
+> & {
   savedAt: string;
 };
 
@@ -74,6 +77,7 @@ function toPersistedRoom(room: Room): PersistedRoom {
     runHistory: room.runHistory,
     controlTimeline: room.controlTimeline,
     contest: room.contest,
+    locked: room.locked,
   };
 }
 
@@ -240,6 +244,8 @@ export function loadRoomFromDisk(roomId: string): Room | null {
   room.clients = [];
   room.members = sanitizeMembers(parsed.members);
   room.contest = sanitizeContest(parsed.contest);
+  // Rooms saved before the lock existed are unlocked.
+  room.locked = parsed.locked === true;
   room.currentController =
     typeof parsed.currentController === "string"
       ? parsed.currentController

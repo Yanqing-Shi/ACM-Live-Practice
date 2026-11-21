@@ -23,11 +23,19 @@ export type RoomLimits = {
   maxWorkspaceSize: number;
   maxPathLength: number;
   maxConsoleInputSize: number;
+  /** The team's seats. Coaches have their own (`maxCoaches`). */
   maxMembers: number;
+  /** Coach seats per room, apart from the team's. */
+  maxCoaches: number;
   /** Characters of output kept per stream in each run-history record. */
   storedRunOutputSize: number;
   wsMaxPayloadBytes: number;
   controllerGraceMs: number;
+  /**
+   * How long the controller may do nothing while a teammate is asking for
+   * control before it passes to them. 0 turns the automatic hand-over off.
+   */
+  idleHandoverMs: number;
   /** A disconnected seat older than this may be reused when the room is full. */
   staleSeatMs: number;
   roomMaxIdleDays: number;
@@ -52,6 +60,7 @@ export function loadRoomLimits(): RoomLimits {
       4 * 1024 * 1024
     ),
     maxMembers: envInt("ICPC_MAX_ROOM_MEMBERS", 6, 1, 50),
+    maxCoaches: envInt("ICPC_MAX_ROOM_COACHES", 2, 0, 20),
     storedRunOutputSize: envInt(
       "ICPC_STORED_RUN_OUTPUT_SIZE",
       16 * 1024,
@@ -65,6 +74,7 @@ export function loadRoomLimits(): RoomLimits {
       32 * 1024 * 1024
     ),
     controllerGraceMs: envInt("ICPC_CONTROLLER_GRACE_MS", 20_000, 0, 600_000),
+    idleHandoverMs: envInt("ICPC_IDLE_HANDOVER_MS", 60_000, 0, 3_600_000),
     staleSeatMs: 12 * 60 * 60 * 1000,
     roomMaxIdleDays: envInt("ICPC_ROOM_MAX_IDLE_DAYS", 30, 1, 3650),
   };

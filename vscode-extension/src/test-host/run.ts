@@ -55,7 +55,15 @@ async function main(): Promise<void> {
   const { createIcpcServer } = require(serverModule) as {
     createIcpcServer: (options: Record<string, unknown>) => Server;
   };
-  const server = createIcpcServer({ frontendDir: null, log: () => {}, controllerGraceMs: 60_000 });
+  // Control passes from an idle controller after 3 seconds here instead of a
+  // minute, so the suite can wait for it. Every other request in the suite is
+  // answered at once.
+  const server = createIcpcServer({
+    frontendDir: null,
+    log: () => {},
+    controllerGraceMs: 60_000,
+    idleHandoverMs: 3000,
+  });
   const port = await server.listen(0, "127.0.0.1");
   const serverUrl = `http://127.0.0.1:${port}`;
 

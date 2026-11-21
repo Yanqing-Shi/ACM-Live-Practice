@@ -55,6 +55,42 @@ test("seats and contest state survive a save and load", () => {
   }
 });
 
+test("the room lock survives a save and load; older room files load unlocked", () => {
+  const room = createDefaultRoom();
+
+  claimSeat(room, "Alice", undefined);
+  room.locked = true;
+  saveRoomToDisk("LOCKED", room);
+  assert.equal(loadRoomFromDisk("LOCKED")?.locked, true);
+
+  room.locked = false;
+  saveRoomToDisk("LOCKED", room);
+  assert.equal(loadRoomFromDisk("LOCKED")?.locked, false);
+
+  const dir = getRoomsDataDir();
+
+  fs.writeFileSync(path.join(dir, "OLDROOM.json"), JSON.stringify({ files: [] }), "utf8");
+  fs.writeFileSync(path.join(dir, "ODDLOCK.json"), JSON.stringify({ locked: "yes" }), "utf8");
+  assert.equal(loadRoomFromDisk("OLDROOM")?.locked, false);
+  assert.equal(loadRoomFromDisk("ODDLOCK")?.locked, false);
+});
+
+test("a coach's seat keeps its role across a save and load", () => {
+  const room = createDefaultRoom();
+
+  claimSeat(room, "Alice", undefined);
+  claimSeat(room, "Coach", undefined, { role: "coach" });
+  saveRoomToDisk("COACHED", room);
+
+  assert.deepEqual(
+    loadRoomFromDisk("COACHED")?.members.map((member) => [member.name, member.role]),
+    [
+      ["Alice", undefined],
+      ["Coach", "coach"],
+    ]
+  );
+});
+
 test("saving leaves no temporary files behind", () => {
   saveRoomToDisk("ATOMIC", createDefaultRoom());
   saveRoomToDisk("ATOMIC", createDefaultRoom());

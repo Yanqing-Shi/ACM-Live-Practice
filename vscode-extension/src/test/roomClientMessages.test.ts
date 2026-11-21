@@ -57,6 +57,19 @@ test("error and invalid messages become displayable errors", () => {
   });
 });
 
+test("hand-over countdowns are recognised, running or cleared", () => {
+  assert.deepEqual(
+    parseServerMessage(
+      JSON.stringify({ type: "control_countdown", requester: "Grace", deadline: "2026-05-15T00:01:00.000Z" })
+    ),
+    { kind: "countdown", requester: "Grace", deadline: "2026-05-15T00:01:00.000Z" }
+  );
+  assert.deepEqual(
+    parseServerMessage(JSON.stringify({ type: "control_countdown", requester: null, deadline: null })),
+    { kind: "countdown", requester: null, deadline: null }
+  );
+});
+
 test("unknown message types are ignored", () => {
   assert.deepEqual(parseServerMessage(JSON.stringify({ type: "future_message" })), {
     kind: "ignored",

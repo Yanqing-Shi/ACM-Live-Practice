@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
+import type { Capability } from "../protocol";
 import { JoinError, RoomClient, type StateChange } from "../roomClient";
 import type { RoomIdentity } from "../sessionRegistry";
 
@@ -157,6 +158,100 @@ test("a refused join rejects with the server's reason", options, async () => {
       stranger.connect({ serverUrl: "http://127.0.0.1:1", roomId, userName: "X" }),
       JoinError
     );
+  });
+});
+
+test("a locked room refuses a new name at once, whatever the client announces", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
+    const roomId = await createRoom();
+    const alice = newClient();
+
+    await alice.connect({ serverUrl, roomId, userName: "Alice" });
+    await alice.request({ type: "set_room_lock", locked: true }, (state) => state.locked === true);
+
+    // Builds from before the lock treat only "room_full" of these as final,
+    // so that is what they get, with the same message, instead of a timeout.
+    const variants: Array<[Capability[], string]> = [
+      [["lock"], "room_locked"],
+      [[], "room_full"],
+    ];
+
+    for (const [capabilities, code] of variants) {
+      const stranger = new RoomClient({ tokens: memoryTokens(), capabilities, joinTimeoutMs: 30_000 });
+      const started = Date.now();
+
+      await assert.rejects(
+        stranger.connect({ serverUrl, roomId, userName: "Mallory" }),
+        (error: unknown) =>
+          error instanceof JoinError &&
+          error.code === code &&
+          error.message === "This room is locked. Ask a teammate inside to unlock it."
+      );
+      assert.ok(Date.now() - started < 5000, "refused at once, not after the join timeout");
+      assert.equal(stranger.status, "idle");
+    }
+  });
+});
+
+test("a client that announces it sees the idle hand-over countdown; control passes", options, async () => {
+  await withServer({ idleHandoverMs: 300 }, async ({ serverUrl, createRoom, newClient }) => {
+    const roomId = await createRoom();
+    // Alice announces nothing, like an extension build from before the feature.
+    const alice = newClient();
+    const bob = new RoomClient({ tokens: memoryTokens(), capabilities: ["idle"] });
+    const seen: Array<string | null> = [];
+
+    try {
+      await alice.connect({ serverUrl, roomId, userName: "Alice" });
+      await bob.connect({ serverUrl, roomId, userName: "Bob" });
+      assert.equal(bob.can("idle"), true);
+      bob.onDidChangeCountdown((countdown) => seen.push(countdown?.requester ?? null));
+
+      const requestedAt = Date.now();
+
+      bob.send({ type: "request_control" });
+      await until(() => bob.controlCountdown?.requester === "Bob", "Bob's countdown");
+      assert.ok((bob.controlCountdown?.deadline ?? 0) >= requestedAt + 300);
+      assert.equal(alice.controlCountdown, null, "a client that did not announce it is told nothing");
+
+      await until(() => bob.isController, "control to pass to Bob");
+      await until(() => bob.controlCountdown === null, "the countdown to end");
+      assert.equal(alice.canEdit, false);
+      assert.deepEqual(seen, ["Bob", null]);
+    } finally {
+      bob.disconnect();
+    }
+  });
+});
+
+test("a coach joins with that role, watches, and is refused control", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
+    const roomId = await createRoom();
+    const coach = new RoomClient({ tokens: memoryTokens(), capabilities: ["roles"] });
+    const alice = newClient();
+
+    try {
+      const first = await coach.connect({ serverUrl, roomId, userName: "Coach", role: "coach" });
+
+      assert.equal(coach.isCoach, true);
+      assert.equal(first.currentController, null, "a coach never takes control, even first");
+
+      await alice.connect({ serverUrl, roomId, userName: "Alice" });
+      await until(() => coach.state?.currentController === "Alice", "Alice to hold control");
+      assert.equal(alice.isCoach, false);
+      assert.deepEqual(
+        coach.state?.memberStates.find((member) => member.name === "Coach"),
+        { name: "Coach", connected: true, role: "coach" }
+      );
+
+      await assert.rejects(
+        coach.request({ type: "request_control" }, () => false),
+        /Coaches watch the room/
+      );
+      assert.equal(coach.canEdit, false);
+    } finally {
+      coach.disconnect();
+    }
   });
 });
 

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { createRoom } from "../lib/api";
 import { CLIENT_CAPABILITIES, readServerCaps, WEB_CLIENT } from "../lib/capabilities";
 import { createSessionStore } from "../lib/sessionStore";
-import type { Capability, ClientMessage, ErrorCode, ServerMessage } from "../protocol";
+import type { Capability, ClientMessage, ErrorCode, MemberRole, ServerMessage } from "../protocol";
 import {
   applyLocalConsoleInput,
   applyLocalFileEdit,
@@ -58,6 +58,7 @@ const SESSION_REPLACED_CLOSE_CODE = 4001;
 const FATAL_JOIN_CODES: ReadonlySet<ErrorCode> = new Set([
   "room_not_found",
   "room_full",
+  "room_locked",
   "name_taken",
   "invalid_message",
 ]);
@@ -84,7 +85,13 @@ export function useRoomConnection() {
 
   const socketRef = useRef<WebSocket | null>(null);
   const phaseRef = useRef<ConnectionPhase>("idle");
-  const identityRef = useRef({ roomId: "", userName: "", roomInput: "" });
+  const identityRef = useRef<{
+    roomId: string;
+    userName: string;
+    roomInput: string;
+    /** For a new seat only: a seat keeps the role it was created with. */
+    role?: MemberRole;
+  }>({ roomId: "", userName: "", roomInput: "" });
   const controllerRef = useRef(false);
   const reconnectAttempt = useRef(0);
   const reconnectTimer = useRef<number | undefined>(undefined);
@@ -231,7 +238,7 @@ export function useRoomConnection() {
   const openSocket = useCallback(() => {
     closeSocket();
 
-    const { roomInput, userName } = identityRef.current;
+    const { roomInput, userName, role } = identityRef.current;
     const socket = new WebSocket(socketUrl());
 
     socketRef.current = socket;
@@ -260,6 +267,7 @@ export function useRoomConnection() {
           sessionToken: sessionStore.getToken(knownRoomId, userName),
           caps: CLIENT_CAPABILITIES,
           client: WEB_CLIENT,
+          ...(role ? { role } : {}),
         } satisfies ClientMessage)
       );
     };
@@ -275,6 +283,7 @@ export function useRoomConnection() {
 
       if (message.type === "session") {
         // The server answers with the canonical id for whatever was typed.
+        // The seat now exists with its role, which reconnecting keeps.
         identityRef.current = {
           roomId: message.roomId,
           userName: message.userName,
@@ -285,6 +294,12 @@ export function useRoomConnection() {
         sessionStore.setLastName(message.userName);
         setIdentity({ roomId: message.roomId, userName: message.userName });
         setServerCaps(readServerCaps(message.caps));
+        dispatch({
+          type: "server",
+          message,
+          receivedAt: Date.now(),
+          context: { userName: message.userName, unackedPaths: new Set(), consoleUnacked: false },
+        });
         return;
       }
 
@@ -410,10 +425,10 @@ export function useRoomConnection() {
   }, [addNotice, backToIdle, changePhase, closeSocket, flushEdits]);
 
   const join = useCallback(
-    (roomInput: string, userName: string) => {
+    (roomInput: string, userName: string, role?: MemberRole) => {
       window.clearTimeout(reconnectTimer.current);
       reconnectAttempt.current = 0;
-      identityRef.current = { roomId: "", userName, roomInput };
+      identityRef.current = { roomId: "", userName, roomInput, role };
       // A token saved under the typed code lets a returning member rejoin.
       identityRef.current.roomId = sessionStore.getToken(roomInput, userName) ? roomInput : "";
       setJoinError(null);
@@ -425,14 +440,14 @@ export function useRoomConnection() {
   );
 
   const createAndJoin = useCallback(
-    async (userName: string) => {
+    async (userName: string, role?: MemberRole) => {
       setJoinError(null);
       changePhase("connecting");
 
       try {
         const roomId = await createRoom();
 
-        join(roomId, userName);
+        join(roomId, userName, role);
       } catch (error) {
         backToIdle(error instanceof Error ? error.message : String(error));
       }

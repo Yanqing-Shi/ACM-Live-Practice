@@ -9,9 +9,17 @@ import {
   parseLengthInput,
   type ClockAlertMemory,
 } from "./contestClock";
+import { idleLossMessage } from "./controlCountdown";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { ClientDescription, RunRecord } from "./protocol";
+import type {
+  Capability,
+  ClientDescription,
+  ClientMessage,
+  MemberRole,
+  RoomStateMessage,
+  RunRecord,
+} from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -19,7 +27,9 @@ import {
   RoomFileSystemProvider,
   roomUri,
 } from "./roomFileSystemProvider";
+import { roomMenuItems, teammatesWhoCanTakeControl } from "./roomMenu";
 import { findFile } from "./roomModel";
+import { fetchServerCapabilities } from "./serverFeatures";
 import {
   formatRoomCode,
   INPUT_SCHEME,
@@ -44,7 +54,11 @@ import {
 } from "./views";
 
 const TYPING_SYNC_DELAY_MS = 80;
+/** How long before control passes from this idle window it saves what was typed. */
+const SAVE_BEFORE_HANDOVER_MS = 2000;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
+/** Optional protocol features this extension understands (see `Capability`). */
+const CAPABILITIES: Capability[] = ["handoff", "lock", "idle", "roles"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -119,7 +133,11 @@ export type ExtensionApi = {
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
   registry = createSessionRegistry(context.globalState);
   clientDescription = { app: "vscode", version: String(context.extension.packageJSON.version) };
-  client = new RoomClient({ tokens: registry, client: clientDescription });
+  client = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CAPABILITIES,
+  });
   output = vscode.window.createOutputChannel("ICPC Live");
 
   roomProvider = new RoomFileSystemProvider(client);
@@ -143,8 +161,35 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("joined", state !== null);
     set("canEdit", client.canEdit);
     set("isController", client.isController);
+    // A coach watches: menus that ask for control or lock the room are hidden.
+    set("isCoach", state !== null && client.isCoach);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
+    set("locked", state?.locked === true);
+
+    // Which optional features this room's server has, e.g. `icpcLive.server.handoff`.
+    for (const cap of CAPABILITIES) set(`server.${cap}`, client.can(cap));
+
+    updateCountdown();
+  }
+
+  // While control is about to pass from an idle controller, the time left
+  // is shown in the Control view and kept current.
+  let countdownTimer: ReturnType<typeof setInterval> | undefined;
+
+  function updateCountdown(): void {
     controlView.description = controlProvider.describe();
+
+    const running = client.controlCountdown !== null;
+
+    if (running) controlProvider.refresh();
+
+    if (running && !countdownTimer) {
+      countdownTimer = setInterval(updateCountdown, 1000);
+    } else if (!running && countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = undefined;
+      controlProvider.refresh();
+    }
   }
 
   context.subscriptions.push(
@@ -161,6 +206,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     controlView,
     client.onDidChangeStatus(updateContext),
     client.onDidChangeStatus(syncFileSystemAccess),
+    client.onDidChangeCountdown(() => {
+      updateCountdown();
+      scheduleSaveBeforeHandover();
+    }),
+    { dispose: () => clearInterval(countdownTimer) },
+    { dispose: () => clearTimeout(handoverSaveTimer) },
     createStatusBar(client),
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
@@ -176,6 +227,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.requestControlButton", requestControl),
     command("icpcLive.approveControl", (node?: MemberNode) => answerControlRequest(true, node)),
     command("icpcLive.rejectControl", (node?: MemberNode) => answerControlRequest(false, node)),
+    command("icpcLive.giveControl", (node?: MemberNode) => giveControl(node)),
+    command("icpcLive.lockRoom", () => setRoomLock(true)),
+    command("icpcLive.unlockRoom", () => setRoomLock(false)),
     command("icpcLive.runCode", runCode),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
@@ -196,6 +250,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
 
     notifyControlRequest();
     watchClockAlerts();
+    notifyIdleLoss(previous, current);
+
+    if (previous?.currentController !== current?.currentController) scheduleSaveBeforeHandover();
 
     if (previous === null && current !== null) {
       // VS Code adds extension sections to the Explorer collapsed. Open ours
@@ -411,7 +468,11 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
     return;
   }
 
-  const probe = new RoomClient({ tokens: registry, client: clientDescription });
+  const probe = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CAPABILITIES,
+  });
   let joined: RoomIdentity;
 
   try {
@@ -425,6 +486,14 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
   } finally {
     // The seat is kept by its token; the room window takes it from here.
     probe.disconnect();
+  }
+
+  // Asked to coach but given a team seat: never without saying so. A name
+  // that already has a seat keeps its role.
+  if (identity.role === "coach" && joined.role !== "coach") {
+    void vscode.window.showWarningMessage(
+      `ICPC Live: you joined as a member of the team, not as a coach: the name "${joined.userName}" already has a team seat in this room, and a seat keeps its role.`
+    );
   }
 
   registry.saveIdentity(joined);
@@ -442,6 +511,8 @@ async function joinRoom(previous?: RoomIdentity): Promise<void> {
   const serverUrl = await askServerUrl();
   if (!serverUrl) return;
 
+  // Asked while the code and name are typed.
+  const features = fetchServerCapabilities(serverUrl);
   const code = await vscode.window.showInputBox({
     title: "Team code",
     prompt: "The 6-character code your teammate shared, for example ABC-DEF",
@@ -454,7 +525,39 @@ async function joinRoom(previous?: RoomIdentity): Promise<void> {
   const userName = await askUserName(previous?.userName);
   if (!userName) return;
 
-  await enterRoom({ serverUrl, roomId: code.trim(), userName });
+  const role = await askRole(await features, previous?.role);
+  if (role === null) return;
+
+  await enterRoom({ serverUrl, roomId: code.trim(), userName, ...(role ? { role } : {}) });
+}
+
+/**
+ * Join as a member of the team or as a coach. Asked only when the server is
+ * known to have coach seats: an older one would quietly give a team seat.
+ * Undefined for the team, null when the question was dismissed.
+ */
+async function askRole(
+  serverCaps: string[],
+  previous: MemberRole | undefined
+): Promise<MemberRole | undefined | null> {
+  if (!serverCaps.includes("roles")) return undefined;
+
+  const team = {
+    label: "$(account) A member of the team",
+    description: "edit and run code while you hold control",
+    role: undefined,
+  };
+  const coach = {
+    label: "$(eye) A coach",
+    description: "watch the team, without taking one of its seats or ever holding control",
+    role: "coach" as const,
+  };
+  const choice = await vscode.window.showQuickPick(previous === "coach" ? [coach, team] : [team, coach], {
+    title: "Join as…",
+    ignoreFocusOut: true,
+  });
+
+  return choice ? choice.role : null;
 }
 
 async function createRoom(): Promise<void> {
@@ -470,14 +573,24 @@ async function createRoom(): Promise<void> {
 }
 
 async function leaveRoom(): Promise<void> {
-  if (!client.state) return;
+  const state = client.state;
 
+  if (!state) return;
+
+  // Leaving gives the seat up, and a locked room takes no new seats. The lock
+  // only clears by itself once nobody else has a seat.
+  const lockedOut =
+    state.locked === true &&
+    state.memberStates.some((member) => member.name !== client.userName);
   const confirmed = await vscode.window.showWarningMessage(
     "Leave this ICPC Live room?",
     {
       modal: true,
       detail:
-        "Your name is freed and control passes to a teammate if you hold it. The room and its files stay for the rest of the team.",
+        "Your name is freed and control passes to a teammate if you hold it. The room and its files stay for the rest of the team." +
+        (lockedOut
+          ? " The room is locked, so you cannot join it again, under any name, until a teammate inside unlocks it."
+          : ""),
     },
     "Leave Room"
   );
@@ -527,6 +640,10 @@ function requestControl(): void {
     return;
   }
 
+  if (client.isCoach) {
+    throw new Error("Coaches watch the room; they cannot take control.");
+  }
+
   client.send({ type: "request_control" });
 }
 
@@ -552,11 +669,49 @@ async function answerControlRequest(approve: boolean, node?: MemberNode): Promis
     return;
   }
 
+  await letControlGo({ type: "approve_control", targetUserName: target });
+}
+
+/** Give control to a teammate who has not asked for it. */
+async function giveControl(node?: MemberNode): Promise<void> {
+  const state = requireRoom();
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Control can be given away once the connection is back."
+        : "Only the member with control can give it to someone."
+    );
+  }
+
+  if (!client.can("handoff")) {
+    throw new Error(
+      "This room's server cannot give control directly. Ask your teammate to request control."
+    );
+  }
+
+  const teammates = teammatesWhoCanTakeControl(state, client.userName);
+
+  if (!node && teammates.length === 0) {
+    void vscode.window.showInformationMessage("ICPC Live: no teammate is connected right now.");
+    return;
+  }
+
+  const target =
+    node?.name ?? (await vscode.window.showQuickPick(teammates, { title: "Give control to…" }));
+
+  if (!target) return;
+
+  await letControlGo({ type: "give_control", targetUserName: target });
+}
+
+/** Hand control over with `message`, which names who gets it. */
+async function letControlGo(message: ClientMessage): Promise<void> {
   // Everything typed must reach the room, and be saved here, before the
   // files turn read-only for this window.
   flushTyping();
   await saveDirtyRoomDocuments();
-  client.send({ type: "approve_control", targetUserName: target });
+  client.send(message);
 }
 
 function notifyControlRequest(): void {
@@ -572,9 +727,15 @@ function notifyControlRequest(): void {
 
   if (!requester) return;
 
+  // Where the server hands control over by itself, say so: the countdown is
+  // in the ICPC Live section next to the file tree.
+  const idleNote = client.can("idle")
+    ? " If you stay idle, it passes to them automatically; typing, running code or Decline keeps it with you."
+    : "";
+
   void vscode.window
     .showInformationMessage(
-      `${requester} is asking for control of the ICPC Live room.`,
+      `${requester} is asking for control of the ICPC Live room.${idleNote}`,
       "Give Control",
       "Decline"
     )
@@ -590,26 +751,65 @@ function notifyControlRequest(): void {
     });
 }
 
+let handoverSaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * While control is about to pass from this window because it stands idle,
+ * save what was typed shortly before, as handing control over by hand does.
+ * Once control has moved the files are read-only and VS Code cannot save
+ * them, so they would stay marked unsaved. The text is in the room already:
+ * saving sends nothing, and so does not count as activity.
+ */
+function scheduleSaveBeforeHandover(): void {
+  clearTimeout(handoverSaveTimer);
+  handoverSaveTimer = undefined;
+
+  const countdown = client.controlCountdown;
+
+  if (!countdown || !client.isController) return;
+
+  const serverNow = Date.now() + client.serverTimeOffsetMs;
+
+  handoverSaveTimer = setTimeout(
+    () => {
+      handoverSaveTimer = undefined;
+
+      if (!client.canEdit || !client.controlCountdown) return;
+
+      flushTyping();
+      void saveDirtyRoomDocuments().then(undefined, (error: unknown) => {
+        console.error("[ICPC Live] could not save before the hand-over", error);
+      });
+    },
+    Math.max(0, countdown.deadline - serverNow - SAVE_BEFORE_HANDOVER_MS)
+  );
+}
+
+/**
+ * Control passed to a teammate while this member was away. The notification
+ * stays until they are back, which a status bar change alone would not do.
+ */
+function notifyIdleLoss(previous: RoomStateMessage | null, current: RoomStateMessage | null): void {
+  const message = idleLossMessage(previous, current, client.userName);
+
+  if (!message) return;
+
+  void vscode.window
+    .showInformationMessage(`ICPC Live: ${message}`, "Request Control")
+    .then((choice) => {
+      if (choice) return vscode.commands.executeCommand("icpcLive.requestControl");
+    })
+    .then(undefined, () => undefined);
+}
+
 async function showRoomMenu(): Promise<void> {
   const state = requireRoom();
-  const items: Array<vscode.QuickPickItem & { run: string }> = [];
-
-  if (client.isController) {
-    items.push({ label: "$(play) Run the open file", description: "Ctrl+Enter", run: "icpcLive.runCode" });
-
-    for (const name of state.controlRequests) {
-      items.push({ label: `$(check) Give control to ${name}`, run: `approve:${name}` });
-    }
-  } else if (!state.controlRequests.includes(client.userName)) {
-    items.push({ label: "$(edit) Request control", run: "icpcLive.requestControl" });
-  }
-
-  items.push(
-    { label: "$(terminal) Edit program input", run: "icpcLive.editInput" },
-    { label: "$(watch) Contest clock…", run: "icpcLive.clockMenu" },
-    { label: "$(link) Copy invite link", run: "icpcLive.copyInvite" },
-    { label: "$(sign-out) Leave room", run: "icpcLive.leaveRoom" }
-  );
+  const items = roomMenuItems(state, {
+    userName: client.userName,
+    isController: client.isController,
+    isCoach: client.isCoach,
+    can: (cap) => client.can(cap),
+  });
 
   const choice = await vscode.window.showQuickPick(items, {
     title: `You are ${client.userName} in room ${formatRoomCode(state.roomId)}`,
@@ -619,9 +819,28 @@ async function showRoomMenu(): Promise<void> {
 
   if (choice.run.startsWith("approve:")) {
     await answerControlRequest(true, { kind: "request", name: choice.run.slice("approve:".length) });
+  } else if (choice.run.startsWith("give:")) {
+    await giveControl({ kind: "member", name: choice.run.slice("give:".length) });
   } else {
     await vscode.commands.executeCommand(choice.run);
   }
+}
+
+// --- room lock ------------------------------------------------------------------
+
+/** Keep new names out of the room, or let them in again. Any member of the team may. */
+function setRoomLock(locked: boolean): void {
+  requireRoom();
+
+  if (!client.can("lock")) {
+    throw new Error("This room's server cannot lock rooms.");
+  }
+
+  if (client.isCoach) {
+    throw new Error("Only the team can lock or unlock the room, not a coach.");
+  }
+
+  client.send({ type: "set_room_lock", locked });
 }
 
 // --- running ------------------------------------------------------------------

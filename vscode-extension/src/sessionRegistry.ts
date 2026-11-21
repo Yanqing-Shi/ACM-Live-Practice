@@ -1,3 +1,4 @@
+import type { MemberRole } from "./protocol";
 import { roomKey, seatFolderName } from "./roomUris";
 
 /** The subset of VS Code's Memento this module needs. */
@@ -11,6 +12,8 @@ export type RoomIdentity = {
   serverUrl: string;
   roomId: string;
   userName: string;
+  /** A coach's seat. It only shapes a new seat: a seat keeps its role. */
+  role?: MemberRole;
 };
 
 const identityKey = (key: string, folderName: string) =>
@@ -39,7 +42,12 @@ export function createSessionRegistry(store: KeyValueStore) {
         typeof value.serverUrl === "string" &&
         typeof value.roomId === "string" &&
         typeof value.userName === "string"
-        ? { serverUrl: value.serverUrl, roomId: value.roomId, userName: value.userName }
+        ? {
+            serverUrl: value.serverUrl,
+            roomId: value.roomId,
+            userName: value.userName,
+            ...(value.role === "coach" ? { role: "coach" as const } : {}),
+          }
         : undefined;
     },
     saveIdentity(identity: RoomIdentity): void {

@@ -8,13 +8,20 @@ import {
   createFile,
   createFolder,
   deleteItem,
+  detachClient,
+  giveControl,
+  markControllerActive,
+  pickNextController,
   rejectControl,
   removeClientFromRoomState,
   renameItem,
   requestControl,
   switchActiveFile,
+  transferControlFromAbsentController,
+  transferControlFromIdleController,
   updateActiveFileContent,
 } from "./roomActions";
+import { claimSeat } from "./session";
 
 function mockClient(userName: string): ClientInfo {
   return {
@@ -105,6 +112,155 @@ test("non-controller cannot approve or reject requests", () => {
   assert.equal(approveControl(room, "Bob", "Bob").ok, false);
   assert.equal(rejectControl(room, "Bob", "Bob").ok, false);
   assert.equal(room.currentController, "Alice");
+});
+
+test("the controller can give control to a teammate who has not asked", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+
+  assert.deepEqual(giveControl(room, "Alice", "Bob"), { ok: true });
+  assert.equal(room.currentController, "Bob");
+  assert.equal(lastControlEvent(room)?.type, "handed_over");
+  assert.equal(lastControlEvent(room)?.actor, "Alice");
+  assert.equal(lastControlEvent(room)?.targetUserName, "Bob");
+  assert.equal(lastControlEvent(room)?.previousController, "Alice");
+  assert.equal(lastControlEvent(room)?.nextController, "Bob");
+});
+
+test("control can only be given by the controller, to someone else who is connected", () => {
+  const room = createDefaultRoom();
+  const carol = mockClient("Carol");
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+  addClientToRoom(room, carol);
+  removeClientFromRoomState(room, carol);
+
+  const events = room.controlTimeline.length;
+
+  assert.equal(giveControl(room, "Bob", "Bob").ok, false, "an observer cannot take it");
+  assert.match(giveControl(room, "Alice", "Alice").error || "", /already have control/);
+  assert.match(giveControl(room, "Alice", "Carol").error || "", /not in this room/);
+  assert.equal(giveControl(room, "Alice", "Nobody").ok, false);
+  assert.equal(room.currentController, "Alice");
+  assert.equal(room.controlTimeline.length, events, "a refusal records nothing");
+});
+
+test("giving control settles the target's request and leaves the others", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+  addClientToRoom(room, mockClient("Carol"));
+  requestControl(room, "Bob");
+  requestControl(room, "Carol");
+
+  assert.equal(giveControl(room, "Alice", "Bob").ok, true);
+  assert.deepEqual(room.controlRequests, ["Carol"]);
+  assert.equal(lastControlEvent(room)?.type, "handed_over");
+
+  // Approving still needs a request: it is not a second way to give control.
+  assert.equal(approveControl(room, "Bob", "Alice").ok, false);
+  assert.equal(approveControl(room, "Bob", "Carol").ok, true);
+  assert.equal(lastControlEvent(room)?.type, "approved");
+});
+
+test("when control must move on, the first teammate who asked gets it", () => {
+  const room = createDefaultRoom();
+  const alice = mockClient("Alice");
+
+  addClientToRoom(room, alice);
+  addClientToRoom(room, mockClient("Bob"));
+  addClientToRoom(room, mockClient("Carol"));
+  addClientToRoom(room, mockClient("Dave"));
+
+  assert.equal(pickNextController(room), "Bob", "nobody asked: connected longest");
+
+  requestControl(room, "Dave");
+  requestControl(room, "Carol");
+  assert.equal(pickNextController(room), "Dave");
+
+  // Alice's connection drops and her grace period ends.
+  detachClient(room, alice);
+  assert.deepEqual(transferControlFromAbsentController(room), {
+    controllerChanged: true,
+    newController: "Dave",
+  });
+  assert.deepEqual(room.controlRequests, ["Carol"]);
+  assert.equal(lastControlEvent(room)?.type, "auto_transferred");
+
+  // Leaving for good prefers the next requester too.
+  const dave = room.clients.find((client) => client.userName === "Dave") as ClientInfo;
+
+  assert.equal(removeClientFromRoomState(room, dave).newController, "Carol");
+});
+
+test("an idle controller's control passes only to someone who asked", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+
+  assert.equal(transferControlFromIdleController(room, "Bob").ok, false);
+  assert.equal(room.currentController, "Alice");
+
+  requestControl(room, "Bob");
+  assert.equal(transferControlFromIdleController(room, "Bob").ok, true);
+  assert.equal(room.currentController, "Bob");
+  assert.deepEqual(room.controlRequests, []);
+  assert.equal(lastControlEvent(room)?.type, "idle_transferred");
+  assert.equal(lastControlEvent(room)?.actor, "system");
+  assert.equal(lastControlEvent(room)?.previousController, "Alice");
+  assert.equal(lastControlEvent(room)?.nextController, "Bob");
+});
+
+test("every change of controller, and every action of the controller, resets the idle time", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+  assert.equal(typeof room.controllerActiveAt, "number", "the first joiner starts active");
+
+  room.controllerActiveAt = 0;
+  assert.equal(markControllerActive(room, "Bob"), false, "observers do not count");
+  assert.equal(room.controllerActiveAt, 0);
+  assert.equal(markControllerActive(room, "Alice"), true);
+  assert.ok((room.controllerActiveAt ?? 0) > 0);
+
+  room.controllerActiveAt = 0;
+  giveControl(room, "Alice", "Bob");
+  assert.ok((room.controllerActiveAt ?? 0) > 0, "the new controller starts active");
+});
+
+test("a coach never takes control: not by arriving first, being given it, or when it moves on", () => {
+  const room = createDefaultRoom();
+  const alice = mockClient("Alice");
+  const bob = mockClient("Bob");
+
+  claimSeat(room, "Coach", undefined, { role: "coach" });
+  addClientToRoom(room, mockClient("Coach"));
+  assert.equal(room.currentController, null, "with only a coach in, nobody has control");
+
+  addClientToRoom(room, alice);
+  assert.equal(room.currentController, "Alice", "the first member of the team gets it");
+  addClientToRoom(room, bob);
+
+  const events = room.controlTimeline.length;
+
+  assert.match(giveControl(room, "Alice", "Coach").error || "", /coach/);
+  assert.equal(room.currentController, "Alice");
+  assert.equal(room.controlTimeline.length, events, "a refusal records nothing");
+
+  // Alice's grace period ends: Bob, not the coach who has been there longer.
+  detachClient(room, alice);
+  assert.equal(transferControlFromAbsentController(room).newController, "Bob");
+
+  // The last member of the team leaves: nobody has control.
+  assert.equal(removeClientFromRoomState(room, bob).newController, null);
+  assert.equal(room.currentController, null);
+  assert.equal(pickNextController(room), null);
 });
 
 test("file creation adds parent folders and switches active file", () => {

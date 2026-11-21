@@ -12,6 +12,7 @@ import { useClockAlerts, useContestClock } from "../state/useContestClock";
 import { useEditorPrefs } from "../state/useEditorPrefs";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
+import { Countdown } from "./Countdown";
 import { ConfirmDialog } from "./Dialogs";
 import { EditorSettingsDialog } from "./EditorSettings";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
@@ -151,6 +152,41 @@ export function RoomView({
   const controllerOnline = room.memberStates.some(
     (member) => member.name === room.currentController && member.connected
   );
+  // A coach watches: they never hold control or ask for it, and cannot lock
+  // the room. The server enforces that; this only shapes what is offered.
+  const isCoach = room.memberStates.some(
+    (member) => member.name === userName && member.role === "coach"
+  );
+  // The hand-over countdown, while it still matches the room: its requester
+  // is asking and someone else has control.
+  const countdown =
+    state.countdown &&
+    room.controlRequests.includes(state.countdown.requester) &&
+    room.currentController !== null &&
+    room.currentController !== state.countdown.requester
+      ? state.countdown
+      : null;
+  const countdownTimer = countdown ? (
+    <Countdown deadlineMs={countdown.deadlineMs} serverTimeOffsetMs={state.serverTimeOffsetMs} />
+  ) : null;
+
+  function leaveMessage(): string {
+    const passesControl = canControl && room.members.length > 1;
+    // Leaving gives the seat up, and a locked room takes no new seats. The
+    // lock only clears by itself once nobody else has a seat.
+    const lockedOut =
+      room.locked === true && room.memberStates.some((member) => member.name !== userName);
+
+    if (lockedOut) {
+      return `${
+        passesControl ? "Control passes to a teammate and your name is freed." : "Your name is freed."
+      } The room is locked, so you cannot join it again, under any name, until a teammate inside unlocks it.`;
+    }
+
+    return passesControl
+      ? "Control passes to a teammate and your name is freed. The room and its files stay for the rest of the team."
+      : "Your name is freed. The room and its files are kept, and you can come back with the same team code.";
+  }
 
   return (
     <div className="room">
@@ -163,8 +199,15 @@ export function RoomView({
         controlRequests={room.controlRequests}
         contest={room.contest}
         clock={clock}
+        canGiveControl={canControl && connection.can("handoff")}
+        locked={room.locked === true}
+        canLock={connection.can("lock") && !isCoach}
+        isCoach={isCoach}
         send={send}
         onRequestControl={() => send({ type: "request_control" })}
+        // `send` delivers what was just typed before the hand-over.
+        onGiveControl={(name) => send({ type: "give_control", targetUserName: name })}
+        onToggleLock={() => send({ type: "set_room_lock", locked: room.locked !== true })}
         onExportZip={() => runExport(() => downloadWorkspaceZip(roomId, sessionToken))}
         onExportSnapshot={() => runExport(() => downloadSnapshot(roomId, sessionToken))}
         onImportSnapshot={() => fileInput.current?.click()}
@@ -178,12 +221,25 @@ export function RoomView({
         </div>
       ) : null}
 
+      {countdown?.requester === userName && !canControl ? (
+        <div className="banner countdown-banner" role="status" data-testid="control-countdown">
+          Control passes to you in {countdownTimer} unless {room.currentController} acts.
+        </div>
+      ) : null}
+
       {canControl && room.controlRequests.length > 0 ? (
         <div className="banner request" role="alert">
           {room.controlRequests.map((name) => (
             <div className="request-row" key={name}>
               <span>
                 <strong>{name}</strong> is asking for control.
+                {countdown?.requester === name ? (
+                  <>
+                    {" "}
+                    Control passes to {name} in {countdownTimer} unless you type, run code or
+                    decline.
+                  </>
+                ) : null}
               </span>
               <button
                 type="button"
@@ -239,6 +295,18 @@ export function RoomView({
 
               {canControl ? (
                 <span className="chip editing">You are editing</span>
+              ) : isCoach ? (
+                <span
+                  className="chip readonly"
+                  data-testid="readonly-chip"
+                  title={
+                    room.currentController
+                      ? `You watch as a coach. ${room.currentController} has control.`
+                      : "You watch as a coach. Nobody has control."
+                  }
+                >
+                  Coach · read-only
+                </span>
               ) : room.currentController === userName ? (
                 // Typing is paused while offline so nothing can be typed and
                 // then lost if control has moved on by the time we are back.
@@ -403,11 +471,7 @@ export function RoomView({
       {dialog?.kind === "leave" ? (
         <ConfirmDialog
           title="Leave the room?"
-          message={
-            canControl && room.members.length > 1
-              ? "Control passes to a teammate and your name is freed. The room and its files stay for the rest of the team."
-              : "Your name is freed. The room and its files are kept, and you can come back with the same team code."
-          }
+          message={leaveMessage()}
           confirmLabel="Leave room"
           onCancel={() => setDialog(null)}
           onConfirm={() => {

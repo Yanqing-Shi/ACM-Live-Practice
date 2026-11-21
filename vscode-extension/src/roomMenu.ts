@@ -1,0 +1,71 @@
+// What the room menu (behind the status bar item) offers. No `vscode` import,
+// so the choices can be unit tested.
+import type { Capability, RoomStateMessage } from "./protocol";
+
+export type RoomMenuItem = {
+  label: string;
+  description?: string;
+  /** A command id, or "approve:<name>" / "give:<name>" for a teammate. */
+  run: string;
+};
+
+export type RoomMenuViewer = {
+  userName: string;
+  isController: boolean;
+  /** A coach watches: they cannot ask for control or lock the room. */
+  isCoach?: boolean;
+  /** Whether the server supports an optional feature. */
+  can: (cap: Capability) => boolean;
+};
+
+/** Connected members other than `userName` who could be given control: not coaches. */
+export function teammatesWhoCanTakeControl(state: RoomStateMessage, userName: string): string[] {
+  const coaches = new Set(
+    state.memberStates.filter((member) => member.role === "coach").map((member) => member.name)
+  );
+
+  return state.members.filter((name) => name !== userName && !coaches.has(name));
+}
+
+export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): RoomMenuItem[] {
+  const items: RoomMenuItem[] = [];
+
+  if (me.isController) {
+    items.push({ label: "$(play) Run the open file", description: "Ctrl+Enter", run: "icpcLive.runCode" });
+
+    for (const name of state.controlRequests) {
+      items.push({ label: `$(check) Give control to ${name}`, run: `approve:${name}` });
+    }
+
+    if (me.can("handoff")) {
+      // Teammates who are asking already have an entry of their own above.
+      // A coach never takes control.
+      for (const name of teammatesWhoCanTakeControl(state, me.userName)) {
+        if (!state.controlRequests.includes(name)) {
+          items.push({ label: `$(key) Give control to ${name}`, run: `give:${name}` });
+        }
+      }
+    }
+  } else if (!me.isCoach && !state.controlRequests.includes(me.userName)) {
+    items.push({ label: "$(edit) Request control", run: "icpcLive.requestControl" });
+  }
+
+  items.push(
+    { label: "$(terminal) Edit program input", run: "icpcLive.editInput" },
+    { label: "$(watch) Contest clock…", run: "icpcLive.clockMenu" },
+    { label: "$(link) Copy invite link", run: "icpcLive.copyInvite" }
+  );
+
+  // Any member of the team may lock the room or unlock it; a coach may not.
+  if (me.can("lock") && !me.isCoach) {
+    items.push(
+      state.locked
+        ? { label: "$(unlock) Unlock room", description: "let new people join again", run: "icpcLive.unlockRoom" }
+        : { label: "$(lock) Lock room", description: "keep new people out", run: "icpcLive.lockRoom" }
+    );
+  }
+
+  items.push({ label: "$(sign-out) Leave room", run: "icpcLive.leaveRoom" });
+
+  return items;
+}

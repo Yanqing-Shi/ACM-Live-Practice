@@ -6,8 +6,9 @@ import {
   resetContest,
   startContest,
 } from "./contestActions";
-import { describeClient, readCapabilities, SERVER_CAPABILITIES } from "./capabilities";
+import { describeClient, offeredCapabilities, readCapabilities } from "./capabilities";
 import { appendAuditEvent } from "./events";
+import { idleCountdown, trackRequestTimes, type IdleCountdown } from "./idleHandover";
 import { ROOM_LIMITS } from "./limits";
 import { flushRoomSave, loadRoomFromDisk, queueRoomSave } from "./persistence";
 import { checkMessagePermission } from "./permissions";
@@ -19,12 +20,15 @@ import {
   createFolder,
   deleteItem,
   detachClient,
+  giveControl,
+  markControllerActive,
   rejectControl,
   removeClientFromRoomState,
   renameItem,
   requestControl,
   switchActiveFile,
   transferControlFromAbsentController,
+  transferControlFromIdleController,
   updateFileContent,
   type ActionResult,
 } from "./roomActions";
@@ -32,7 +36,9 @@ import { sendToRoom } from "./roomBroadcast";
 import { runCodeInRoom } from "./runner";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
 import type {
+  Capability,
   ClientMessage,
+  ControlCountdownMessage,
   ErrorCode,
   JoinRoomMessage,
   Room,
@@ -51,6 +57,11 @@ export type RegisterRoomWebSocketOptions = {
   broadcastRoomState: (roomId: string) => void;
   /** How long a disconnected controller keeps the keyboard. */
   controllerGraceMs?: number;
+  /**
+   * How long a connected controller may stay idle while a teammate asks for
+   * control, before it passes to them. 0 turns this off.
+   */
+  idleHandoverMs?: number;
   trustProxy?: boolean;
   joinLimiter?: RateLimiter;
   heartbeatMs?: number;
@@ -71,18 +82,51 @@ type MessageOf<T extends ClientMessage["type"]> = Extract<
 
 const SESSION_REPLACED_CLOSE_CODE = 4001;
 
+/** While the controller is active, the room hears of the moving deadline at most this often. */
+const COUNTDOWN_UPDATE_MS = 1000;
+
+type IdleClock = {
+  timer: ReturnType<typeof setTimeout> | undefined;
+  /** When the timer fires next. */
+  dueAt: number;
+  /** The countdown the room was last told about, and when. */
+  announced: IdleCountdown;
+  announcedAt: number;
+};
+
+function countdownMessage(countdown: IdleCountdown | null): ControlCountdownMessage {
+  return {
+    type: "control_countdown",
+    requester: countdown ? countdown.requester : null,
+    deadline: countdown ? new Date(countdown.deadline).toISOString() : null,
+  };
+}
+
+/**
+ * The code for a refused join, as this connection understands it. Extension
+ * builds from before the lock treat only a few codes as final and wait out a
+ * timeout on any other, so they get the lock's message as "room_full".
+ */
+function joinRefusalCode(code: ErrorCode, caps: ReadonlySet<Capability>): ErrorCode {
+  return code === "room_locked" && !caps.has("lock") ? "room_full" : code;
+}
+
 export function registerRoomWebSocket(
   wss: WebSocketServer,
   {
     rooms,
-    broadcastRoomState,
+    broadcastRoomState: saveAndSendRoomState,
     controllerGraceMs = ROOM_LIMITS.controllerGraceMs,
+    idleHandoverMs = ROOM_LIMITS.idleHandoverMs,
     trustProxy = false,
     joinLimiter = createRateLimiter({ windowMs: 60_000, max: 40 }),
     heartbeatMs = 30_000,
     log = console.log,
   }: RegisterRoomWebSocketOptions
-): void {
+): {
+  /** Call after a change made elsewhere (an HTTP route), so the room's timers follow it. */
+  roomChanged: (roomId: string) => void;
+} {
   const socketMeta = new Map<WebSocket, { roomId: string; userName: string }>();
   const socketAddress = new Map<WebSocket, string>();
   const aliveSockets = new WeakSet<WebSocket>();
@@ -91,6 +135,17 @@ export function registerRoomWebSocket(
     string,
     { userName: string; timer: ReturnType<typeof setTimeout> }
   >();
+  // At most one idle clock per room, running while someone asks for control.
+  // Activity only moves the room's timestamp; the clock looks again when its
+  // timer fires.
+  const idleClocks = new Map<string, IdleClock>();
+  const serverCapabilities = offeredCapabilities(idleHandoverMs);
+
+  /** Save and send the room's state; the idle clock follows the change. */
+  function broadcastRoomState(roomId: string): void {
+    saveAndSendRoomState(roomId);
+    syncIdleClock(roomId);
+  }
 
   function sendMessage(socket: WebSocket, message: ServerMessage): void {
     if (socket.readyState === socket.OPEN) {
@@ -116,6 +171,127 @@ export function registerRoomWebSocket(
     graceTimers.delete(roomId);
   }
 
+  function armIdleClock(roomId: string, clock: IdleClock, at: number): void {
+    if (clock.timer !== undefined && clock.dueAt === at) return;
+
+    clearTimeout(clock.timer);
+    clock.dueAt = at;
+    clock.timer = setTimeout(() => {
+      // Timers may fire a little early; whatever the clock finds, it arms again.
+      clock.timer = undefined;
+      syncIdleClock(roomId);
+    }, Math.max(0, at - Date.now()));
+    clock.timer.unref();
+  }
+
+  function stopIdleClock(roomId: string): void {
+    const clock = idleClocks.get(roomId);
+
+    if (!clock) return;
+
+    clearTimeout(clock.timer);
+    idleClocks.delete(roomId);
+
+    const room = rooms[roomId];
+
+    if (room) sendToRoom(room, countdownMessage(null), { cap: "idle" });
+  }
+
+  /**
+   * Bring the room's idle clock in line with the room: start it when someone
+   * asks for control, tell the room when the deadline moves, stop it when
+   * nobody is waiting any more, and hand control over once the controller
+   * has been idle for long enough. Runs after every change of the room and
+   * whenever the clock's timer fires.
+   */
+  function syncIdleClock(roomId: string): void {
+    const room = rooms[roomId];
+
+    if (!room || idleHandoverMs <= 0) {
+      stopIdleClock(roomId);
+      return;
+    }
+
+    const now = Date.now();
+
+    trackRequestTimes(room, now);
+
+    const countdown = idleCountdown(room, idleHandoverMs, now);
+
+    if (!countdown) {
+      stopIdleClock(roomId);
+      return;
+    }
+
+    if (now >= countdown.deadline) {
+      const idle = room.currentController;
+
+      stopIdleClock(roomId);
+
+      if (transferControlFromIdleController(room, countdown.requester).ok) {
+        cancelGraceTimer(roomId);
+        log(
+          `[CONTROL TRANSFER] ${countdown.requester} is now controller of room ${roomId} (${idle} was idle)`
+        );
+        // The next teammate in line, if any, starts a new countdown.
+        broadcastRoomState(roomId);
+      }
+
+      return;
+    }
+
+    const clock = idleClocks.get(roomId);
+
+    if (!clock) {
+      const started: IdleClock = {
+        timer: undefined,
+        dueAt: Infinity,
+        announced: countdown,
+        announcedAt: now,
+      };
+
+      idleClocks.set(roomId, started);
+      sendToRoom(room, countdownMessage(countdown), { cap: "idle" });
+      armIdleClock(roomId, started, countdown.deadline);
+      return;
+    }
+
+    const sameRequester = clock.announced.requester === countdown.requester;
+
+    if (sameRequester && clock.announced.deadline === countdown.deadline) {
+      armIdleClock(roomId, clock, countdown.deadline);
+      return;
+    }
+
+    // Someone new in line is news at once. A deadline that the controller's
+    // activity keeps moving is announced at most once a second.
+    const updateAt = sameRequester ? clock.announcedAt + COUNTDOWN_UPDATE_MS : now;
+
+    if (now < updateAt) {
+      armIdleClock(roomId, clock, Math.min(countdown.deadline, updateAt));
+      return;
+    }
+
+    clock.announced = countdown;
+    clock.announcedAt = now;
+    sendToRoom(room, countdownMessage(countdown), { cap: "idle" });
+    armIdleClock(roomId, clock, countdown.deadline);
+  }
+
+  /**
+   * The controller did something, so the deadline moved. The room hears of
+   * it within a second, when the clock's timer fires, not on every keystroke.
+   */
+  function noteControllerActivity(roomId: string): void {
+    const clock = idleClocks.get(roomId);
+
+    if (!clock) return;
+
+    const updateAt = Math.max(Date.now(), clock.announcedAt + COUNTDOWN_UPDATE_MS);
+
+    if (updateAt < clock.dueAt) armIdleClock(roomId, clock, updateAt);
+  }
+
   function unloadRoomIfEmpty(roomId: string, room: Room): boolean {
     // A room with a run in flight stays loaded: the run still holds this
     // object, and unloading now could let its late save overwrite a newer copy.
@@ -124,6 +300,7 @@ export function registerRoomWebSocket(
     }
 
     cancelGraceTimer(roomId);
+    stopIdleClock(roomId);
     room.currentController = null;
     room.controlRequests = [];
     flushRoomSave(roomId, room);
@@ -315,10 +492,12 @@ export function registerRoomWebSocket(
       return;
     }
 
-    const claim = claimSeat(room, userName, data.sessionToken);
+    const caps = readCapabilities(data.caps);
+    // The role only shapes a new seat; a returning member keeps their own.
+    const claim = claimSeat(room, userName, data.sessionToken, { role: data.role });
 
     if (!claim.ok) {
-      sendError(socket, claim.error, claim.code);
+      sendError(socket, claim.error, joinRefusalCode(claim.code, caps));
       return;
     }
 
@@ -354,11 +533,7 @@ export function registerRoomWebSocket(
       transferControlFromAbsentController(room);
     }
 
-    const addResult = addClientToRoom(room, {
-      socket,
-      userName,
-      caps: readCapabilities(data.caps),
-    });
+    const addResult = addClientToRoom(room, { socket, userName, caps });
 
     if (!addResult.ok) {
       sendError(socket, addResult.error || "Could not join room", "name_taken");
@@ -372,11 +547,19 @@ export function registerRoomWebSocket(
       roomId,
       userName,
       sessionToken: claim.sessionToken,
-      caps: [...SERVER_CAPABILITIES],
+      caps: serverCapabilities,
+      ...(claim.member.role ? { role: claim.member.role } : {}),
     });
 
     log(`[JOIN] ${userName} joined room ${roomId} (${describeClient(data.client)})`);
     broadcastRoomState(roomId);
+
+    // Someone joining during a countdown sees it too.
+    const clock = idleClocks.get(roomId);
+
+    if (clock && caps.has("idle")) {
+      sendMessage(socket, countdownMessage(clock.announced));
+    }
   }
 
   /** Reply with the action's error, or broadcast the new state. */
@@ -491,6 +674,9 @@ export function registerRoomWebSocket(
       });
     } finally {
       room.runInProgress = false;
+      // A run counts as the controller's activity until it ends, so control
+      // never passes while a program runs.
+      room.controllerActiveAt = Date.now();
 
       // Everyone may have left while the program was running.
       if (rooms[roomId] === room && !unloadRoomIfEmpty(roomId, room)) {
@@ -538,6 +724,17 @@ export function registerRoomWebSocket(
       );
 
       finishAction(context, result, "Could not reject control request");
+    },
+
+    give_control(context, data) {
+      const result = giveControl(context.room, context.userName, data.targetUserName);
+
+      if (finishAction(context, result, "Could not give control")) {
+        cancelGraceTimer(context.roomId);
+        log(
+          `[CONTROL GIVEN] ${context.userName} gave ${data.targetUserName} control of room ${context.roomId}`
+        );
+      }
     },
 
     update_file(context, data) {
@@ -676,6 +873,15 @@ export function registerRoomWebSocket(
     contest_reset(context) {
       finishAction(context, resetContest(context.room), "Could not reset contest");
     },
+
+    set_room_lock(context, data) {
+      // Nobody inside is affected: the lock only refuses new names.
+      context.room.locked = data.locked;
+      log(
+        `[ROOM ${data.locked ? "LOCKED" : "UNLOCKED"}] ${context.roomId} by ${context.userName}`
+      );
+      broadcastRoomState(context.roomId);
+    },
   };
 
   async function handleMessage(socket: WebSocket, raw: Buffer): Promise<void> {
@@ -726,6 +932,12 @@ export function registerRoomWebSocket(
       }
 
       return;
+    }
+
+    // Anything the controller sends shows they are at the keyboard. Older
+    // clients count too: for them it is mostly their typing.
+    if (markControllerActive(context.room, context.userName)) {
+      noteControllerActivity(context.roomId);
     }
 
     const handler = handlers[data.type] as
@@ -790,6 +1002,13 @@ export function registerRoomWebSocket(
       clearTimeout(pending.timer);
     }
 
+    for (const clock of idleClocks.values()) {
+      clearTimeout(clock.timer);
+    }
+
     graceTimers.clear();
+    idleClocks.clear();
   });
+
+  return { roomChanged: syncIdleClock };
 }

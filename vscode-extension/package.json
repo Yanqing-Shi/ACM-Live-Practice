@@ -102,6 +102,24 @@
         "icon": "$(close)"
       },
       {
+        "command": "icpcLive.giveControl",
+        "title": "Give Control to Teammate",
+        "category": "ICPC Live",
+        "icon": "$(key)"
+      },
+      {
+        "command": "icpcLive.lockRoom",
+        "title": "Lock Room",
+        "category": "ICPC Live",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "icpcLive.unlockRoom",
+        "title": "Unlock Room",
+        "category": "ICPC Live",
+        "icon": "$(unlock)"
+      },
+      {
         "command": "icpcLive.runCode",
         "title": "Run File",
         "category": "ICPC Live",
@@ -182,13 +200,23 @@
       },
       {
         "view": "icpcLive.control",
-        "when": "icpcLive.joined && !icpcLive.isController && !icpcLive.controlRequested",
+        "when": "icpcLive.joined && !icpcLive.isController && !icpcLive.isCoach && !icpcLive.controlRequested",
         "contents": "Files are read-only while a teammate has control.\n[Request Control](command:icpcLive.requestControl)"
       },
       {
         "view": "icpcLive.control",
-        "when": "icpcLive.joined && !icpcLive.isController && icpcLive.controlRequested",
+        "when": "icpcLive.joined && !icpcLive.isController && !icpcLive.isCoach && icpcLive.controlRequested && !icpcLive.server.idle",
         "contents": "Control requested. Waiting for the teammate with control to answer."
+      },
+      {
+        "view": "icpcLive.control",
+        "when": "icpcLive.joined && !icpcLive.isController && !icpcLive.isCoach && icpcLive.controlRequested && icpcLive.server.idle",
+        "contents": "Control requested. Waiting for the teammate with control to answer. If they stay idle, control passes to you by itself: the time left is shown next to this section's title."
+      },
+      {
+        "view": "icpcLive.control",
+        "when": "icpcLive.joined && icpcLive.isCoach",
+        "contents": "You watch as a coach: the files are read-only, and coaches never take control. You may still use the contest clock."
       },
       {
         "view": "icpcLive.control",
@@ -221,7 +249,7 @@
         },
         {
           "command": "icpcLive.requestControl",
-          "when": "icpcLive.joined"
+          "when": "icpcLive.joined && !icpcLive.isCoach"
         },
         {
           "command": "icpcLive.approveControl",
@@ -230,6 +258,18 @@
         {
           "command": "icpcLive.rejectControl",
           "when": "icpcLive.joined"
+        },
+        {
+          "command": "icpcLive.giveControl",
+          "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.server.handoff"
+        },
+        {
+          "command": "icpcLive.lockRoom",
+          "when": "icpcLive.joined && icpcLive.server.lock && !icpcLive.locked && !icpcLive.isCoach"
+        },
+        {
+          "command": "icpcLive.unlockRoom",
+          "when": "icpcLive.joined && icpcLive.server.lock && icpcLive.locked && !icpcLive.isCoach"
         },
         {
           "command": "icpcLive.runCode",
@@ -267,11 +307,16 @@
         },
         {
           "command": "icpcLive.requestControl",
-          "when": "view == workbench.explorer.fileView && icpcLive.joined && !icpcLive.isController && !icpcLive.controlRequested",
+          "when": "view == workbench.explorer.fileView && icpcLive.joined && !icpcLive.isController && !icpcLive.controlRequested && !icpcLive.isCoach",
           "group": "navigation@0"
         }
       ],
       "view/item/context": [
+        {
+          "command": "icpcLive.giveControl",
+          "when": "view == icpcLive.members && viewItem == teammate && icpcLive.canEdit && icpcLive.server.handoff",
+          "group": "inline@0"
+        },
         {
           "command": "icpcLive.approveControl",
           "when": "view == icpcLive.members && viewItem == controlRequest",
@@ -296,7 +341,7 @@
       "editor/title": [
         {
           "command": "icpcLive.requestControlButton",
-          "when": "resourceScheme == icpc-room && icpcLive.joined && !icpcLive.isController && !icpcLive.controlRequested",
+          "when": "resourceScheme == icpc-room && icpcLive.joined && !icpcLive.isController && !icpcLive.controlRequested && !icpcLive.isCoach",
           "group": "navigation@0"
         }
       ]

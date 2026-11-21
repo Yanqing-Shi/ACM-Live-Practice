@@ -1,6 +1,7 @@
 // The connection to one room. No `vscode` import: this is tested with plain
 // Node against the real server.
 import WebSocket from "ws";
+import { readCountdown, type ControlCountdown } from "./controlCountdown";
 import type {
   Capability,
   ClientDescription,
@@ -106,6 +107,7 @@ const SESSION_REPLACED_CLOSE_CODE = 4001;
 const FATAL_JOIN_CODES: ReadonlySet<string> = new Set([
   "room_not_found",
   "room_full",
+  "room_locked",
   "name_taken",
   "invalid_message",
 ]);
@@ -117,6 +119,8 @@ export class RoomClient {
   private statusValue: ClientStatus = "idle";
   private offsetMs = 0;
   private serverCaps: ReadonlySet<string> = new Set();
+  private coachSeat = false;
+  private countdownValue: ControlCountdown | null = null;
   private wasEditable = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -138,6 +142,7 @@ export class RoomClient {
   private readonly errorEmitter = new Emitter<{ message: string; code?: string }>();
   private readonly endEmitter = new Emitter<{ reason: EndReason; message: string }>();
   private readonly consoleEmitter = new Emitter<string>();
+  private readonly countdownEmitter = new Emitter<ControlCountdown | null>();
 
   readonly onDidChangeState = this.stateEmitter.event;
   readonly onDidChangeStatus = this.statusEmitter.event;
@@ -147,6 +152,8 @@ export class RoomClient {
   readonly onDidEnd = this.endEmitter.event;
   /** The program input was replaced by the server (not typed here). */
   readonly onDidChangeConsoleInput = this.consoleEmitter.event;
+  /** A countdown to the automatic hand-over started, moved or ended. */
+  readonly onDidChangeCountdown = this.countdownEmitter.event;
 
   /** Times for room files, as the file system provider reports them. */
   readonly fileClock = new FileClock();
@@ -193,6 +200,14 @@ export class RoomClient {
     );
   }
 
+  /**
+   * Whether this seat is a coach's, as the server said on joining: a coach
+   * watches, and never holds or asks for control.
+   */
+  get isCoach(): boolean {
+    return this.coachSeat;
+  }
+
   /** Editing needs control and a live connection, as in the web app. */
   get canEdit(): boolean {
     return this.isController && this.statusValue === "connected";
@@ -204,6 +219,15 @@ export class RoomClient {
   }
 
   /**
+   * When control passes from an idle controller to the teammate who asked,
+   * while such a countdown runs. Only servers with "idle" send one, and only
+   * to clients that announced it.
+   */
+  get controlCountdown(): ControlCountdown | null {
+    return this.countdownValue;
+  }
+
+  /**
    * Join the room. Resolves with the first room state, or rejects with a
    * JoinError when the server refuses or cannot be reached.
    */
@@ -211,6 +235,7 @@ export class RoomClient {
     this.close();
     this.identityValue = identity;
     this.stateValue = null;
+    this.coachSeat = false;
     this.wasEditable = false;
     this.reconnectAttempt = 0;
     this.unackedFiles.clear();
@@ -370,6 +395,15 @@ export class RoomClient {
     }
   }
 
+  private setCountdown(next: ControlCountdown | null): void {
+    const current = this.countdownValue;
+
+    if (current?.requester === next?.requester && current?.deadline === next?.deadline) return;
+
+    this.countdownValue = next;
+    this.countdownEmitter.fire(next);
+  }
+
   private emitState(
     previous: RoomStateMessage | null,
     current: RoomStateMessage | null,
@@ -392,6 +426,7 @@ export class RoomClient {
   private close(): void {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
+    this.setCountdown(null);
 
     const socket = this.socket;
 
@@ -489,6 +524,8 @@ export class RoomClient {
           sessionToken: this.options.tokens.getToken(identity),
           caps: this.options.capabilities ?? [],
           ...(this.options.client ? { client: this.options.client } : {}),
+          // Only for a new seat; a returning one keeps its role whatever this says.
+          ...(identity.role ? { role: identity.role } : {}),
         } satisfies ClientMessage)
       );
     });
@@ -505,6 +542,8 @@ export class RoomClient {
       if (this.socket !== socket) return;
 
       this.socket = null;
+      // Offline, a countdown would only go stale; the server repeats it on rejoining.
+      this.setCountdown(null);
       this.rejectRequests(new Error("The connection to the ICPC Live room was lost"));
 
       if (code === SESSION_REPLACED_CLOSE_CODE) {
@@ -537,11 +576,14 @@ export class RoomClient {
     if (!identity) return;
 
     if (effect.kind === "session") {
-      // The server answers with the canonical id for the code that was typed.
+      // The server answers with the canonical id for the code that was typed,
+      // and with the role the seat really has.
+      this.coachSeat = effect.session.role === "coach";
       this.identityValue = {
         serverUrl: identity.serverUrl,
         roomId: effect.session.roomId,
         userName: effect.session.userName,
+        ...(this.coachSeat ? { role: "coach" as const } : {}),
       };
       this.options.tokens.saveToken(this.identityValue, effect.session.sessionToken);
       // Servers before the handshake send no list: no optional features.
@@ -586,6 +628,11 @@ export class RoomClient {
 
     if (effect.kind === "run") {
       this.runEmitter.fire(effect.result);
+      return;
+    }
+
+    if (effect.kind === "countdown") {
+      this.setCountdown(readCountdown(effect.requester, effect.deadline));
       return;
     }
 

@@ -1,5 +1,7 @@
-import { describe, expect, test } from "vitest";
-import type { ContestState, RoomStateMessage } from "../protocol";
+import { describe, expect, test, vi } from "vitest";
+import { formatEvent } from "../components/BottomPanel";
+import { fetchServerCaps } from "./api";
+import type { ContestState, ControlEvent, RoomStateMessage } from "../protocol";
 import {
   applyLocalFileEdit,
   applyServerMessage,
@@ -19,6 +21,7 @@ import {
   parseDuration,
   type ClockAlertMemory,
 } from "./contest";
+import { formatCountdown } from "./countdown";
 import {
   createEditorPrefsStore,
   DEFAULT_EDITOR_PREFS,
@@ -776,6 +779,11 @@ describe("room state reducer", () => {
     expect(state.remoteRevs["main.cpp"]).toBe((joined.remoteRevs["main.cpp"] || 0) + 1);
   });
 
+  test("the room lock comes with each update; servers without it send none", () => {
+    expect(applyServerMessage(joined, roomState({ locked: true }), 0, editContext()).room?.locked).toBe(true);
+    expect(joined.room?.locked).toBe(undefined);
+  });
+
   test("typing locally never counts as a server revision", () => {
     const typed = applyLocalFileEdit(joined, "main.cpp", "typed here");
 
@@ -1177,6 +1185,115 @@ describe("editor language", () => {
     expect(editorLanguageForPath("input.in")).toBe("plaintext");
     expect(isRunnablePath("A/main.cpp")).toBe(true);
     expect(isRunnablePath("input.in")).toBe(false);
+  });
+});
+
+describe("activity log", () => {
+  const event = (overrides: Partial<ControlEvent>): ControlEvent => ({
+    id: "e1",
+    type: "approved",
+    createdAt: "2026-11-01T10:00:00.000Z",
+    actor: "Alice",
+    targetUserName: "Bob",
+    previousController: "Alice",
+    nextController: "Bob",
+    ...overrides,
+  });
+
+  test("control given with or without a request reads the same", () => {
+    expect(formatEvent(event({ type: "approved" }))).toBe("Alice gave control to Bob");
+    expect(formatEvent(event({ type: "handed_over" }))).toBe("Alice gave control to Bob");
+  });
+
+  test("a kind of event from a newer server still gets a line", () => {
+    const future = event({ type: "made_up" as ControlEvent["type"] });
+
+    expect(formatEvent(future)).toBe("Bob has control");
+    expect(formatEvent({ ...future, nextController: null })).toBe("Control changed");
+  });
+
+  test("control that passed from an idle controller says so", () => {
+    expect(formatEvent(event({ type: "idle_transferred", actor: "system" }))).toBe(
+      "Control moved to Bob (Alice was idle)"
+    );
+  });
+});
+
+describe("idle hand-over countdown", () => {
+  const countdownMessage = (requester: string | null, deadline: string | null) =>
+    ({ type: "control_countdown", requester, deadline }) as const;
+
+  test("a countdown message starts, moves and clears the countdown", () => {
+    const started = applyServerMessage(
+      initialRoomClientState,
+      countdownMessage("Bob", "2026-11-01T10:00:42.000Z"),
+      0,
+      editContext()
+    );
+
+    expect(started.countdown).toEqual({
+      requester: "Bob",
+      deadlineMs: Date.parse("2026-11-01T10:00:42.000Z"),
+    });
+
+    const cleared = applyServerMessage(started, countdownMessage(null, null), 0, editContext());
+
+    expect(cleared.countdown).toBe(null);
+    expect(
+      applyServerMessage(started, countdownMessage("Bob", "soon"), 0, editContext()).countdown
+    ).toBe(null);
+  });
+
+  test("a new connection forgets the countdown until the server repeats it", () => {
+    const started = applyServerMessage(
+      initialRoomClientState,
+      countdownMessage("Bob", "2026-11-01T10:00:42.000Z"),
+      0,
+      editContext()
+    );
+    const session = {
+      type: "session",
+      roomId: "ABCDEF",
+      userName: "Bob",
+      sessionToken: "t",
+    } as const;
+
+    expect(applyServerMessage(started, session, 0, editContext()).countdown).toBe(null);
+  });
+
+  test("time left reads as minutes and seconds, rounded up", () => {
+    expect(formatCountdown(42_000)).toBe("0:42");
+    expect(formatCountdown(41_001)).toBe("0:42");
+    expect(formatCountdown(60_000)).toBe("1:00");
+    expect(formatCountdown(605_000)).toBe("10:05");
+    expect(formatCountdown(-3000)).toBe("0:00");
+  });
+});
+
+describe("server features before joining", () => {
+  const replying = (body: unknown, ok = true) =>
+    vi.fn(async () => ({ ok, json: async () => body }) as unknown as Response);
+
+  test("GET /health says whether coach seats exist; anything unclear means no", async () => {
+    try {
+      vi.stubGlobal("fetch", replying({ message: "running", caps: ["handoff", "roles", 3] }));
+      expect(await fetchServerCaps()).toEqual(["handoff", "roles"]);
+
+      // A server from before the list, an error, or no connection at all.
+      vi.stubGlobal("fetch", replying({ message: "running" }));
+      expect(await fetchServerCaps()).toEqual([]);
+      vi.stubGlobal("fetch", replying({ caps: ["roles"] }, false));
+      expect(await fetchServerCaps()).toEqual([]);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          throw new Error("offline");
+        })
+      );
+      expect(await fetchServerCaps()).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

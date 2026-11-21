@@ -41,22 +41,28 @@ function formatTime(iso: string): string {
     : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 }
 
-function formatEvent(event: ControlEvent): string {
-  const target = event.targetUserName;
+export function formatEvent(event: ControlEvent): string {
+  const { actor, targetUserName: target, previousController, nextController } = event;
 
   switch (event.type) {
     case "assigned":
       return `${target} took control`;
     case "requested":
-      return `${event.actor} asked for control`;
+      return `${actor} asked for control`;
     case "approved":
-      return `${event.actor} gave control to ${target}`;
+    case "handed_over":
+      return `${actor} gave control to ${target}`;
     case "rejected":
-      return `${event.actor} declined ${target}'s request`;
+      return `${actor} declined ${target}'s request`;
     case "auto_transferred":
       return target
-        ? `Control moved to ${target} (${event.previousController} left)`
-        : `${event.previousController} left; nobody has control`;
+        ? `Control moved to ${target} (${previousController} left)`
+        : `${previousController} left; nobody has control`;
+    case "idle_transferred":
+      return `Control moved to ${target} (${previousController} was idle)`;
+    default:
+      // A kind of change this version does not know yet.
+      return nextController ? `${nextController} has control` : "Control changed";
   }
 }
 

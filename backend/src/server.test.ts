@@ -1,16 +1,22 @@
 import assert from "assert/strict";
+import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import test, { after } from "node:test";
 import WebSocket from "ws";
+import { SERVER_CAPABILITIES } from "./capabilities";
+import { ROOM_LIMITS } from "./limits";
 import { createRateLimiter } from "./rateLimit";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
+  Capability,
   ClientMessage,
+  ControlCountdownMessage,
   ErrorMessage,
   FileUpdatedMessage,
   RoomStateMessage,
+  RunResultMessage,
   ServerMessage,
   SessionMessage,
 } from "./types";
@@ -44,7 +50,13 @@ async function withServer(
     icpc: IcpcServer;
     connect: () => Promise<TestClient>;
     createRoom: () => Promise<string>;
-    join: (roomId: string, userName: string, sessionToken?: string) => Promise<{
+    join: (
+      roomId: string,
+      userName: string,
+      sessionToken?: string,
+      /** Optional features to announce; none by default, like older clients. */
+      caps?: Capability[]
+    ) => Promise<{
       client: TestClient;
       token: string;
       state: RoomStateMessage;
@@ -161,10 +173,15 @@ async function withServer(
     return ((await response.json()) as { roomId: string }).roomId;
   }
 
-  async function join(roomId: string, userName: string, sessionToken?: string) {
+  async function join(
+    roomId: string,
+    userName: string,
+    sessionToken?: string,
+    caps?: Capability[]
+  ) {
     const client = await connect();
 
-    client.send({ type: "join_room", roomId, userName, sessionToken });
+    client.send({ type: "join_room", roomId, userName, sessionToken, caps });
 
     const session = await client.next<SessionMessage>(
       (message) => message.type === "session",
@@ -456,6 +473,59 @@ test("control request, approval and rejection", async () => {
   });
 });
 
+test("the controller gives control to a teammate directly; observers cannot", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    // Alice uses a client that knows the feature; Bob and Carol announce
+    // nothing, like a build from before it.
+    const alice = await connect();
+
+    alice.send({ type: "join_room", roomId, userName: "Alice", caps: ["handoff"] });
+
+    const session = await alice.next<SessionMessage>((message) => message.type === "session");
+
+    assert.equal(session.caps?.includes("handoff"), true);
+    await alice.state((state) => state.currentController === "Alice");
+
+    const bob = await join(roomId, "Bob");
+    const carol = await join(roomId, "Carol");
+
+    carol.client.send({ type: "give_control", targetUserName: "Carol" });
+    assert.equal((await carol.client.error()).code, "not_controller");
+
+    alice.send({ type: "give_control", targetUserName: "Nobody" });
+    assert.match((await alice.error()).message, /not in this room/);
+
+    bob.client.send({ type: "request_control" });
+    await bob.client.state((state) => state.controlRequests.includes("Bob"));
+
+    const bobSeen = bob.client.messages.length;
+
+    alice.send({ type: "give_control", targetUserName: "Bob" });
+
+    const handed = await bob.client.state((state) => state.currentController === "Bob");
+    const event = handed.controlTimeline[handed.controlTimeline.length - 1];
+
+    assert.deepEqual(handed.controlRequests, []);
+    assert.equal(event?.type, "handed_over");
+    assert.equal(event?.actor, "Alice");
+    assert.equal(event?.targetUserName, "Bob");
+    // The old client is told nothing new: it just gets the room update.
+    assert.deepEqual(
+      bob.client.messages.slice(bobSeen).map((message) => message.type),
+      ["room_state"]
+    );
+
+    // Bob now holds the keyboard; Alice no longer does.
+    bob.client.send({ type: "create_file", path: "bob.cpp" });
+    await carol.client.state((state) => state.files.some((file) => file.path === "bob.cpp"));
+    alice.send({ type: "create_file", path: "alice.cpp" });
+    assert.equal((await alice.error()).code, "not_controller");
+    alice.send({ type: "give_control", targetUserName: "Carol" });
+    assert.equal((await alice.error()).code, "not_controller");
+  });
+});
+
 test("any member can set and run the contest clock", async () => {
   await withServer({}, async ({ createRoom, join }) => {
     const roomId = await createRoom();
@@ -491,6 +561,486 @@ test("any member can set and run the contest clock", async () => {
   });
 });
 
+const LOCKED_MESSAGE = "This room is locked. Ask a teammate inside to unlock it.";
+
+test("any member can lock the room: new names are refused, seated members come back", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+
+    assert.equal(alice.state.locked, false);
+
+    // Bob does not hold control: the lock belongs to everyone, like the clock.
+    bob.client.send({ type: "set_room_lock", locked: true });
+    await alice.client.state((state) => state.locked === true);
+
+    // A client that knows the feature is told exactly why...
+    const modern = await connect();
+
+    modern.send({ type: "join_room", roomId, userName: "Mallory", caps: ["lock"] });
+
+    const refusal = await modern.error();
+
+    assert.equal(refusal.code, "room_locked");
+    assert.equal(refusal.message, LOCKED_MESSAGE);
+
+    // ...and one that announces nothing gets the same text under a code that
+    // older extension builds treat as final.
+    const legacy = await connect();
+
+    legacy.send({ type: "join_room", roomId, userName: "Mallory" });
+
+    const legacyRefusal = await legacy.error();
+
+    assert.equal(legacyRefusal.code, "room_full");
+    assert.equal(legacyRefusal.message, LOCKED_MESSAGE);
+
+    // A seated name without its token is still just taken.
+    legacy.send({ type: "join_room", roomId, userName: "Bob" });
+    assert.equal((await legacy.error()).code, "name_taken");
+
+    // Members with a seat come back with their token while it is locked.
+    bob.client.socket.terminate();
+    await alice.client.state((state) => !state.members.includes("Bob"));
+
+    const back = await join(roomId, "Bob", bob.token);
+
+    assert.equal(back.state.locked, true);
+    assert.deepEqual(back.state.members, ["Alice", "Bob"]);
+
+    alice.client.send({ type: "set_room_lock", locked: "yes" });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+
+    alice.client.send({ type: "set_room_lock", locked: false });
+    await back.client.state((state) => state.locked === false);
+
+    const mallory = await join(roomId, "Mallory");
+
+    assert.deepEqual(mallory.state.members, ["Alice", "Bob", "Mallory"]);
+  });
+});
+
+test("the lock clears when the last seat is given up, not when members only drop", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+
+    alice.client.send({ type: "set_room_lock", locked: true });
+    await bob.client.state((state) => state.locked === true);
+
+    // Bob's connection drops, so his seat stays; Alice leaves for good. The
+    // room empties and is saved, still locked.
+    bob.client.socket.terminate();
+    await alice.client.state((state) => !state.members.includes("Bob"));
+    alice.client.send({ type: "leave_room" });
+    await alice.client.closed;
+
+    const stranger = await connect();
+
+    stranger.send({ type: "join_room", roomId, userName: "Mallory" });
+    assert.equal((await stranger.error()).code, "room_full");
+
+    // Bob comes back with his token and then leaves too: nobody holds a seat,
+    // so nobody could unlock the room any more, and the lock is gone.
+    const back = await join(roomId, "Bob", bob.token);
+
+    assert.equal(back.state.locked, true);
+    back.client.send({ type: "leave_room" });
+    await back.client.closed;
+
+    const mallory = await join(roomId, "Mallory");
+
+    assert.equal(mallory.state.locked, false);
+  });
+});
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isCountdown(message: ServerMessage): message is ControlCountdownMessage {
+  return message.type === "control_countdown";
+}
+
+/** Arrival times of the countdowns a client receives from now on. */
+function countdownArrivals(client: TestClient): Array<{ at: number; message: ControlCountdownMessage }> {
+  const arrivals: Array<{ at: number; message: ControlCountdownMessage }> = [];
+
+  client.socket.on("message", (raw) => {
+    const message = JSON.parse(raw.toString()) as ServerMessage;
+
+    if (isCountdown(message)) arrivals.push({ at: Date.now(), message });
+  });
+
+  return arrivals;
+}
+
+test("control passes from an idle controller to the teammate who asked", async () => {
+  await withServer({ idleHandoverMs: 300 }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    // Alice's client announces nothing, like an extension build from before
+    // the feature: an idle controller loses control all the same.
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob", undefined, ["idle"]);
+    const carol = await join(roomId, "Carol", undefined, ["idle"]);
+
+    bob.client.send({ type: "request_control" });
+
+    const requestedAt = Date.now();
+    const countdown = await bob.client.next<ControlCountdownMessage>(
+      (message) => isCountdown(message) && message.requester === "Bob"
+    );
+    const deadline = Date.parse(countdown.deadline as string);
+
+    // The server runs in this process: the same clock.
+    assert.ok(deadline >= requestedAt + 300, `deadline ${deadline - requestedAt} ms after the request`);
+    assert.ok(deadline < requestedAt + 2000);
+    assert.deepEqual(
+      await carol.client.next((message) => isCountdown(message)),
+      countdown,
+      "every member whose client knows the feature sees it"
+    );
+
+    const handed = await carol.client.state((state) => state.currentController === "Bob");
+    const event = handed.controlTimeline[handed.controlTimeline.length - 1];
+
+    assert.ok(Date.now() >= deadline, "never before the deadline");
+    assert.deepEqual(handed.controlRequests, []);
+    assert.equal(event?.type, "idle_transferred");
+    assert.equal(event?.actor, "system");
+    assert.equal(event?.previousController, "Alice");
+    assert.equal(event?.nextController, "Bob");
+    assert.deepEqual(await bob.client.next((message) => isCountdown(message)), {
+      type: "control_countdown",
+      requester: null,
+      deadline: null,
+    });
+    assert.equal(alice.client.messages.some(isCountdown), false, "old clients are told nothing new");
+
+    alice.client.send({ type: "create_file", path: "late.cpp" });
+    assert.equal((await alice.client.error()).code, "not_controller");
+    bob.client.send({ type: "create_file", path: "bob.cpp" });
+    await alice.client.state((state) => state.files.some((file) => file.path === "bob.cpp"));
+  });
+});
+
+test("anything the controller does postpones the hand-over", async () => {
+  await withServer({ idleHandoverMs: 600 }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob", undefined, ["idle"]);
+
+    alice.client.send({ type: "create_file", path: "main.py" });
+    await bob.client.state((state) => state.files.length === 1);
+
+    const arrivals = countdownArrivals(bob.client);
+
+    bob.client.send({ type: "request_control" });
+    await bob.client.next((message) => isCountdown(message) && message.requester === "Bob");
+
+    // Alice types for 1.5 seconds, well past the idle time: she keeps control.
+    let lastEditAt = 0;
+
+    for (let edit = 0; edit < 15; edit++) {
+      alice.client.send({ type: "update_file", path: "main.py", content: `# edit ${edit}\n` });
+      lastEditAt = Date.now();
+      await sleep(100);
+    }
+
+    assert.equal(
+      bob.client.messages.some(
+        (message) => message.type === "room_state" && message.currentController === "Bob"
+      ),
+      false,
+      "control stayed with the typist"
+    );
+
+    const handed = await bob.client.state((state) => state.currentController === "Bob");
+
+    assert.ok(Date.now() >= lastEditAt + 600, "a full idle period after the last edit");
+    assert.equal(handed.controlTimeline[handed.controlTimeline.length - 1]?.type, "idle_transferred");
+
+    // The moving deadline was announced, but at most once a second.
+    const announced = arrivals.filter((arrival) => arrival.message.requester === "Bob");
+    const deadlines = announced.map((arrival) => Date.parse(arrival.message.deadline as string));
+
+    assert.ok(announced.length >= 2, `${announced.length} countdowns`);
+    assert.ok(announced.length <= 4, `${announced.length} countdowns`);
+    assert.deepEqual(deadlines, [...deadlines].sort((a, b) => a - b), "the deadline only moves later");
+    // What Bob was last told is at most about a second behind the real deadline.
+    assert.ok(lastEditAt + 600 - deadlines[deadlines.length - 1] <= 1300);
+
+    for (let index = 1; index < announced.length; index++) {
+      assert.ok(announced[index].at - announced[index - 1].at >= 800, "no more than once a second");
+    }
+  });
+});
+
+test("declining a request stops the countdown and keeps control", async () => {
+  await withServer({ idleHandoverMs: 300 }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["idle"]);
+    const bob = await join(roomId, "Bob", undefined, ["idle"]);
+
+    bob.client.send({ type: "request_control" });
+    await alice.client.next((message) => isCountdown(message) && message.requester === "Bob");
+    await bob.client.next((message) => isCountdown(message) && message.requester === "Bob");
+    alice.client.send({ type: "reject_control", targetUserName: "Bob" });
+
+    assert.deepEqual(await bob.client.next((message) => isCountdown(message)), {
+      type: "control_countdown",
+      requester: null,
+      deadline: null,
+    });
+
+    const later = await bob.client.quiet(800);
+
+    assert.equal(
+      later.some((message) => message.type === "room_state" && message.currentController === "Bob"),
+      false
+    );
+    assert.equal(later.some(isCountdown), false);
+    alice.client.send({ type: "create_file", path: "still-mine.cpp" });
+    await bob.client.state((state) => state.files.some((file) => file.path === "still-mine.cpp"));
+  });
+});
+
+const hasPython = spawnSync("which", ["python3"], { stdio: "ignore" }).status === 0;
+
+test("control never passes while a program runs, only after it", { skip: !hasPython }, async () => {
+  await withServer({ idleHandoverMs: 300 }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob", undefined, ["idle"]);
+
+    alice.client.send({
+      type: "create_file",
+      path: "slow.py",
+      content: "import time\ntime.sleep(1.2)\nprint('done')\n",
+    });
+    await bob.client.state((state) => state.activeFilePath === "slow.py");
+    alice.client.send({ type: "run_code" });
+    await bob.client.state((state) => state.running);
+    bob.client.send({ type: "request_control" });
+    await bob.client.state((state) => state.controlRequests.includes("Bob"));
+
+    const result = await bob.client.next<RunResultMessage>(
+      (message) =>
+        message.type === "run_result" && message.status !== "queued" && message.status !== "running"
+    );
+    const finishedAt = Date.now();
+    const duringRun = bob.client.messages.slice(0, bob.client.messages.indexOf(result));
+
+    assert.equal(result.status, "ok", result.output);
+    // Over a second of waiting, several idle periods: nothing moved, and no
+    // countdown ran.
+    assert.equal(
+      duringRun.some((message) => message.type === "room_state" && message.currentController === "Bob"),
+      false
+    );
+    assert.equal(
+      duringRun.some((message) => isCountdown(message) && message.requester !== null),
+      false
+    );
+
+    // The clock starts when the run ends.
+    const countdown = await bob.client.next<ControlCountdownMessage>(
+      (message) => isCountdown(message) && message.requester === "Bob"
+    );
+
+    assert.ok(Date.parse(countdown.deadline as string) >= finishedAt + 100);
+
+    const handed = await bob.client.state((state) => state.currentController === "Bob");
+
+    assert.ok(Date.now() >= finishedAt + 100, "an idle period after the run ended");
+    assert.equal(handed.controlTimeline[handed.controlTimeline.length - 1]?.type, "idle_transferred");
+  });
+});
+
+test("a controller who drops for good hands over to the teammate who asked", async () => {
+  await withServer({ controllerGraceMs: 80, idleHandoverMs: 0 }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+    const carol = await join(roomId, "Carol");
+
+    carol.client.send({ type: "request_control" });
+    await bob.client.state((state) => state.controlRequests.includes("Carol"));
+    alice.client.socket.terminate();
+
+    // Bob has been connected longer, but Carol asked.
+    const moved = await bob.client.state((state) => state.currentController !== "Alice");
+
+    assert.equal(moved.currentController, "Carol");
+    assert.deepEqual(moved.controlRequests, []);
+    assert.equal(moved.controlTimeline[moved.controlTimeline.length - 1]?.type, "auto_transferred");
+  });
+});
+
+test("with the hand-over off, the server does not offer it and nothing moves", async () => {
+  await withServer({ idleHandoverMs: 0 }, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await connect();
+
+    bob.send({ type: "join_room", roomId, userName: "Bob", caps: ["idle", "handoff"] });
+
+    const session = await bob.next<SessionMessage>((message) => message.type === "session");
+
+    assert.deepEqual(
+      session.caps,
+      SERVER_CAPABILITIES.filter((cap) => cap !== "idle")
+    );
+    bob.send({ type: "request_control" });
+    await alice.client.state((state) => state.controlRequests.includes("Bob"));
+
+    const later = await bob.quiet(400);
+
+    assert.equal(later.some(isCountdown), false);
+    assert.equal(
+      later.some((message) => message.type === "room_state" && message.currentController === "Bob"),
+      false
+    );
+  });
+});
+
+/** Join as a coach, with a client that knows about roles. */
+async function coachJoin(
+  connect: () => Promise<TestClient>,
+  roomId: string,
+  userName: string,
+  sessionToken?: string
+) {
+  const client = await connect();
+
+  client.send({ type: "join_room", roomId, userName, sessionToken, caps: ["roles"], role: "coach" });
+
+  const session = await client.next<SessionMessage>((message) => message.type === "session");
+  const state = await client.state((message) => message.members.includes(userName));
+
+  return { client, session, state };
+}
+
+test("a coach joins a full team, watches, and can never take control", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+
+    for (let player = 2; player <= ROOM_LIMITS.maxMembers; player++) {
+      await join(roomId, `Player ${player}`);
+    }
+
+    const latecomer = await connect();
+
+    latecomer.send({ type: "join_room", roomId, userName: "One Too Many" });
+    assert.equal((await latecomer.error()).code, "room_full");
+
+    // The team is full, but a coach does not take one of its seats.
+    const coach = await coachJoin(connect, roomId, "Coach");
+
+    assert.equal(coach.session.role, "coach");
+    assert.equal(coach.state.currentController, "Alice");
+    assert.deepEqual(
+      coach.state.memberStates.find((member) => member.name === "Coach"),
+      { name: "Coach", connected: true, role: "coach" }
+    );
+
+    coach.client.send({ type: "request_control" });
+
+    const refusal = await coach.client.error();
+
+    assert.equal(refusal.code, "not_controller");
+    assert.equal(refusal.message, "Coaches watch the room; they cannot take control");
+    coach.client.send({ type: "set_room_lock", locked: true });
+    assert.match((await coach.client.error()).message, /not a coach/);
+    coach.client.send({ type: "create_file", path: "coach.cpp" });
+    assert.equal((await coach.client.error()).code, "not_controller");
+
+    // The controller cannot hand it over to them either.
+    alice.client.send({ type: "give_control", targetUserName: "Coach" });
+    assert.match((await alice.client.error()).message, /coach/);
+
+    // Like any member, a coach may set the clock.
+    coach.client.send({ type: "contest_configure", durationMinutes: 90 });
+
+    const clocked = await alice.client.state((state) => state.contest.durationMinutes === 90);
+
+    assert.equal(clocked.currentController, "Alice");
+    assert.equal(clocked.locked, false);
+    assert.deepEqual(clocked.controlRequests, []);
+  });
+});
+
+test("with only coaches in, nobody has control until a member of the team arrives", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const coach = await coachJoin(connect, roomId, "Coach");
+
+    assert.equal(coach.state.currentController, null);
+
+    const alice = await join(roomId, "Alice");
+
+    assert.equal(alice.state.currentController, "Alice");
+    alice.client.send({ type: "leave_room" });
+
+    const alone = await coach.client.state((state) => !state.members.includes("Alice"));
+
+    assert.equal(alone.currentController, null, "control does not fall to the coach");
+
+    const bob = await join(roomId, "Bob");
+
+    assert.equal(bob.state.currentController, "Bob");
+  });
+});
+
+test("a seat keeps its role when it comes back; a role the server does not know is refused", async () => {
+  await withServer({ controllerGraceMs: 60_000 }, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const coach = await coachJoin(connect, roomId, "Coach");
+
+    coach.client.socket.terminate();
+    await alice.client.state((state) => !state.members.includes("Coach"));
+
+    // Back with the seat's token, asking for no role: still a coach.
+    const back = await join(roomId, "Coach", coach.session.sessionToken, ["roles"]);
+
+    assert.equal(
+      back.state.memberStates.find((member) => member.name === "Coach")?.role,
+      "coach"
+    );
+
+    // Alice asks to come back as a coach: she stays a member of the team.
+    const aliceAgain = await coachJoin(connect, roomId, "Alice", alice.token);
+
+    assert.equal(aliceAgain.session.role, undefined);
+    assert.equal(aliceAgain.state.currentController, "Alice");
+
+    const stranger = await connect();
+
+    stranger.send({ type: "join_room", roomId, userName: "Judge", role: "judge" });
+    assert.equal((await stranger.error()).code, "invalid_message");
+  });
+});
+
+test("GET /health lists the features, so a client can offer them before joining", async () => {
+  for (const idleHandoverMs of [60_000, 0]) {
+    await withServer({ idleHandoverMs }, async ({ baseUrl, connect, createRoom }) => {
+      const roomId = await createRoom();
+      const health = (await (await fetch(`${baseUrl}/health`)).json()) as { caps?: string[] };
+      const client = await connect();
+
+      client.send({ type: "join_room", roomId, userName: "Alice" });
+
+      const session = await client.next<SessionMessage>((message) => message.type === "session");
+
+      assert.deepEqual(health.caps, session.caps);
+      assert.equal(health.caps?.includes("roles"), true);
+      assert.equal(health.caps?.includes("idle"), idleHandoverMs > 0);
+    });
+  }
+});
+
 test("the handshake: clients may announce features; old and new clients both join", async () => {
   await withServer({}, async ({ connect, createRoom, join }) => {
     const roomId = await createRoom();
@@ -515,7 +1065,8 @@ test("the handshake: clients may announce features; old and new clients both joi
       "session"
     );
 
-    assert.deepEqual(session.caps, []);
+    // The server lists what it supports; names it does not know change nothing.
+    assert.deepEqual(session.caps, [...SERVER_CAPABILITIES]);
     await modern.state((state) => state.members.includes("Modern"));
 
     // A malformed announcement is refused like any other malformed message.
@@ -706,6 +1257,80 @@ test("room listing and deletion exist only for the admin token", async () => {
     }
 
     assert.equal(status, 200);
+  });
+});
+
+test("the admin token unlocks a room, whether it is loaded or only saved", async () => {
+  await withServer({ adminToken: "admin-secret" }, async ({ baseUrl, connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const admin = { Authorization: "Bearer admin-secret" };
+    const unlock = (room: string, headers: Record<string, string> = {}) =>
+      fetch(`${baseUrl}/rooms/${room}/unlock`, { method: "POST", headers });
+    const alice = await join(roomId, "Alice");
+
+    alice.client.send({ type: "set_room_lock", locked: true });
+    await alice.client.state((state) => state.locked === true);
+
+    assert.equal((await unlock(roomId)).status, 404);
+    assert.equal((await unlock(roomId, { Authorization: "Bearer nope" })).status, 404);
+
+    // A loaded room: the members see it unlocked at once.
+    const response = await unlock(roomId, admin);
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, roomId, locked: false });
+    await alice.client.state((state) => state.locked === false);
+
+    // A saved room nobody is in, whose members lost their tokens.
+    alice.client.send({ type: "set_room_lock", locked: true });
+    await alice.client.state((state) => state.locked === true);
+    await alice.client.close();
+
+    let status = "";
+
+    for (let attempt = 0; attempt < 100 && status !== "saved"; attempt++) {
+      const rooms = (await (await fetch(`${baseUrl}/rooms`, { headers: admin })).json()) as Array<{
+        roomId: string;
+        status: string;
+      }>;
+
+      status = rooms.find((room) => room.roomId === roomId)?.status || "";
+      if (status !== "saved") await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    assert.equal(status, "saved");
+
+    const stranger = await connect();
+
+    stranger.send({ type: "join_room", roomId, userName: "Mallory" });
+    assert.equal((await stranger.error()).code, "room_full");
+
+    // The code may be given as people type it.
+    const typed = `${roomId.slice(0, 3)}-${roomId.slice(3)}`.toLowerCase();
+
+    assert.equal((await unlock(typed, admin)).status, 200);
+
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "rooms", `${roomId}.json`), "utf8")
+    ) as { locked?: boolean };
+
+    assert.equal(saved.locked, false);
+
+    const mallory = await join(roomId, "Mallory");
+
+    assert.equal(mallory.state.locked, false);
+    assert.equal((await unlock("ZZZZZZ", admin)).status, 404);
+    assert.equal((await unlock("ab", admin)).status, 400);
+  });
+
+  await withServer({}, async ({ baseUrl, createRoom }) => {
+    const roomId = await createRoom();
+
+    // Without an admin token configured the route does not exist.
+    assert.equal(
+      (await fetch(`${baseUrl}/rooms/${roomId}/unlock`, { method: "POST" })).status,
+      404
+    );
   });
 });
 

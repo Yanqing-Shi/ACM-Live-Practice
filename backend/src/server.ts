@@ -4,6 +4,7 @@ import { createServer, type Server } from "http";
 import type { AddressInfo } from "net";
 import fs from "fs";
 import path from "path";
+import { offeredCapabilities } from "./capabilities";
 import { ROOM_LIMITS } from "./limits";
 import {
   clearPersistedAuditEvents,
@@ -19,13 +20,22 @@ import { getDefaultExecutor } from "./sandbox";
 import type { Room } from "./types";
 
 export type IcpcServerOptions = {
-  /** Enables `GET /rooms` and `DELETE /rooms/:id` for holders of this token. */
+  /**
+   * Enables `GET /rooms`, `DELETE /rooms/:id` and `POST /rooms/:id/unlock`
+   * for holders of this token.
+   */
   adminToken?: string;
   /** Set when a reverse proxy sits in front, so rate limits see client IPs. */
   trustProxy?: boolean;
   /** Extra browser origins allowed to call the HTTP API. Same-origin always works. */
   corsAllowedOrigins?: string[];
   controllerGraceMs?: number;
+  /**
+   * How long a controller may stay idle while a teammate asks for control
+   * before it passes to them; 0 turns this off. Defaults to
+   * `ICPC_IDLE_HANDOVER_MS`.
+   */
+  idleHandoverMs?: number;
   /** Folder with the built web app. `null` serves the API only. */
   frontendDir?: string | null;
   createRoomLimiter?: RateLimiter;
@@ -135,13 +145,22 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
     }
   }
 
+  // A change made over HTTP, such as a snapshot import by the controller, can
+  // start or move the idle hand-over countdown that the WebSocket side keeps.
+  // Set once that side is registered, below.
+  let roomChangedOverHttp: (roomId: string) => void = () => {};
+
   registerRoomHttpRoutes({
     app,
     rooms,
-    broadcastRoomState,
+    broadcastRoomState: (roomId) => {
+      broadcastRoomState(roomId);
+      roomChangedOverHttp(roomId);
+    },
     adminToken: options.adminToken,
     trustProxy: options.trustProxy,
     createRoomLimiter,
+    capabilities: offeredCapabilities(options.idleHandoverMs ?? ROOM_LIMITS.idleHandoverMs),
     describeExecutor: () => {
       try {
         const executor = getDefaultExecutor();
@@ -180,15 +199,16 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
     maxPayload: ROOM_LIMITS.wsMaxPayloadBytes,
   });
 
-  registerRoomWebSocket(wss, {
+  roomChangedOverHttp = registerRoomWebSocket(wss, {
     rooms,
     broadcastRoomState,
     controllerGraceMs: options.controllerGraceMs,
+    idleHandoverMs: options.idleHandoverMs,
     trustProxy: options.trustProxy,
     joinLimiter,
     heartbeatMs: options.heartbeatMs,
     log,
-  });
+  }).roomChanged;
 
   purge();
   const purgeTimer = setInterval(purge, DAY_MS);

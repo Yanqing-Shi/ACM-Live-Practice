@@ -6,7 +6,13 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import WebSocket from "ws";
 import type { ExtensionApi } from "../extension";
-import type { ClientMessage, RoomStateMessage, RunResultMessage, ServerMessage } from "../protocol";
+import type {
+  ClientMessage,
+  ErrorMessage,
+  RoomStateMessage,
+  RunResultMessage,
+  ServerMessage,
+} from "../protocol";
 import { inputUri, roomUri } from "../roomFileSystemProvider";
 import { seatFolderName } from "../roomUris";
 
@@ -101,6 +107,31 @@ class Teammate {
 
   close(): void {
     this.socket?.terminate();
+  }
+}
+
+/** Try to join as someone new, announcing nothing, and return the refusal. */
+async function refusedJoin(name: string): Promise<ErrorMessage> {
+  const socket = new WebSocket(identity.serverUrl.replace(/^http/, "ws"));
+  let refusal: ErrorMessage | undefined;
+
+  socket.on("message", (raw) => {
+    const message = JSON.parse(raw.toString()) as ServerMessage;
+
+    if (message.type === "error") refusal = message;
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    });
+    socket.send(
+      JSON.stringify({ type: "join_room", roomId: identity.roomId, userName: name } satisfies ClientMessage)
+    );
+    return await until("the join to be refused", () => refusal);
+  } finally {
+    socket.terminate();
   }
 }
 
@@ -317,6 +348,93 @@ export async function run(): Promise<void> {
     assert.match(result.stdout, /answer 42/);
     await until("the run to appear in the history", () => client.state?.runHistory.length === 1);
     step("Run executes the open file with the typed input; everyone gets the result");
+
+    // --- Giving control without being asked ----------------------------------------------
+    assert.equal(client.can("handoff"), true, "the server can hand control over directly");
+
+    const runDocument = await vscode.workspace.openTextDocument(at("run.py"));
+    const runEditor = await vscode.window.showTextDocument(runDocument);
+
+    assert.equal(await runEditor.edit((edit) => edit.insert(new vscode.Position(0, 0), "# yours now\n")), true);
+    assert.equal(runDocument.isDirty, true);
+
+    // What the button on a teammate in the Members view runs. Bob announces
+    // no features, like an older client: he just receives the new state.
+    await vscode.commands.executeCommand("icpcLive.giveControl", { kind: "member", name: "Bob" });
+    await until("control to move to the teammate", () =>
+      client.state?.currentController === "Bob" && bob.state?.currentController === "Bob"
+    );
+
+    const timeline = bob.state?.controlTimeline || [];
+
+    assert.equal(timeline[timeline.length - 1]?.type, "handed_over");
+    assert.equal(bob.content("run.py")?.startsWith("# yours now\n"), true, "nothing typed is lost");
+    await until("the document to be clean after giving control", () => !runDocument.isDirty);
+    step("giving control to a teammate unasked first delivers and saves what was typed");
+
+    // --- Locking the room ---------------------------------------------------------------------
+    assert.equal(client.can("lock"), true, "the server can lock rooms");
+    // Alice no longer holds control: any member may lock the room.
+    await vscode.commands.executeCommand("icpcLive.lockRoom");
+    await until("the room to be locked for everyone", () =>
+      client.state?.locked === true && bob.state?.locked === true
+    );
+
+    // Someone new with the code is turned away at once, with the reason. A
+    // client that announces nothing, like an older extension, gets "room_full".
+    const refusal = await refusedJoin("Mallory");
+
+    assert.equal(refusal.code, "room_full");
+    assert.equal(refusal.message, "This room is locked. Ask a teammate inside to unlock it.");
+
+    await vscode.commands.executeCommand("icpcLive.unlockRoom");
+    await until("the room to be unlocked for everyone", () =>
+      client.state?.locked === false && bob.state?.locked === false
+    );
+    step("any member can lock the room against new names and unlock it again");
+
+    // --- Losing control by standing idle ----------------------------------------------------
+    // The test server hands control over after 3 idle seconds (run.ts).
+    assert.equal(client.can("idle"), true, "the server hands control over from an idle controller");
+    bob.send({ type: "give_control", targetUserName: "Alice" });
+    await until("control to come back", () => client.canEdit);
+    await until("files to be writable again", async () =>
+      (await fs.stat(at("run.py"))).permissions === undefined
+    );
+    await until("the room to be declared writable again", () => fs.isWritableFileSystem("icpc-room") === true);
+
+    const idleDocument = await vscode.workspace.openTextDocument(at("run.py"));
+    const idleEditor = await vscode.window.showTextDocument(idleDocument);
+
+    // Right after control comes back, VS Code re-reads the files whose
+    // permissions changed, and a re-read can replace an edit made in that
+    // instant. The edit is made again until it sticks.
+    await until("the typing to reach the teammate", async () => {
+      if (!idleDocument.getText().startsWith("# back soon\n")) {
+        await idleEditor.edit((edit) => edit.insert(new vscode.Position(0, 0), "# back soon\n"));
+      }
+
+      return bob.content("run.py")?.startsWith("# back soon\n");
+    }).catch((error: Error) => {
+      throw new Error(
+        `${error.message}; the document is ${JSON.stringify(idleDocument.getText())}, ` +
+          `the teammate has ${JSON.stringify(bob.content("run.py"))}, canEdit=${client.canEdit}`
+      );
+    });
+    assert.equal(idleDocument.isDirty, true);
+
+    // Bob asks, and Alice does nothing more.
+    bob.send({ type: "request_control" });
+    await until("the countdown to reach this window", () => client.controlCountdown?.requester === "Bob");
+    await until("control to pass to the teammate", () => client.state?.currentController === "Bob", 15_000);
+
+    const idleTimeline = bob.state?.controlTimeline || [];
+
+    assert.equal(idleTimeline[idleTimeline.length - 1]?.type, "idle_transferred");
+    assert.equal(bob.content("run.py")?.startsWith("# back soon\n"), true, "nothing typed is lost");
+    await until("the document to be clean after losing control", () => !idleDocument.isDirty);
+    await until("the countdown to end", () => client.controlCountdown === null);
+    step("standing idle while a teammate asks passes control to them, documents saved");
 
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {

@@ -149,6 +149,10 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       if (!isOptionalClientDescription(value.client)) {
         return invalid("Invalid client");
       }
+      // A role this server does not know must not quietly become a team seat.
+      if (value.role !== undefined && value.role !== "coach") {
+        return invalid("Unknown role");
+      }
       break;
 
     case "leave_room":
@@ -160,6 +164,7 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
 
     case "approve_control":
     case "reject_control":
+    case "give_control":
       if (!isString(value.targetUserName, 128)) {
         return invalid(`${value.type} requires targetUserName`);
       }
@@ -251,6 +256,12 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
     case "contest_configure":
       if (typeof value.durationMinutes !== "number") {
         return invalid("contest_configure requires durationMinutes");
+      }
+      break;
+
+    case "set_room_lock":
+      if (typeof value.locked !== "boolean") {
+        return invalid("set_room_lock requires locked: true or false");
       }
       break;
 

@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { appendAuditEvent } from "./events";
-import { createDefaultRoom } from "./roomActions";
+import { createDefaultRoom, markControllerActive } from "./roomActions";
 import {
   deleteRoomFromDisk,
   flushRoomSave,
@@ -17,19 +17,27 @@ import {
 } from "./snapshot";
 import { buildWorkspaceZip } from "./workspaceExport";
 import { checkRunnerHealth, type RunnerHealthItem } from "./runnerHealth";
-import type { Room } from "./types";
+import type { Capability, Room } from "./types";
 import { generateRoomCode, isValidRoomId, roomIdCandidates } from "./validation";
 
 export type RegisterRoomHttpRoutesOptions = {
   app: Express;
   rooms: Record<string, Room>;
   broadcastRoomState: (roomId: string) => void;
-  /** Enables the admin routes (`GET /rooms`, `DELETE /rooms/:id`) when set. */
+  /**
+   * Enables the admin routes (`GET /rooms`, `DELETE /rooms/:id`,
+   * `POST /rooms/:id/unlock`) when set.
+   */
   adminToken?: string;
   trustProxy?: boolean;
   createRoomLimiter?: RateLimiter;
   /** Extra fields for `/health/runners`, e.g. the active executor. */
   describeExecutor?: () => unknown;
+  /**
+   * The optional features this server offers, listed by `GET /health` as in
+   * `session.caps`, so clients can find out before joining.
+   */
+  capabilities?: readonly Capability[];
 };
 
 const RUNNER_HEALTH_CACHE_MS = 60_000;
@@ -72,6 +80,7 @@ export function registerRoomHttpRoutes({
   trustProxy = false,
   createRoomLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20 }),
   describeExecutor,
+  capabilities = [],
 }: RegisterRoomHttpRoutesOptions): void {
   let runnerHealthCache: { at: number; runners: RunnerHealthItem[] } | null = null;
 
@@ -145,6 +154,8 @@ export function registerRoomHttpRoutes({
   app.get("/health", (_req, res) => {
     res.json({
       message: "ICPC Collab Backend is running",
+      // For example whether a client may offer joining as a coach.
+      caps: capabilities,
     });
   });
 
@@ -267,6 +278,39 @@ export function registerRoomHttpRoutes({
     });
   });
 
+  // For a locked room whose members can no longer get in, for example after
+  // clearing their browsers: their seats' tokens are gone.
+  app.post("/rooms/:roomId/unlock", (req, res) => {
+    if (!requireAdmin(req, res)) return;
+
+    const rawRoomId = String(req.params.roomId || "");
+
+    if (roomIdCandidates(rawRoomId).length === 0) {
+      sendError(res, 400, "Invalid roomId");
+      return;
+    }
+
+    const resolved = resolveRoom(rawRoomId);
+
+    if (!resolved) {
+      sendError(res, 404, `Room "${rawRoomId}" not found`);
+      return;
+    }
+
+    const { roomId, room, online } = resolved;
+
+    room.locked = false;
+
+    if (online) {
+      flushRoomSave(roomId, room);
+      broadcastRoomState(roomId);
+    } else {
+      saveRoomToDisk(roomId, room);
+    }
+
+    res.json({ ok: true, roomId, locked: false });
+  });
+
   app.get("/rooms/:roomId/snapshot", (req, res) => {
     const access = authorizeMember(req, res);
     if (!access) return;
@@ -305,6 +349,9 @@ export function registerRoomHttpRoutes({
       sendError(res, 409, "Wait for the current run to finish before importing");
       return;
     }
+
+    // Importing is the controller acting, so they are not idle.
+    markControllerActive(room, userName);
 
     try {
       restoreRoomFromSnapshot(room, req.body);

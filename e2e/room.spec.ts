@@ -178,3 +178,90 @@ test("three people join with one code, share a keyboard, run code and time a con
   await expect(editorText(bob)).toContainText("bob was here");
   await expect(bob.getByLabel("Members").getByRole("listitem")).toHaveCount(3);
 });
+
+test("the controller gives control to a teammate by clicking their name", async ({ browser }) => {
+  const alice = await openAs(browser, "/");
+
+  await alice.getByLabel("Your name").fill("Alice");
+  await alice.getByRole("button", { name: "Create a new room" }).click();
+
+  const code = (await alice.getByTestId("room-code").textContent()) as string;
+  const bob = await joinByCode(browser, code, "Bob");
+
+  await alice.getByLabel("Workspace files").getByRole("button", { name: "New File" }).click();
+  await alice.getByLabel("New file name").fill("main.py");
+  await alice.getByLabel("New file name").press("Enter");
+
+  // Only the member with control sees teammates' names as buttons.
+  const bobPill = alice.getByLabel("Members").getByRole("button", { name: "Bob", exact: true });
+
+  await expect(bobPill).toHaveAttribute("title", "Give control to Bob");
+  await expect(bob.getByLabel("Members").getByRole("button")).toHaveCount(0);
+
+  // Typing and handing over at once: what was typed goes out first.
+  await alice.locator(".editor-host").click();
+  await alice.keyboard.insertText("print('from alice')\n");
+  await bobPill.click();
+
+  await expect(bob.getByText("You have control")).toBeVisible();
+  await expect(alice.getByTestId("readonly-chip")).toContainText("Bob has control");
+  await expect(alice.getByLabel("Members").getByRole("button")).toHaveCount(0);
+  await expect(editorText(bob)).toContainText("from alice");
+
+  await bob.locator(".editor-host").click();
+  await bob.keyboard.press("Control+End");
+  await bob.keyboard.insertText("print('from bob')\n");
+  await expect(editorText(alice)).toContainText("from bob");
+
+  await alice.getByRole("tab", { name: "Activity" }).click();
+  await expect(alice.getByText("Alice gave control to Bob")).toBeVisible();
+});
+
+test("a locked room keeps newcomers out until a member unlocks it", async ({ browser }) => {
+  const alice = await openAs(browser, "/");
+
+  await alice.getByLabel("Your name").fill("Alice");
+  await alice.getByRole("button", { name: "Create a new room" }).click();
+
+  const code = (await alice.getByTestId("room-code").textContent()) as string;
+  const bob = await joinByCode(browser, code, "Bob");
+
+  await expect(alice.getByTestId("room-locked")).toHaveCount(0);
+
+  await alice.getByRole("button", { name: "Room menu" }).click();
+  await alice.getByRole("menuitem", { name: "Lock room" }).click();
+
+  for (const page of [alice, bob]) {
+    await expect(page.getByTestId("room-locked")).toBeVisible();
+  }
+
+  // Someone new with the code is turned away, and told why.
+  const mallory = await openAs(browser, "/");
+
+  await mallory.getByLabel("Your name").fill("Mallory");
+  await mallory.getByLabel("Team code").fill(code);
+  await mallory.getByRole("button", { name: "Join room" }).click();
+  await expect(mallory.getByRole("alert")).toHaveText(
+    "This room is locked. Ask a teammate inside to unlock it."
+  );
+
+  // Members with a seat still get back in.
+  await bob.reload();
+  await expect(bob.getByTestId("room-code")).toHaveText(code);
+  await expect(bob.getByTestId("room-locked")).toBeVisible();
+
+  // Leaving now would be for good, and the dialog says so.
+  await bob.getByRole("button", { name: "Room menu" }).click();
+  await bob.getByRole("menuitem", { name: "Leave room" }).click();
+  await expect(bob.locator("dialog.modal")).toContainText("The room is locked, so you cannot join it again");
+  await bob.locator("dialog.modal").getByRole("button", { name: "Cancel" }).click();
+
+  // Any member can unlock it, not only the one with control.
+  await bob.getByRole("button", { name: "Room menu" }).click();
+  await bob.getByRole("menuitem", { name: "Unlock room" }).click();
+  await expect(alice.getByTestId("room-locked")).toHaveCount(0);
+
+  await mallory.getByRole("button", { name: "Join room" }).click();
+  await expect(mallory.getByTestId("room-code")).toHaveText(code);
+  await expect(alice.getByLabel("Members").getByRole("listitem")).toHaveCount(3);
+});

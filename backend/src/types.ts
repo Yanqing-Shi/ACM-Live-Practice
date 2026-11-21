@@ -4,6 +4,7 @@ import type {
   ContestState,
   ControlEvent,
   FileItem,
+  MemberRole,
   RunRecord,
   StdinMode,
 } from "./protocol";
@@ -15,8 +16,10 @@ export type AuditEventAction =
   | "member_left"
   | "control_requested"
   | "control_approved"
+  | "control_handed_over"
   | "control_rejected"
   | "control_auto_transferred"
+  | "control_idle_transferred"
   | "file_updated"
   | "file_switched"
   | "file_created"
@@ -53,6 +56,8 @@ export type RoomMember = {
   tokenHash: string;
   joinedAt: string;
   lastSeenAt: string;
+  /** Set for a coach's seat, from its creation on; it never changes. */
+  role?: MemberRole;
 };
 
 export type Room = {
@@ -69,6 +74,21 @@ export type Room = {
   controlTimeline: ControlEvent[];
   auditEvents: AuditEvent[];
   contest: ContestState;
+  /**
+   * New names are refused while this is set; members with a seat can still
+   * come back. It clears when the last seat is released.
+   */
+  locked: boolean;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;
+  /**
+   * Runtime only: when the current controller last did something, in ms
+   * since the epoch. It decides when control passes from an idle controller.
+   */
+  controllerActiveAt?: number;
+  /**
+   * Runtime only: when each pending control request was made, in ms since
+   * the epoch. Kept in step with `controlRequests` by the idle hand-over.
+   */
+  controlRequestedAt?: Map<string, number>;
 };

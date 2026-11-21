@@ -12,6 +12,8 @@ function buildMemberStates(room: Room): MemberState[] {
   const states: MemberState[] = room.members.map((member) => ({
     name: member.name,
     connected: connected.has(member.name),
+    // A field older clients ignore, so it goes to everyone.
+    ...(member.role ? { role: member.role } : {}),
   }));
   const seated = new Set(states.map((state) => state.name));
 
@@ -45,6 +47,8 @@ export function buildRoomStateMessage(
     contest: room.contest,
     running: room.runInProgress === true,
     serverTime: new Date().toISOString(),
+    // A field older clients ignore, so it goes to everyone.
+    locked: room.locked,
   };
 }
 

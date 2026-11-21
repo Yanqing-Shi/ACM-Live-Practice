@@ -285,6 +285,13 @@ select {
   color: var(--warn);
 }
 
+/* Next to the team code: the code alone no longer lets anyone in. */
+.chip.locked {
+  background: var(--warn-soft);
+  color: var(--warn);
+  cursor: default;
+}
+
 .spinner {
   width: 10px;
   height: 10px;

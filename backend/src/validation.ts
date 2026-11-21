@@ -252,6 +252,12 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       }
       break;
 
+    case "set_room_lock":
+      if (typeof value.locked !== "boolean") {
+        return invalid("set_room_lock requires locked: true or false");
+      }
+      break;
+
     default:
       return invalid("Unknown message type");
   }

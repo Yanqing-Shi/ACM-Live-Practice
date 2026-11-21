@@ -24,6 +24,7 @@ export function buildRoomSnapshot(roomId: string, room: Room) {
     runHistory: room.runHistory,
     controlTimeline: room.controlTimeline,
     contest: room.contest,
+    locked: room.locked,
   };
 }
 
@@ -170,6 +171,11 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
   room.stdinMode = snapshot.stdinMode === "file" ? "file" : "console";
   if (snapshot.contest !== undefined) {
     room.contest = sanitizeContest(snapshot.contest);
+  }
+  // A snapshot from before the lock leaves it as it is: importing must not
+  // open a locked room to anyone with the code.
+  if (typeof snapshot.locked === "boolean") {
+    room.locked = snapshot.locked;
   }
   room.runHistory = sanitizeRunHistory(snapshot.runHistory);
   room.controlTimeline = Array.isArray(snapshot.controlTimeline)

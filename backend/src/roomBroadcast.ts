@@ -45,6 +45,8 @@ export function buildRoomStateMessage(
     contest: room.contest,
     running: room.runInProgress === true,
     serverTime: new Date().toISOString(),
+    // A field older clients ignore, so it goes to everyone.
+    locked: room.locked,
   };
 }
 

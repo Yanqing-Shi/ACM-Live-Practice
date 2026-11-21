@@ -43,7 +43,7 @@ import {
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CAPABILITIES: Capability[] = ["handoff"];
+const CAPABILITIES: Capability[] = ["handoff", "lock"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -147,6 +147,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("canEdit", client.canEdit);
     set("isController", client.isController);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
+    set("locked", state?.locked === true);
 
     // Which optional features this room's server has, e.g. `icpcLive.server.handoff`.
     for (const cap of CAPABILITIES) set(`server.${cap}`, client.can(cap));
@@ -183,6 +184,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.approveControl", (node?: MemberNode) => answerControlRequest(true, node)),
     command("icpcLive.rejectControl", (node?: MemberNode) => answerControlRequest(false, node)),
     command("icpcLive.giveControl", (node?: MemberNode) => giveControl(node)),
+    command("icpcLive.lockRoom", () => setRoomLock(true)),
+    command("icpcLive.unlockRoom", () => setRoomLock(false)),
     command("icpcLive.runCode", runCode),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
@@ -480,14 +483,24 @@ async function createRoom(): Promise<void> {
 }
 
 async function leaveRoom(): Promise<void> {
-  if (!client.state) return;
+  const state = client.state;
 
+  if (!state) return;
+
+  // Leaving gives the seat up, and a locked room takes no new seats. The lock
+  // only clears by itself once nobody else has a seat.
+  const lockedOut =
+    state.locked === true &&
+    state.memberStates.some((member) => member.name !== client.userName);
   const confirmed = await vscode.window.showWarningMessage(
     "Leave this ICPC Live room?",
     {
       modal: true,
       detail:
-        "Your name is freed and control passes to a teammate if you hold it. The room and its files stay for the rest of the team.",
+        "Your name is freed and control passes to a teammate if you hold it. The room and its files stay for the rest of the team." +
+        (lockedOut
+          ? " The room is locked, so you cannot join it again, under any name, until a teammate inside unlocks it."
+          : ""),
     },
     "Leave Room"
   );
@@ -659,6 +672,19 @@ async function showRoomMenu(): Promise<void> {
   } else {
     await vscode.commands.executeCommand(choice.run);
   }
+}
+
+// --- room lock ------------------------------------------------------------------
+
+/** Keep new names out of the room, or let them in again. Any member may. */
+function setRoomLock(locked: boolean): void {
+  requireRoom();
+
+  if (!client.can("lock")) {
+    throw new Error("This room's server cannot lock rooms.");
+  }
+
+  client.send({ type: "set_room_lock", locked });
 }
 
 // --- running ------------------------------------------------------------------

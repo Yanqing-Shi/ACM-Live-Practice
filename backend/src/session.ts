@@ -40,6 +40,9 @@ export type ClaimSeatResult =
   | { ok: true; member: RoomMember; sessionToken: string; isNewSeat: boolean }
   | { ok: false; code: ErrorCode; error: string };
 
+/** What someone without a seat is told while the room is locked. */
+export const ROOM_LOCKED_MESSAGE = "This room is locked. Ask a teammate inside to unlock it.";
+
 function isConnected(room: Room, userName: string): boolean {
   return room.clients.some((client) => client.userName === userName);
 }
@@ -49,7 +52,7 @@ function isConnected(room: Room, userName: string): boolean {
  *
  * A name that already has a seat can only be taken again with the token that
  * was issued for it, so a refresh resumes the seat and nobody else can use the
- * name. A new name gets a new seat and a new token.
+ * name. A new name gets a new seat and a new token, unless the room is locked.
  */
 export function claimSeat(
   room: Room,
@@ -73,6 +76,12 @@ export function claimSeat(
 
     existing.lastSeenAt = now.toISOString();
     return { ok: true, member: existing, sessionToken, isNewSeat: false };
+  }
+
+  // The lock keeps new names out, even when a stale seat could be reused.
+  // Everyone who already has a seat can still come back, as above.
+  if (room.locked) {
+    return { ok: false, code: "room_locked", error: ROOM_LOCKED_MESSAGE };
   }
 
   if (room.members.length >= maxMembers) {
@@ -108,8 +117,17 @@ export function claimSeat(
   return { ok: true, member, sessionToken: token, isNewSeat: true };
 }
 
+/**
+ * Free a seat after an explicit leave. When the last seat goes, the lock goes
+ * with it: nobody would be left who could unlock the room. (A dropped
+ * connection keeps its seat, so it does not count.)
+ */
 export function releaseSeat(room: Room, userName: string): void {
   room.members = room.members.filter((member) => member.name !== userName);
+
+  if (room.members.length === 0) {
+    room.locked = false;
+  }
 }
 
 export function touchSeat(room: Room, userName: string, now = new Date()): void {

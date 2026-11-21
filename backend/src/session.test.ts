@@ -92,6 +92,59 @@ test("a full room reuses a stale offline seat but never a connected one", () => 
   );
 });
 
+test("a locked room refuses new names but admits members with their token", () => {
+  const room = createDefaultRoom();
+  const alice = claimSeat(room, "Alice", undefined);
+  assert.equal(alice.ok, true);
+  if (!alice.ok) return;
+
+  room.locked = true;
+
+  const stranger = claimSeat(room, "Mallory", undefined);
+  assert.equal(stranger.ok, false);
+  if (!stranger.ok) {
+    assert.equal(stranger.code, "room_locked");
+    assert.equal(stranger.error, "This room is locked. Ask a teammate inside to unlock it.");
+  }
+
+  // A seated name without its token is "taken", as when unlocked.
+  const noToken = claimSeat(room, "Alice", undefined);
+  assert.equal(noToken.ok, false);
+  if (!noToken.ok) assert.equal(noToken.code, "name_taken");
+
+  assert.equal(claimSeat(room, "Alice", alice.sessionToken).ok, true);
+  assert.deepEqual(room.members.map((member) => member.name), ["Alice"]);
+});
+
+test("a locked full room does not hand out a stale seat either", () => {
+  const room = createDefaultRoom();
+  const start = new Date("2026-01-01T00:00:00.000Z");
+  const later = new Date("2026-01-03T00:00:00.000Z");
+
+  claimSeat(room, "Old", undefined, { now: start, maxMembers: 1 });
+  room.locked = true;
+
+  const claim = claimSeat(room, "New", undefined, { now: later, maxMembers: 1 });
+  assert.equal(claim.ok, false);
+  if (!claim.ok) assert.equal(claim.code, "room_locked");
+  assert.deepEqual(room.members.map((member) => member.name), ["Old"]);
+});
+
+test("the lock clears when the last seat is released, not before", () => {
+  const room = createDefaultRoom();
+
+  claimSeat(room, "Alice", undefined);
+  claimSeat(room, "Bob", undefined);
+  room.locked = true;
+
+  releaseSeat(room, "Alice");
+  assert.equal(room.locked, true);
+
+  releaseSeat(room, "Bob");
+  assert.equal(room.locked, false);
+  assert.equal(claimSeat(room, "Mallory", undefined).ok, true);
+});
+
 test("members loaded from disk drop malformed and duplicate entries", () => {
   const members = sanitizeMembers([
     { name: "Alice", tokenHash: "h1", joinedAt: "t", lastSeenAt: "t" },

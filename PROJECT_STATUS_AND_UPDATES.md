@@ -9,7 +9,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | Area | State |
 | --- | --- |
 | Team codes and session tokens | Done. Names cannot be taken over; a refresh or reconnect resumes the seat. |
-| Server lock-down | Done. HTTP export needs a member token, import needs the controller, listing and deletion need an admin token; messages are validated and size-capped; joins and room creation are rate limited. |
+| Server lock-down | Done. HTTP export needs a member token, import needs the controller, listing, deletion and unlocking need an admin token; messages are validated and size-capped; joins and room creation are rate limited. |
 | Sync protocol | Done. Edits go to other members only, with per-connection acknowledgements so the typist's text is never rolled back. |
 | Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. |
 | Contest clock | Done. Any length from 1 minute to 30 days; any member can set, start, end and reset it. |
@@ -37,6 +37,7 @@ These are the things to check before relying on them:
 - No problem board. A list of problems with status and assignees was built and then removed (2026-11-14): without importing a contest it was a template to fill in by hand, and the team only needs an empty workspace. Rooms saved with a board still load; the board is dropped.
 - A new room is an empty workspace. Nothing is pre-created.
 - Any member may set, start, end and reset the contest clock. Only the controller touches the workspace.
+- Any member may lock a room against new names, and unlock it. The lock never removes anyone; members with a seat can always come back. It clears when the last member leaves, and the admin token can unlock a room whose members lost their seats.
 - Editing is paused while a client is disconnected, so nothing can be typed and then lost if control moved on.
 - Hosting: no spend for now. Own PC plus a free tunnel; a paid host is chosen later.
 - The extension stays outside the npm workspace (it has its own `package-lock.json`) because VS Code packaging does not handle hoisted dependencies.

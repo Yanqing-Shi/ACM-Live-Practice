@@ -122,6 +122,24 @@ export function RoomView({
     (member) => member.name === room.currentController && member.connected
   );
 
+  function leaveMessage(): string {
+    const passesControl = canControl && room.members.length > 1;
+    // Leaving gives the seat up, and a locked room takes no new seats. The
+    // lock only clears by itself once nobody else has a seat.
+    const lockedOut =
+      room.locked === true && room.memberStates.some((member) => member.name !== userName);
+
+    if (lockedOut) {
+      return `${
+        passesControl ? "Control passes to a teammate and your name is freed." : "Your name is freed."
+      } The room is locked, so you cannot join it again, under any name, until a teammate inside unlocks it.`;
+    }
+
+    return passesControl
+      ? "Control passes to a teammate and your name is freed. The room and its files stay for the rest of the team."
+      : "Your name is freed. The room and its files are kept, and you can come back with the same team code.";
+  }
+
   return (
     <div className="room">
       <TopBar
@@ -134,10 +152,13 @@ export function RoomView({
         contest={room.contest}
         serverTimeOffsetMs={state.serverTimeOffsetMs}
         canGiveControl={canControl && connection.can("handoff")}
+        locked={room.locked === true}
+        canLock={connection.can("lock")}
         send={send}
         onRequestControl={() => send({ type: "request_control" })}
         // `send` delivers what was just typed before the hand-over.
         onGiveControl={(name) => send({ type: "give_control", targetUserName: name })}
+        onToggleLock={() => send({ type: "set_room_lock", locked: room.locked !== true })}
         onExportZip={() => runExport(() => downloadWorkspaceZip(roomId, sessionToken))}
         onExportSnapshot={() => runExport(() => downloadSnapshot(roomId, sessionToken))}
         onImportSnapshot={() => fileInput.current?.click()}
@@ -356,11 +377,7 @@ export function RoomView({
       {dialog?.kind === "leave" ? (
         <ConfirmDialog
           title="Leave the room?"
-          message={
-            canControl && room.members.length > 1
-              ? "Control passes to a teammate and your name is freed. The room and its files stay for the rest of the team."
-              : "Your name is freed. The room and its files are kept, and you can come back with the same team code."
-          }
+          message={leaveMessage()}
           confirmLabel="Leave room"
           onCancel={() => setDialog(null)}
           onConfirm={() => {

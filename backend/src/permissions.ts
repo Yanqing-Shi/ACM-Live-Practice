@@ -58,6 +58,9 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
   contest_start: MEMBER,
   contest_end: MEMBER,
   contest_reset: MEMBER,
+  // Who may join concerns the whole team, like the clock: any member may
+  // lock the room or unlock it.
+  set_room_lock: MEMBER,
 };
 
 export type PermissionResult =

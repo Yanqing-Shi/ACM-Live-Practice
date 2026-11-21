@@ -41,9 +41,19 @@ export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): Room
   items.push(
     { label: "$(terminal) Edit program input", run: "icpcLive.editInput" },
     { label: "$(watch) Contest clock…", run: "icpcLive.clockMenu" },
-    { label: "$(link) Copy invite link", run: "icpcLive.copyInvite" },
-    { label: "$(sign-out) Leave room", run: "icpcLive.leaveRoom" }
+    { label: "$(link) Copy invite link", run: "icpcLive.copyInvite" }
   );
+
+  // Any member may lock the room or unlock it, like the clock.
+  if (me.can("lock")) {
+    items.push(
+      state.locked
+        ? { label: "$(unlock) Unlock room", description: "let new people join again", run: "icpcLive.unlockRoom" }
+        : { label: "$(lock) Lock room", description: "keep new people out", run: "icpcLive.lockRoom" }
+    );
+  }
+
+  items.push({ label: "$(sign-out) Leave room", run: "icpcLive.leaveRoom" });
 
   return items;
 }

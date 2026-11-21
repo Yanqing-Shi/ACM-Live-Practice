@@ -495,6 +495,11 @@ describe("room state reducer", () => {
     expect(state.remoteRevs["main.cpp"]).toBe((joined.remoteRevs["main.cpp"] || 0) + 1);
   });
 
+  test("the room lock comes with each update; servers without it send none", () => {
+    expect(applyServerMessage(joined, roomState({ locked: true }), 0, editContext()).room?.locked).toBe(true);
+    expect(joined.room?.locked).toBe(undefined);
+  });
+
   test("typing locally never counts as a server revision", () => {
     const typed = applyLocalFileEdit(joined, "main.cpp", "typed here");
 

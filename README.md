@@ -13,6 +13,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it.
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
+- **Room lock.** Once the team is in, any member can lock the room from the room menu, so a leaked code lets nobody new in. Members who already have a seat can still come back; nobody inside is removed. The lock clears when the last member leaves.
 - **Export.** Download the workspace as a ZIP, or a JSON snapshot that can be imported again.
 
 Problem statements and judging stay on Codeforces, QOJ, or wherever the contest lives. This app does not know about problems and does not judge submissions.
@@ -58,7 +59,7 @@ The extension has its own dependencies: run `npm ci --prefix vscode-extension` o
 | Web | `web/src/lib/lib.test.ts` | File tree, permissions, room state merging, contest clock, session storage |
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
 | Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room |
-| End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, contest clock, file tree, refresh, typing under load, server restart |
+| End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, contest clock, room lock, file tree, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container. |
 
 ## Layout
@@ -93,8 +94,20 @@ All settings are environment variables read by the backend.
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |
 | `TRUST_PROXY` | off | Set to `1` behind a reverse proxy or tunnel so rate limits see client addresses |
-| `ADMIN_TOKEN` | unset | Enables `GET /rooms` and `DELETE /rooms/:id` for requests carrying this bearer token |
+| `ADMIN_TOKEN` | unset | Enables the admin routes below for requests carrying this bearer token |
 | `CORS_ALLOWED_ORIGINS` | none | Extra browser origins allowed to call the HTTP API |
+
+Admin routes, with `Authorization: Bearer <ADMIN_TOKEN>` (without the token they answer 404):
+
+| Route | What it does |
+| --- | --- |
+| `GET /rooms` | Lists loaded and saved rooms |
+| `DELETE /rooms/:id` | Deletes a saved room nobody is in |
+| `POST /rooms/:id/unlock` | Unlocks a locked room, loaded or saved, for example when its members cleared their browsers and lost their seats. Accepts the code as typed (`abc-def`). |
+
+```sh
+curl -X POST -H "Authorization: Bearer $ADMIN_TOKEN" https://your-host/rooms/ABCDEF/unlock
+```
 
 ## VS Code extension
 

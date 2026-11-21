@@ -55,6 +55,8 @@ test("client messages with wrong field types are rejected", () => {
     { type: "update_stdin_mode", stdinMode: "socket" },
     { type: "approve_control" },
     { type: "give_control", targetUserName: 5 },
+    { type: "set_room_lock" },
+    { type: "set_room_lock", locked: "true" },
     { type: "problem_update", label: "A", patch: { status: "solved" } },
     { type: "contest_configure" },
     { type: "contest_configure", durationMinutes: "300" },
@@ -76,6 +78,8 @@ test("well-formed client messages are accepted", () => {
     { type: "create_file", path: "A/main.cpp", content: "int main(){}" },
     { type: "run_code" },
     { type: "give_control", targetUserName: "Bob" },
+    { type: "set_room_lock", locked: true },
+    { type: "set_room_lock", locked: false },
     { type: "contest_start" },
     { type: "contest_configure", durationMinutes: 150 },
   ];

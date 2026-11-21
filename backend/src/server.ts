@@ -19,7 +19,10 @@ import { getDefaultExecutor } from "./sandbox";
 import type { Room } from "./types";
 
 export type IcpcServerOptions = {
-  /** Enables `GET /rooms` and `DELETE /rooms/:id` for holders of this token. */
+  /**
+   * Enables `GET /rooms`, `DELETE /rooms/:id` and `POST /rooms/:id/unlock`
+   * for holders of this token.
+   */
   adminToken?: string;
   /** Set when a reverse proxy sits in front, so rate limits see client IPs. */
   trustProxy?: boolean;

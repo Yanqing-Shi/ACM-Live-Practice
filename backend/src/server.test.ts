@@ -521,6 +521,101 @@ test("any member can set and run the contest clock", async () => {
   });
 });
 
+const LOCKED_MESSAGE = "This room is locked. Ask a teammate inside to unlock it.";
+
+test("any member can lock the room: new names are refused, seated members come back", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+
+    assert.equal(alice.state.locked, false);
+
+    // Bob does not hold control: the lock belongs to everyone, like the clock.
+    bob.client.send({ type: "set_room_lock", locked: true });
+    await alice.client.state((state) => state.locked === true);
+
+    // A client that knows the feature is told exactly why...
+    const modern = await connect();
+
+    modern.send({ type: "join_room", roomId, userName: "Mallory", caps: ["lock"] });
+
+    const refusal = await modern.error();
+
+    assert.equal(refusal.code, "room_locked");
+    assert.equal(refusal.message, LOCKED_MESSAGE);
+
+    // ...and one that announces nothing gets the same text under a code that
+    // older extension builds treat as final.
+    const legacy = await connect();
+
+    legacy.send({ type: "join_room", roomId, userName: "Mallory" });
+
+    const legacyRefusal = await legacy.error();
+
+    assert.equal(legacyRefusal.code, "room_full");
+    assert.equal(legacyRefusal.message, LOCKED_MESSAGE);
+
+    // A seated name without its token is still just taken.
+    legacy.send({ type: "join_room", roomId, userName: "Bob" });
+    assert.equal((await legacy.error()).code, "name_taken");
+
+    // Members with a seat come back with their token while it is locked.
+    bob.client.socket.terminate();
+    await alice.client.state((state) => !state.members.includes("Bob"));
+
+    const back = await join(roomId, "Bob", bob.token);
+
+    assert.equal(back.state.locked, true);
+    assert.deepEqual(back.state.members, ["Alice", "Bob"]);
+
+    alice.client.send({ type: "set_room_lock", locked: "yes" });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+
+    alice.client.send({ type: "set_room_lock", locked: false });
+    await back.client.state((state) => state.locked === false);
+
+    const mallory = await join(roomId, "Mallory");
+
+    assert.deepEqual(mallory.state.members, ["Alice", "Bob", "Mallory"]);
+  });
+});
+
+test("the lock clears when the last seat is given up, not when members only drop", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+
+    alice.client.send({ type: "set_room_lock", locked: true });
+    await bob.client.state((state) => state.locked === true);
+
+    // Bob's connection drops, so his seat stays; Alice leaves for good. The
+    // room empties and is saved, still locked.
+    bob.client.socket.terminate();
+    await alice.client.state((state) => !state.members.includes("Bob"));
+    alice.client.send({ type: "leave_room" });
+    await alice.client.closed;
+
+    const stranger = await connect();
+
+    stranger.send({ type: "join_room", roomId, userName: "Mallory" });
+    assert.equal((await stranger.error()).code, "room_full");
+
+    // Bob comes back with his token and then leaves too: nobody holds a seat,
+    // so nobody could unlock the room any more, and the lock is gone.
+    const back = await join(roomId, "Bob", bob.token);
+
+    assert.equal(back.state.locked, true);
+    back.client.send({ type: "leave_room" });
+    await back.client.closed;
+
+    const mallory = await join(roomId, "Mallory");
+
+    assert.equal(mallory.state.locked, false);
+  });
+});
+
 test("the handshake: clients may announce features; old and new clients both join", async () => {
   await withServer({}, async ({ connect, createRoom, join }) => {
     const roomId = await createRoom();
@@ -737,6 +832,80 @@ test("room listing and deletion exist only for the admin token", async () => {
     }
 
     assert.equal(status, 200);
+  });
+});
+
+test("the admin token unlocks a room, whether it is loaded or only saved", async () => {
+  await withServer({ adminToken: "admin-secret" }, async ({ baseUrl, connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const admin = { Authorization: "Bearer admin-secret" };
+    const unlock = (room: string, headers: Record<string, string> = {}) =>
+      fetch(`${baseUrl}/rooms/${room}/unlock`, { method: "POST", headers });
+    const alice = await join(roomId, "Alice");
+
+    alice.client.send({ type: "set_room_lock", locked: true });
+    await alice.client.state((state) => state.locked === true);
+
+    assert.equal((await unlock(roomId)).status, 404);
+    assert.equal((await unlock(roomId, { Authorization: "Bearer nope" })).status, 404);
+
+    // A loaded room: the members see it unlocked at once.
+    const response = await unlock(roomId, admin);
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true, roomId, locked: false });
+    await alice.client.state((state) => state.locked === false);
+
+    // A saved room nobody is in, whose members lost their tokens.
+    alice.client.send({ type: "set_room_lock", locked: true });
+    await alice.client.state((state) => state.locked === true);
+    await alice.client.close();
+
+    let status = "";
+
+    for (let attempt = 0; attempt < 100 && status !== "saved"; attempt++) {
+      const rooms = (await (await fetch(`${baseUrl}/rooms`, { headers: admin })).json()) as Array<{
+        roomId: string;
+        status: string;
+      }>;
+
+      status = rooms.find((room) => room.roomId === roomId)?.status || "";
+      if (status !== "saved") await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    assert.equal(status, "saved");
+
+    const stranger = await connect();
+
+    stranger.send({ type: "join_room", roomId, userName: "Mallory" });
+    assert.equal((await stranger.error()).code, "room_full");
+
+    // The code may be given as people type it.
+    const typed = `${roomId.slice(0, 3)}-${roomId.slice(3)}`.toLowerCase();
+
+    assert.equal((await unlock(typed, admin)).status, 200);
+
+    const saved = JSON.parse(
+      fs.readFileSync(path.join(dataDir, "rooms", `${roomId}.json`), "utf8")
+    ) as { locked?: boolean };
+
+    assert.equal(saved.locked, false);
+
+    const mallory = await join(roomId, "Mallory");
+
+    assert.equal(mallory.state.locked, false);
+    assert.equal((await unlock("ZZZZZZ", admin)).status, 404);
+    assert.equal((await unlock("ab", admin)).status, 400);
+  });
+
+  await withServer({}, async ({ baseUrl, createRoom }) => {
+    const roomId = await createRoom();
+
+    // Without an admin token configured the route does not exist.
+    assert.equal(
+      (await fetch(`${baseUrl}/rooms/${roomId}/unlock`, { method: "POST" })).status,
+      404
+    );
   });
 });
 

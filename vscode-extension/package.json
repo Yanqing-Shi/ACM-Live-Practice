@@ -94,6 +94,18 @@
         "icon": "$(key)"
       },
       {
+        "command": "icpcLive.lockRoom",
+        "title": "Lock Room",
+        "category": "ICPC Live",
+        "icon": "$(lock)"
+      },
+      {
+        "command": "icpcLive.unlockRoom",
+        "title": "Unlock Room",
+        "category": "ICPC Live",
+        "icon": "$(unlock)"
+      },
+      {
         "command": "icpcLive.runCode",
         "title": "Run File",
         "category": "ICPC Live",
@@ -226,6 +238,14 @@
         {
           "command": "icpcLive.giveControl",
           "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.server.handoff"
+        },
+        {
+          "command": "icpcLive.lockRoom",
+          "when": "icpcLive.joined && icpcLive.server.lock && !icpcLive.locked"
+        },
+        {
+          "command": "icpcLive.unlockRoom",
+          "when": "icpcLive.joined && icpcLive.server.lock && icpcLive.locked"
         },
         {
           "command": "icpcLive.runCode",

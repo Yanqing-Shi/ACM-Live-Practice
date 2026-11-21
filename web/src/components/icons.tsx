@@ -91,6 +91,12 @@ export const KeyboardIcon = () => (
     <path d="M4 6.75h.01M6.67 6.75h.01M9.33 6.75h.01M12 6.75h.01M4.5 9.5h7" />
   </Icon>
 );
+export const LockIcon = () => (
+  <Icon size={14}>
+    <rect x="3.25" y="7" width="9.5" height="7" rx="1.5" />
+    <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+  </Icon>
+);
 export const CloseIcon = () => (
   <Icon>
     <path d="m4 4 8 8M12 4l-8 8" />

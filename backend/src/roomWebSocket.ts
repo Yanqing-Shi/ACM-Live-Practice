@@ -33,6 +33,7 @@ import { sendToRoom } from "./roomBroadcast";
 import { runCodeInRoom } from "./runner";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
 import type {
+  Capability,
   ClientMessage,
   ErrorCode,
   JoinRoomMessage,
@@ -71,6 +72,15 @@ type MessageOf<T extends ClientMessage["type"]> = Extract<
 >;
 
 const SESSION_REPLACED_CLOSE_CODE = 4001;
+
+/**
+ * The code for a refused join, as this connection understands it. Extension
+ * builds from before the lock treat only a few codes as final and wait out a
+ * timeout on any other, so they get the lock's message as "room_full".
+ */
+function joinRefusalCode(code: ErrorCode, caps: ReadonlySet<Capability>): ErrorCode {
+  return code === "room_locked" && !caps.has("lock") ? "room_full" : code;
+}
 
 export function registerRoomWebSocket(
   wss: WebSocketServer,
@@ -316,10 +326,11 @@ export function registerRoomWebSocket(
       return;
     }
 
+    const caps = readCapabilities(data.caps);
     const claim = claimSeat(room, userName, data.sessionToken);
 
     if (!claim.ok) {
-      sendError(socket, claim.error, claim.code);
+      sendError(socket, claim.error, joinRefusalCode(claim.code, caps));
       return;
     }
 
@@ -355,11 +366,7 @@ export function registerRoomWebSocket(
       transferControlFromAbsentController(room);
     }
 
-    const addResult = addClientToRoom(room, {
-      socket,
-      userName,
-      caps: readCapabilities(data.caps),
-    });
+    const addResult = addClientToRoom(room, { socket, userName, caps });
 
     if (!addResult.ok) {
       sendError(socket, addResult.error || "Could not join room", "name_taken");
@@ -685,6 +692,15 @@ export function registerRoomWebSocket(
 
     contest_reset(context) {
       finishAction(context, resetContest(context.room), "Could not reset contest");
+    },
+
+    set_room_lock(context, data) {
+      // Nobody inside is affected: the lock only refuses new names.
+      context.room.locked = data.locked;
+      log(
+        `[ROOM ${data.locked ? "LOCKED" : "UNLOCKED"}] ${context.roomId} by ${context.userName}`
+      );
+      broadcastRoomState(context.roomId);
     },
   };
 

@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test, { after } from "node:test";
+import type { Capability } from "../protocol";
 import { JoinError, RoomClient, type StateChange } from "../roomClient";
 import type { RoomIdentity } from "../sessionRegistry";
 
@@ -157,6 +158,38 @@ test("a refused join rejects with the server's reason", options, async () => {
       stranger.connect({ serverUrl: "http://127.0.0.1:1", roomId, userName: "X" }),
       JoinError
     );
+  });
+});
+
+test("a locked room refuses a new name at once, whatever the client announces", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
+    const roomId = await createRoom();
+    const alice = newClient();
+
+    await alice.connect({ serverUrl, roomId, userName: "Alice" });
+    await alice.request({ type: "set_room_lock", locked: true }, (state) => state.locked === true);
+
+    // Builds from before the lock treat only "room_full" of these as final,
+    // so that is what they get, with the same message, instead of a timeout.
+    const variants: Array<[Capability[], string]> = [
+      [["lock"], "room_locked"],
+      [[], "room_full"],
+    ];
+
+    for (const [capabilities, code] of variants) {
+      const stranger = new RoomClient({ tokens: memoryTokens(), capabilities, joinTimeoutMs: 30_000 });
+      const started = Date.now();
+
+      await assert.rejects(
+        stranger.connect({ serverUrl, roomId, userName: "Mallory" }),
+        (error: unknown) =>
+          error instanceof JoinError &&
+          error.code === code &&
+          error.message === "This room is locked. Ask a teammate inside to unlock it."
+      );
+      assert.ok(Date.now() - started < 5000, "refused at once, not after the join timeout");
+      assert.equal(stranger.status, "idle");
+    }
   });
 });
 

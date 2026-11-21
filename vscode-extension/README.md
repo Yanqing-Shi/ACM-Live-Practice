@@ -27,6 +27,7 @@ In the room window:
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
 | Invite teammates | **ICPC Live: Copy Invite Link**. They can join from a browser or from VS Code. |
+| Keep newcomers out | Click the status bar item for the room menu and choose **Lock room** (or **ICPC Live: Lock Room**). Nobody new can join with the code; teammates with a seat can still come back. **Room locked** in the Room view, or **Unlock room** in the same menu, opens it again. Any member can do both. |
 
 While you do not hold control, the room is read-only: VS Code greys out New File, New Folder, Rename and Delete in the Explorer and locks the editors, and the server refuses changes in any case.
 

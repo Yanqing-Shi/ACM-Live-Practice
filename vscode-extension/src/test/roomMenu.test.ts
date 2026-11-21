@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Capability, RoomStateMessage } from "../protocol";
-import { roomMenuItems, type RoomMenuViewer } from "../roomMenu";
+import { roomMenuItems, type RoomMenuItem, type RoomMenuViewer } from "../roomMenu";
 
 function state(overrides: Partial<RoomStateMessage> = {}): RoomStateMessage {
   return {
@@ -52,6 +52,29 @@ test("the controller can give control to each connected teammate", () => {
     items.find((item) => item.run === "give:Linus")?.label,
     "$(key) Give control to Linus"
   );
+});
+
+test("any member can lock the room from the menu, and unlock it once locked", () => {
+  // "icpcLive.lockRoom" or "icpcLive.unlockRoom".
+  const lockEntry = (items: RoomMenuItem[]) => items.find((item) => item.run.endsWith("lockRoom"));
+
+  assert.deepEqual(lockEntry(roomMenuItems(state(), viewer("Grace", ["lock"]))), {
+    label: "$(lock) Lock room",
+    description: "keep new people out",
+    run: "icpcLive.lockRoom",
+  });
+  assert.equal(
+    lockEntry(roomMenuItems(state({ locked: true }), viewer("Grace", ["lock"])))?.label,
+    "$(unlock) Unlock room"
+  );
+  assert.equal(
+    lockEntry(roomMenuItems(state({ locked: true }), viewer("Ada", ["lock"])))?.run,
+    "icpcLive.unlockRoom"
+  );
+  // A server without the feature gets no entry.
+  assert.equal(lockEntry(roomMenuItems(state(), viewer("Grace"))), undefined);
+  // Leaving stays the last entry.
+  assert.equal(roomMenuItems(state(), viewer("Grace", ["lock"])).at(-1)?.run, "icpcLive.leaveRoom");
 });
 
 test("without the server feature, or without control, nothing can be given", () => {

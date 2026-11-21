@@ -70,6 +70,11 @@ export type Room = {
   controlTimeline: ControlEvent[];
   auditEvents: AuditEvent[];
   contest: ContestState;
+  /**
+   * New names are refused while this is set; members with a seat can still
+   * come back. It clears when the last seat is released.
+   */
+  locked: boolean;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;
 };

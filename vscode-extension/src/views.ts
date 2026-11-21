@@ -99,6 +99,17 @@ export class RoomViewProvider extends RoomTree<vscode.TreeItem> {
         command: "icpcLive.copyInvite",
         tooltip: "Copy a link teammates can open to join this room",
       }),
+      ...(state.locked
+        ? [
+            item("Room locked", {
+              description: "nobody new can join · click to unlock",
+              icon: "lock",
+              command: "icpcLive.unlockRoom",
+              tooltip:
+                "The team code no longer lets anyone new in. Everyone with a seat can still come back. Any member can unlock it.",
+            }),
+          ]
+        : []),
       this.client.isController
         ? item("You have control", {
             description: this.client.canEdit ? "you can edit and run" : "paused · reconnecting",

@@ -179,6 +179,39 @@ test("snapshot restore sanitizes run history and ignores auditEvents", () => {
   assert.deepEqual(room.auditEvents, []);
 });
 
+test("the room lock travels in snapshots and room updates", () => {
+  const room = createDefaultRoom();
+
+  assert.equal(buildRoomStateMessage("lock-room", room).locked, false);
+
+  room.locked = true;
+  assert.equal(buildRoomStateMessage("lock-room", room).locked, true);
+
+  const snapshot = JSON.parse(JSON.stringify(buildRoomSnapshot("lock-room", room)));
+  const restored = createDefaultRoom();
+
+  assert.equal(snapshot.locked, true);
+  restoreRoomFromSnapshot(restored, snapshot);
+  assert.equal(restored.locked, true);
+});
+
+test("a snapshot from before the lock leaves the room's lock as it is", () => {
+  const oldSnapshot = { files: [{ path: "main.py", content: "print(1)\n" }], folders: [] };
+  const fresh = createDefaultRoom();
+  const locked = createDefaultRoom();
+
+  locked.locked = true;
+  restoreRoomFromSnapshot(fresh, oldSnapshot);
+  restoreRoomFromSnapshot(locked, oldSnapshot);
+
+  assert.equal(fresh.locked, false);
+  // Importing an old file must not open a locked room to anyone with the code.
+  assert.equal(locked.locked, true);
+
+  restoreRoomFromSnapshot(locked, { ...oldSnapshot, locked: false });
+  assert.equal(locked.locked, false);
+});
+
 test("persisted room saves and loads state without auditEvents", () => {
   const roomId = uniqueRoomId("persist");
   const room = createDefaultRoom();

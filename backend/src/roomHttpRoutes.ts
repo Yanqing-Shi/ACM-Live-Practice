@@ -24,7 +24,10 @@ export type RegisterRoomHttpRoutesOptions = {
   app: Express;
   rooms: Record<string, Room>;
   broadcastRoomState: (roomId: string) => void;
-  /** Enables the admin routes (`GET /rooms`, `DELETE /rooms/:id`) when set. */
+  /**
+   * Enables the admin routes (`GET /rooms`, `DELETE /rooms/:id`,
+   * `POST /rooms/:id/unlock`) when set.
+   */
   adminToken?: string;
   trustProxy?: boolean;
   createRoomLimiter?: RateLimiter;
@@ -265,6 +268,39 @@ export function registerRoomHttpRoutes({
       ok: true,
       roomId,
     });
+  });
+
+  // For a locked room whose members can no longer get in, for example after
+  // clearing their browsers: their seats' tokens are gone.
+  app.post("/rooms/:roomId/unlock", (req, res) => {
+    if (!requireAdmin(req, res)) return;
+
+    const rawRoomId = String(req.params.roomId || "");
+
+    if (roomIdCandidates(rawRoomId).length === 0) {
+      sendError(res, 400, "Invalid roomId");
+      return;
+    }
+
+    const resolved = resolveRoom(rawRoomId);
+
+    if (!resolved) {
+      sendError(res, 404, `Room "${rawRoomId}" not found`);
+      return;
+    }
+
+    const { roomId, room, online } = resolved;
+
+    room.locked = false;
+
+    if (online) {
+      flushRoomSave(roomId, room);
+      broadcastRoomState(roomId);
+    } else {
+      saveRoomToDisk(roomId, room);
+    }
+
+    res.json({ ok: true, roomId, locked: false });
   });
 
   app.get("/rooms/:roomId/snapshot", (req, res) => {

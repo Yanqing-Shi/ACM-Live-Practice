@@ -3,16 +3,19 @@ import { formatRoomCode, roomPath } from "../lib/validation";
 import type { ClientMessage, ContestState, MemberState } from "../protocol";
 import type { ConnectionPhase } from "../state/useRoomConnection";
 import { ContestClock } from "./ContestClock";
-import { CheckIcon, CopyIcon, KeyboardIcon, MoreIcon } from "./icons";
+import { CheckIcon, CopyIcon, KeyboardIcon, LockIcon, MoreIcon } from "./icons";
 
 function MenuButton({
   canImport,
+  lock,
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
   onLeave,
 }: {
   canImport: boolean;
+  /** Null when the server cannot lock rooms. */
+  lock: { locked: boolean; disabled: boolean; onToggle: () => void } | null;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
@@ -77,6 +80,14 @@ function MenuButton({
             title: canImport ? undefined : "Only the member with control can import",
           })}
           <hr />
+          {lock
+            ? item(lock.locked ? "Unlock room" : "Lock room", lock.onToggle, {
+                disabled: lock.disabled,
+                title: lock.locked
+                  ? "Let new people join with the team code again"
+                  : "Keep new people out. Everyone with a seat can still come back.",
+              })
+            : null}
           {item("Leave room", onLeave, { danger: true })}
         </div>
       ) : null}
@@ -94,9 +105,12 @@ export function TopBar({
   contest,
   serverTimeOffsetMs,
   canGiveControl,
+  locked,
+  canLock,
   send,
   onRequestControl,
   onGiveControl,
+  onToggleLock,
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
@@ -112,9 +126,14 @@ export function TopBar({
   serverTimeOffsetMs: number;
   /** This member holds control and the server can hand it over unasked. */
   canGiveControl: boolean;
+  /** New names are refused; members with a seat can still come back. */
+  locked: boolean;
+  /** The server can lock rooms. */
+  canLock: boolean;
   send: (message: ClientMessage) => void;
   onRequestControl: () => void;
   onGiveControl: (userName: string) => void;
+  onToggleLock: () => void;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
@@ -162,6 +181,16 @@ export function TopBar({
           {copied ? <CheckIcon /> : <CopyIcon />}
           <span className="room-code-hint">{copied ? "Link copied" : "Copy invite"}</span>
         </button>
+        {locked ? (
+          <span
+            className="chip locked"
+            data-testid="room-locked"
+            title="Nobody new can join with the team code. Everyone with a seat can still come back. Unlock it from the room menu."
+          >
+            <LockIcon />
+            Locked
+          </span>
+        ) : null}
       </div>
 
       <ContestClock
@@ -243,6 +272,11 @@ export function TopBar({
 
         <MenuButton
           canImport={hasControl}
+          lock={
+            canLock
+              ? { locked, disabled: phase !== "joined", onToggle: onToggleLock }
+              : null
+          }
           onExportZip={onExportZip}
           onExportSnapshot={onExportSnapshot}
           onImportSnapshot={onImportSnapshot}

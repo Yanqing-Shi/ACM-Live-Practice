@@ -32,6 +32,7 @@ export function createDefaultRoom(): Room {
     controlTimeline: [],
     auditEvents: [],
     contest: createDefaultContest(),
+    locked: false,
   };
 }
 

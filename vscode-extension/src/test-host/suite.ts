@@ -6,7 +6,13 @@ import * as assert from "assert";
 import * as vscode from "vscode";
 import WebSocket from "ws";
 import type { ExtensionApi } from "../extension";
-import type { ClientMessage, RoomStateMessage, RunResultMessage, ServerMessage } from "../protocol";
+import type {
+  ClientMessage,
+  ErrorMessage,
+  RoomStateMessage,
+  RunResultMessage,
+  ServerMessage,
+} from "../protocol";
 import { inputUri, roomUri } from "../roomFileSystemProvider";
 import { seatFolderName } from "../roomUris";
 
@@ -101,6 +107,31 @@ class Teammate {
 
   close(): void {
     this.socket?.terminate();
+  }
+}
+
+/** Try to join as someone new, announcing nothing, and return the refusal. */
+async function refusedJoin(name: string): Promise<ErrorMessage> {
+  const socket = new WebSocket(identity.serverUrl.replace(/^http/, "ws"));
+  let refusal: ErrorMessage | undefined;
+
+  socket.on("message", (raw) => {
+    const message = JSON.parse(raw.toString()) as ServerMessage;
+
+    if (message.type === "error") refusal = message;
+  });
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    });
+    socket.send(
+      JSON.stringify({ type: "join_room", roomId: identity.roomId, userName: name } satisfies ClientMessage)
+    );
+    return await until("the join to be refused", () => refusal);
+  } finally {
+    socket.terminate();
   }
 }
 
@@ -340,6 +371,27 @@ export async function run(): Promise<void> {
     assert.equal(bob.content("run.py")?.startsWith("# yours now\n"), true, "nothing typed is lost");
     await until("the document to be clean after giving control", () => !runDocument.isDirty);
     step("giving control to a teammate unasked first delivers and saves what was typed");
+
+    // --- Locking the room ---------------------------------------------------------------------
+    assert.equal(client.can("lock"), true, "the server can lock rooms");
+    // Alice no longer holds control: any member may lock the room.
+    await vscode.commands.executeCommand("icpcLive.lockRoom");
+    await until("the room to be locked for everyone", () =>
+      client.state?.locked === true && bob.state?.locked === true
+    );
+
+    // Someone new with the code is turned away at once, with the reason. A
+    // client that announces nothing, like an older extension, gets "room_full".
+    const refusal = await refusedJoin("Mallory");
+
+    assert.equal(refusal.code, "room_full");
+    assert.equal(refusal.message, "This room is locked. Ask a teammate inside to unlock it.");
+
+    await vscode.commands.executeCommand("icpcLive.unlockRoom");
+    await until("the room to be unlocked for everyone", () =>
+      client.state?.locked === false && bob.state?.locked === false
+    );
+    step("any member can lock the room against new names and unlock it again");
 
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {

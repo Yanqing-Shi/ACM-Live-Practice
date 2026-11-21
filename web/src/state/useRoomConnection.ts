@@ -57,6 +57,7 @@ const SESSION_REPLACED_CLOSE_CODE = 4001;
 const FATAL_JOIN_CODES: ReadonlySet<ErrorCode> = new Set([
   "room_not_found",
   "room_full",
+  "room_locked",
   "name_taken",
   "invalid_message",
 ]);

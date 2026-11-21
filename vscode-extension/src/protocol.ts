@@ -39,8 +39,10 @@ export type ContestState = {
  *
  * - "handoff": the controller can give control to a teammate who has not
  *   asked for it (`give_control`).
+ * - "lock": any member can lock the room against new names
+ *   (`set_room_lock`, `room_state.locked`, error code `room_locked`).
  */
-export type Capability = "handoff";
+export type Capability = "handoff" | "lock";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -171,6 +173,16 @@ export type ContestResetMessage = {
   type: "contest_reset";
 };
 
+/**
+ * Lock or unlock the room. While it is locked, only members who already
+ * have a seat (and its token) can join. Any member may send it. Send only
+ * when the server listed "lock".
+ */
+export type SetRoomLockMessage = {
+  type: "set_room_lock";
+  locked: boolean;
+};
+
 export type ClientMessage =
   | JoinRoomMessage
   | LeaveRoomMessage
@@ -190,7 +202,8 @@ export type ClientMessage =
   | ContestConfigureMessage
   | ContestStartMessage
   | ContestEndMessage
-  | ContestResetMessage;
+  | ContestResetMessage
+  | SetRoomLockMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> client
@@ -287,6 +300,11 @@ export type RoomStateMessage = {
   running: boolean;
   serverTime: string;
   /**
+   * Whether new names are refused. Members who have a seat can always come
+   * back. Older servers send none.
+   */
+  locked?: boolean;
+  /**
    * The highest edit `seq` from the receiving connection that this state
    * already includes. An editor that has sent newer edits knows the file
    * contents here are behind its own and must not replace them.
@@ -315,6 +333,11 @@ export type ErrorCode =
   | "already_joined"
   | "room_not_found"
   | "room_full"
+  /**
+   * A new name tried to join a locked room. Only for clients that announced
+   * "lock"; others get "room_full" with the same message.
+   */
+  | "room_locked"
   | "name_taken"
   | "rate_limited"
   | "not_controller"

@@ -164,7 +164,10 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
 
     for (const route of ["/", "/room/:roomId", "/r/:roomId"]) {
       app.get(route, (_req, res) => {
-        res.sendFile(frontend.entry);
+        // Relative to `root`, so a server installed under a hidden folder
+        // (any path segment starting with a dot) can still send the page:
+        // the dot-file check then only looks at "index.html".
+        res.sendFile(path.basename(frontend.entry), { root: frontend.dir });
       });
     }
   } else if (options.frontendDir !== null) {

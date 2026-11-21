@@ -709,6 +709,25 @@ test("room creation and join attempts are rate limited per address", async () =>
   );
 });
 
+test("the web app is served from any folder, even one inside a hidden folder", async () => {
+  const frontendDir = path.join(dataDir, ".hidden", "web-dist");
+
+  fs.mkdirSync(frontendDir, { recursive: true });
+  fs.writeFileSync(path.join(frontendDir, "index.html"), "<p>icpc-live-page</p>");
+  fs.writeFileSync(path.join(frontendDir, "app.js"), "console.log(1);");
+
+  await withServer({ frontendDir }, async ({ baseUrl }) => {
+    for (const route of ["/", "/r/ABCDEF", "/room/ABCDEF"]) {
+      const response = await fetch(`${baseUrl}${route}`);
+
+      assert.equal(response.status, 200, route);
+      assert.match(await response.text(), /icpc-live-page/, route);
+    }
+
+    assert.equal((await fetch(`${baseUrl}/app.js`)).status, 200);
+  });
+});
+
 test("cross-origin browsers get CORS headers only for listed origins", async () => {
   await withServer(
     { corsAllowedOrigins: ["https://allowed.example"] },

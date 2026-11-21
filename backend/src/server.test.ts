@@ -300,6 +300,38 @@ test("control moves on when the controller stays away past the grace period", as
   });
 });
 
+test("when the last member drops out, the timeline says nobody holds control", async () => {
+  await withServer({ controllerGraceMs: 60_000 }, async ({ icpc, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+
+    alice.client.socket.terminate();
+
+    // The room is unloaded as soon as the server notices the closed socket.
+    for (let attempt = 0; attempt < 200 && icpc.rooms[roomId]; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    assert.equal(icpc.rooms[roomId], undefined);
+
+    const back = await join(roomId, "Alice", alice.token);
+
+    assert.deepEqual(
+      back.state.controlTimeline.map((event) => [
+        event.type,
+        event.previousController ?? null,
+        event.nextController,
+      ]),
+      [
+        ["assigned", null, "Alice"],
+        // Her keyboard time ends when the room closed, not when she came back.
+        ["auto_transferred", "Alice", null],
+        ["assigned", null, "Alice"],
+      ]
+    );
+  });
+});
+
 test("leaving frees the name and hands control over immediately", async () => {
   await withServer({ controllerGraceMs: 60_000 }, async ({ createRoom, join }) => {
     const roomId = await createRoom();

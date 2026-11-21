@@ -1,5 +1,4 @@
 import type { Express, Request, Response } from "express";
-import { appendAuditEvent } from "./events";
 import { createDefaultRoom } from "./roomActions";
 import {
   deleteRoomFromDisk,
@@ -327,11 +326,6 @@ export function registerRoomHttpRoutes({
 
     try {
       restoreRoomFromSnapshot(room, req.body);
-      appendAuditEvent(room, {
-        action: "snapshot_restored",
-        actor: userName,
-        target: roomId,
-      });
     } catch (error) {
       sendError(res, 400, error instanceof Error ? error.message : String(error));
       return;

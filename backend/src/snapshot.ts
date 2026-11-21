@@ -1,4 +1,5 @@
 import { sanitizeContest } from "./contestActions";
+import { recordControlHolder, sanitizeControlTimeline } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
 import { sanitizeRunExtras } from "./persistence";
 import { withUniqueRunIds } from "./runHistory";
@@ -176,7 +177,7 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
   }
   room.runHistory = sanitizeRunHistory(snapshot.runHistory);
   room.controlTimeline = Array.isArray(snapshot.controlTimeline)
-    ? (snapshot.controlTimeline.slice(-100) as Room["controlTimeline"])
+    ? sanitizeControlTimeline(snapshot.controlTimeline)
     : room.controlTimeline;
 
   if (requestedController && onlineUsers.has(requestedController)) {
@@ -191,4 +192,7 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
   room.controlRequests = readStringArray(snapshot.controlRequests).filter(
     (name) => onlineUsers.has(name) && name !== room.currentController
   );
+  // An imported timeline ends with whoever held control when it was
+  // exported; from now on it is this room's controller.
+  recordControlHolder(room, "Snapshot imported");
 }

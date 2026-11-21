@@ -60,14 +60,6 @@ test("workspace zip contains team files and metadata entries", () => {
       nextController: "Alice",
     },
   ];
-  room.auditEvents = [
-    {
-      id: "audit-1",
-      action: "file_updated",
-      createdAt: "2026-05-15T00:00:00.000Z",
-      actor: "Alice",
-    },
-  ];
 
   const zip = buildWorkspaceZip("room-test", room);
   const entries = readStoredZipEntries(zip);
@@ -92,9 +84,6 @@ test("workspace zip contains team files and metadata entries", () => {
   assert.equal(runHistory[0].stdinContent, "1 2\n");
   assert.equal(controlTimeline[0].type, "assigned");
   assert.equal(snapshot.activeFilePath, "A/main.cpp");
-  assert.equal(JSON.stringify(runHistory).includes("auditEvents"), false);
-  assert.equal(JSON.stringify(controlTimeline).includes("auditEvents"), false);
-  assert.equal(JSON.stringify(snapshot).includes("auditEvents"), false);
 });
 
 test("workspace zip for an empty workspace contains only export metadata", () => {

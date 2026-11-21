@@ -10,34 +10,6 @@ import type {
 
 export * from "./protocol";
 
-export type AuditEventAction =
-  | "member_joined"
-  | "member_left"
-  | "control_requested"
-  | "control_approved"
-  | "control_rejected"
-  | "control_auto_transferred"
-  | "file_updated"
-  | "file_switched"
-  | "file_created"
-  | "folder_created"
-  | "item_renamed"
-  | "item_deleted"
-  | "console_input_updated"
-  | "stdin_mode_updated"
-  | "run_started"
-  | "run_finished"
-  | "snapshot_restored";
-
-export type AuditEvent = {
-  id: string;
-  action: AuditEventAction;
-  createdAt: string;
-  actor: string;
-  target?: string;
-  detail?: string;
-};
-
 export type ClientInfo = {
   socket: WebSocket;
   userName: string;
@@ -66,8 +38,8 @@ export type Room = {
   consoleInput: string;
   stdinMode: StdinMode;
   runHistory: RunRecord[];
+  /** Who held control and when, oldest first; the latest 1,000 events. */
   controlTimeline: ControlEvent[];
-  auditEvents: AuditEvent[];
   contest: ContestState;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;

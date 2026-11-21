@@ -1,12 +1,13 @@
 import fs from "fs";
 import path from "path";
 import { sanitizeContest } from "./contestActions";
+import { recordControlHolder, sanitizeControlTimeline } from "./events";
 import { createDefaultRoom } from "./roomActions";
 import { withUniqueRunIds } from "./runHistory";
 import { sanitizeMembers } from "./session";
 import type { Room, RunRecord, RunStatus } from "./types";
 
-type PersistedRoom = Omit<Room, "clients" | "auditEvents" | "runInProgress"> & {
+type PersistedRoom = Omit<Room, "clients" | "runInProgress"> & {
   savedAt: string;
 };
 
@@ -149,34 +150,19 @@ function sanitizeRunHistory(value: unknown): RunRecord[] {
   return withUniqueRunIds(records);
 }
 
-export function clearPersistedAuditEvents(): void {
-  if (!fs.existsSync(getRoomsDataDir())) {
-    return;
-  }
+/**
+ * When the room was last known to be in the state its file describes: the
+ * save time, but never before its latest control event.
+ */
+function lastKnownTime(savedAt: unknown, room: Room): Date {
+  const times = [typeof savedAt === "string" ? Date.parse(savedAt) : NaN];
+  const lastEvent = room.controlTimeline[room.controlTimeline.length - 1];
 
-  for (const entry of fs.readdirSync(getRoomsDataDir(), { withFileTypes: true })) {
-    if (!entry.isFile() || !entry.name.endsWith(".json")) {
-      continue;
-    }
+  if (lastEvent) times.push(Date.parse(lastEvent.createdAt));
 
-    const filePath = path.join(getRoomsDataDir(), entry.name);
+  const known = times.filter((time) => !Number.isNaN(time));
 
-    try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<
-        string,
-        unknown
-      >;
-
-      if (!Object.prototype.hasOwnProperty.call(parsed, "auditEvents")) {
-        continue;
-      }
-
-      delete parsed.auditEvents;
-      writeFileAtomic(filePath, JSON.stringify(parsed, null, 2));
-    } catch {
-      continue;
-    }
-  }
+  return known.length > 0 ? new Date(Math.max(...known)) : new Date();
 }
 
 export function saveRoomToDisk(roomId: string, room: Room): void {
@@ -270,17 +256,19 @@ export function loadRoomFromDisk(roomId: string): Room | null {
     typeof parsed.consoleInput === "string" ? parsed.consoleInput : "";
   room.stdinMode = parsed.stdinMode === "file" ? "file" : "console";
   room.runHistory = sanitizeRunHistory(parsed.runHistory);
-  room.controlTimeline = Array.isArray(parsed.controlTimeline)
-    ? parsed.controlTimeline
-    : [];
-  room.auditEvents = [];
+  room.controlTimeline = sanitizeControlTimeline(parsed.controlTimeline);
 
   if (!room.files.some((file) => file.path === room.activeFilePath)) {
     room.activeFilePath = room.files[0]?.path || "";
   }
 
+  // Control is never restored: the first member back takes it. A timeline
+  // that still ends with someone holding control was saved by a server that
+  // stopped with the room open (or, before this was recorded, that closed
+  // it), so that member's keyboard time ends when the file was saved.
   room.currentController = null;
   room.controlRequests = [];
+  recordControlHolder(room, "The room was closed", lastKnownTime(parsed.savedAt, room));
 
   return room;
 }

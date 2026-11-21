@@ -7,7 +7,7 @@ import {
   startContest,
 } from "./contestActions";
 import { describeClient, readCapabilities, SERVER_CAPABILITIES } from "./capabilities";
-import { appendAuditEvent } from "./events";
+import { recordControlHolder } from "./events";
 import { ROOM_LIMITS } from "./limits";
 import { flushRoomSave, loadRoomFromDisk, queueRoomSave } from "./persistence";
 import { checkMessagePermission } from "./permissions";
@@ -126,6 +126,9 @@ export function registerRoomWebSocket(
     cancelGraceTimer(roomId);
     room.currentController = null;
     room.controlRequests = [];
+    // A controller who dropped out keeps the keyboard on paper until this is
+    // recorded; the review counts their time up to now.
+    recordControlHolder(room, "Everyone left; the room was closed");
     flushRoomSave(roomId, room);
     delete rooms[roomId];
     log(`[ROOM UNLOADED] ${roomId}`);
@@ -447,15 +450,7 @@ export function registerRoomWebSocket(
       room.consoleInput = data.consoleInput;
     }
 
-    const runTarget = room.activeFilePath;
-
     room.runInProgress = true;
-    appendAuditEvent(room, {
-      action: "run_started",
-      actor: userName,
-      target: runTarget,
-      detail: `stdinMode=${room.stdinMode}`,
-    });
     broadcastRoomState(roomId);
 
     try {
@@ -463,12 +458,6 @@ export function registerRoomWebSocket(
         sendToRoom(room, message);
       });
 
-      appendAuditEvent(room, {
-        action: "run_finished",
-        actor: userName,
-        target: runTarget,
-        detail: runResult.timedOut ? "timeout" : `exitCode=${runResult.exitCode}`,
-      });
       sendToRoom(room, runResult);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -482,12 +471,6 @@ export function registerRoomWebSocket(
         timedOut: false,
         runner: userName,
         status: "system_error",
-      });
-      appendAuditEvent(room, {
-        action: "run_finished",
-        actor: userName,
-        target: runTarget,
-        detail: `system error: ${message}`,
       });
     } finally {
       room.runInProgress = false;
@@ -580,79 +563,39 @@ export function registerRoomWebSocket(
 
     update_stdin_mode(context, data) {
       context.room.stdinMode = data.stdinMode;
-      appendAuditEvent(context.room, {
-        action: "stdin_mode_updated",
-        actor: context.userName,
-        target: data.stdinMode,
-      });
       broadcastRoomState(context.roomId);
     },
 
     switch_file(context, data) {
-      const result = switchActiveFile(context.room, data.path);
-
-      if (finishAction(context, result, "Could not switch file")) {
-        appendAuditEvent(context.room, {
-          action: "file_switched",
-          actor: context.userName,
-          target: data.path,
-        });
-      }
+      finishAction(context, switchActiveFile(context.room, data.path), "Could not switch file");
     },
 
     create_folder(context, data) {
-      const result = createFolder(context.room, data.path);
-
-      if (finishAction(context, result, "Could not create folder")) {
-        appendAuditEvent(context.room, {
-          action: "folder_created",
-          actor: context.userName,
-          target: data.path,
-        });
-      }
+      finishAction(context, createFolder(context.room, data.path), "Could not create folder");
     },
 
     create_file(context, data) {
-      const result = createFile(context.room, data.path, data.content ?? "");
-
-      if (finishAction(context, result, "Could not create file")) {
-        appendAuditEvent(context.room, {
-          action: "file_created",
-          actor: context.userName,
-          target: data.path,
-        });
-      }
+      finishAction(
+        context,
+        createFile(context.room, data.path, data.content ?? ""),
+        "Could not create file"
+      );
     },
 
     rename_item(context, data) {
-      const result = renameItem(
-        context.room,
-        data.itemType,
-        data.oldPath,
-        data.newPath
+      finishAction(
+        context,
+        renameItem(context.room, data.itemType, data.oldPath, data.newPath),
+        "Could not rename item"
       );
-
-      if (finishAction(context, result, "Could not rename item")) {
-        appendAuditEvent(context.room, {
-          action: "item_renamed",
-          actor: context.userName,
-          target: data.newPath,
-          detail: `${data.itemType}: ${data.oldPath} -> ${data.newPath}`,
-        });
-      }
     },
 
     delete_item(context, data) {
-      const result = deleteItem(context.room, data.itemType, data.path);
-
-      if (finishAction(context, result, "Could not delete item")) {
-        appendAuditEvent(context.room, {
-          action: "item_deleted",
-          actor: context.userName,
-          target: data.path,
-          detail: data.itemType,
-        });
-      }
+      finishAction(
+        context,
+        deleteItem(context.room, data.itemType, data.path),
+        "Could not delete item"
+      );
     },
 
     contest_configure(context, data) {

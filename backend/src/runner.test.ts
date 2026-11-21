@@ -35,7 +35,6 @@ function createRoom(
     stdinMode: options.stdinMode ?? "console",
     runHistory: [],
     controlTimeline: [],
-    auditEvents: [],
   };
 }
 

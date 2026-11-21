@@ -10,6 +10,12 @@ import type {
 } from "./types";
 
 /**
+ * Control events in a room update. The room keeps more, for the review;
+ * clients show recent activity.
+ */
+export const ROOM_STATE_CONTROL_EVENTS = 100;
+
+/**
  * How a room update lists the run history: full records, as every client
  * understands, or summaries for connections that announced "runs".
  */
@@ -58,7 +64,7 @@ export function buildRoomStateMessage(
     ...(shape === "summaries"
       ? { runHistory: [], runs: summarizeRuns(room.runHistory) }
       : { runHistory: room.runHistory }),
-    controlTimeline: room.controlTimeline,
+    controlTimeline: room.controlTimeline.slice(-ROOM_STATE_CONTROL_EVENTS),
     contest: room.contest,
     running: room.runInProgress === true,
     serverTime: new Date().toISOString(),

@@ -1,6 +1,6 @@
 import type { ClientInfo, Room } from "./types";
 import { createDefaultContest } from "./contestActions";
-import { appendAuditEvent, appendControlEvent } from "./events";
+import { appendControlEvent } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
 import {
   addParentFolders,
@@ -30,7 +30,6 @@ export function createDefaultRoom(): Room {
     stdinMode: "console",
     runHistory: [],
     controlTimeline: [],
-    auditEvents: [],
     contest: createDefaultContest(),
   };
 }
@@ -48,10 +47,6 @@ export function addClientToRoom(room: Room, client: ClientInfo): ActionResult {
   }
 
   room.clients.push(client);
-  appendAuditEvent(room, {
-    action: "member_joined",
-    actor: client.userName,
-  });
 
   if (room.currentController === null) {
     room.currentController = client.userName;
@@ -85,10 +80,6 @@ export function removeClientFromRoomState(
   room.controlRequests = room.controlRequests.filter(
     (name) => name !== removedUserName
   );
-  appendAuditEvent(room, {
-    action: "member_left",
-    actor: removedUserName,
-  });
 
   let newController = room.currentController;
   let controllerChanged = false;
@@ -104,12 +95,6 @@ export function removeClientFromRoomState(
       previousController: removedUserName,
       nextController: newController,
       note: "Previous controller left the room",
-    });
-    appendAuditEvent(room, {
-      action: "control_auto_transferred",
-      actor: "system",
-      target: newController || undefined,
-      detail: `Previous controller ${removedUserName} left`,
     });
   }
 
@@ -138,11 +123,6 @@ export function detachClient(
   room.controlRequests = room.controlRequests.filter(
     (name) => name !== removedUserName
   );
-  appendAuditEvent(room, {
-    action: "member_left",
-    actor: removedUserName,
-    detail: "disconnected",
-  });
 
   return {
     removedUserName,
@@ -180,12 +160,6 @@ export function transferControlFromAbsentController(
     nextController: newController,
     note,
   });
-  appendAuditEvent(room, {
-    action: "control_auto_transferred",
-    actor: "system",
-    target: newController || undefined,
-    detail: `Previous controller ${previousController} is gone`,
-  });
 
   return { controllerChanged: true, newController };
 }
@@ -206,11 +180,6 @@ export function requestControl(room: Room, userName: string): ActionResult {
       targetUserName: room.currentController || undefined,
       previousController: room.currentController,
       nextController: room.currentController,
-    });
-    appendAuditEvent(room, {
-      action: "control_requested",
-      actor: userName,
-      target: room.currentController || undefined,
     });
   }
 
@@ -259,11 +228,6 @@ export function approveControl(
     previousController,
     nextController: targetUserName,
   });
-  appendAuditEvent(room, {
-    action: "control_approved",
-    actor: currentUserName,
-    target: targetUserName,
-  });
 
   return { ok: true };
 }
@@ -293,11 +257,6 @@ export function rejectControl(
       targetUserName,
       previousController: room.currentController,
       nextController: room.currentController,
-    });
-    appendAuditEvent(room, {
-      action: "control_rejected",
-      actor: currentUserName,
-      target: targetUserName,
     });
   }
 

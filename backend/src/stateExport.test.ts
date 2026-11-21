@@ -4,8 +4,8 @@ import path from "path";
 import test from "node:test";
 import { WebSocket } from "ws";
 import { ROOM_LIMITS } from "./limits";
+import { appendControlEvent } from "./events";
 import {
-  clearPersistedAuditEvents,
   deleteRoomFromDisk,
   loadRoomFromDisk,
   saveRoomToDisk,
@@ -24,6 +24,7 @@ import {
 import type {
   Capability,
   ClientInfo,
+  ControlEvent,
   Room,
   RoomStateMessage,
   RunRecord,
@@ -63,11 +64,7 @@ function uniqueRoomId(label: string): string {
     .slice(2, 8)}`;
 }
 
-function assertNoAuditSurface(value: unknown): void {
-  assert.equal(JSON.stringify(value).includes("auditEvents"), false);
-}
-
-test("empty room snapshot remains valid and audit-free", () => {
+test("empty room snapshot remains valid", () => {
   const room = createDefaultRoom();
 
   const snapshot = buildRoomSnapshot("empty-room", room);
@@ -79,23 +76,37 @@ test("empty room snapshot remains valid and audit-free", () => {
   assert.equal(snapshot.stdinMode, "console");
   assert.deepEqual(snapshot.runHistory, []);
   assert.deepEqual(snapshot.controlTimeline, []);
-  assertNoAuditSurface(snapshot);
 });
 
-test("room_state message does not expose auditEvents", () => {
+/** `count` control events, a minute apart, alternating between two members. */
+function controlEvents(count: number): ControlEvent[] {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `control-${index}`,
+    type: "approved" as const,
+    createdAt: new Date(Date.parse("2026-11-21T08:00:00.000Z") + index * 60_000).toISOString(),
+    actor: index % 2 ? "Bob" : "Alice",
+    targetUserName: index % 2 ? "Alice" : "Bob",
+    previousController: index % 2 ? "Bob" : "Alice",
+    nextController: index % 2 ? "Alice" : "Bob",
+  }));
+}
+
+test("the room keeps 1,000 control events; room updates carry the latest 100", () => {
   const room = createDefaultRoom();
-  room.auditEvents = [
-    {
-      id: "audit-1",
-      action: "file_updated",
-      createdAt: "2026-05-15T00:00:00.000Z",
-      actor: "Alice",
-    },
-  ];
 
-  const roomState = buildRoomStateMessage("room-state-audit", room);
+  room.controlTimeline = controlEvents(999);
+  appendControlEvent(room, { type: "requested", actor: "Carol", nextController: "Alice" });
+  appendControlEvent(room, { type: "rejected", actor: "Alice", nextController: "Alice" });
 
-  assertNoAuditSurface(roomState);
+  assert.equal(room.controlTimeline.length, 1000);
+  assert.equal(room.controlTimeline[0].id, "control-1");
+  assert.equal(room.controlTimeline[999].type, "rejected");
+
+  const timeline = buildRoomStateMessage("timeline", room).controlTimeline;
+
+  assert.equal(timeline.length, 100);
+  assert.deepEqual(timeline, room.controlTimeline.slice(-100));
+  assert.equal(buildRoomSnapshot("timeline", room).controlTimeline.length, 1000);
 });
 
 /** A room update without the fields that differ between the two shapes. */
@@ -378,14 +389,6 @@ test("non-empty snapshot includes workspace state and control timeline only", ()
       nextController: "Alice",
     },
   ];
-  room.auditEvents = [
-    {
-      id: "audit-1",
-      action: "file_updated",
-      createdAt: "2026-05-15T00:00:00.000Z",
-      actor: "Alice",
-    },
-  ];
 
   const snapshot = buildRoomSnapshot("non-empty-room", room);
 
@@ -399,10 +402,9 @@ test("non-empty snapshot includes workspace state and control timeline only", ()
   assert.equal(snapshot.runHistory[0].stdinMode, "file");
   assert.equal(snapshot.runHistory[0].stdinContent, "from-file\n");
   assert.equal(snapshot.controlTimeline[0].type, "requested");
-  assertNoAuditSurface(snapshot);
 });
 
-test("snapshot restore sanitizes run history and ignores auditEvents", () => {
+test("snapshot restore sanitizes run history and timeline, and ignores unknown fields", () => {
   const room = createDefaultRoom();
 
   restoreRoomFromSnapshot(room, {
@@ -435,6 +437,8 @@ test("snapshot restore sanitizes run history and ignores auditEvents", () => {
         actor: "system",
         nextController: "Alice",
       },
+      "not an event",
+      { id: "no-time", type: "assigned", nextController: "Bob" },
     ],
     auditEvents: [{ id: "audit-legacy" }],
   });
@@ -444,8 +448,17 @@ test("snapshot restore sanitizes run history and ignores auditEvents", () => {
   assert.equal(room.stdinMode, "console");
   assert.equal(room.runHistory[0].stdinMode, "console");
   assert.equal(room.runHistory[0].stdinContent, "");
-  assert.equal(room.controlTimeline[0].id, "control-legacy");
-  assert.deepEqual(room.auditEvents, []);
+  assert.equal(Object.prototype.hasOwnProperty.call(room, "auditEvents"), false);
+  // Events without a time are dropped. Nobody is in this room, so the
+  // imported timeline ends by handing control from Alice to nobody.
+  assert.deepEqual(
+    room.controlTimeline.map((event) => [event.id, event.previousController, event.nextController]),
+    [
+      ["control-legacy", undefined, "Alice"],
+      [room.controlTimeline[1].id, "Alice", null],
+    ]
+  );
+  assert.equal(room.controlTimeline[1].note, "Snapshot imported");
 });
 
 test("restored and loaded run histories give every run its own id", () => {
@@ -480,7 +493,7 @@ test("restored and loaded run histories give every run its own id", () => {
   }
 });
 
-test("persisted room saves and loads state without auditEvents", () => {
+test("a persisted room saves and loads its state", () => {
   const roomId = uniqueRoomId("persist");
   const room = createDefaultRoom();
 
@@ -502,14 +515,7 @@ test("persisted room saves and loads state without auditEvents", () => {
         nextController: "Bob",
       },
     ];
-    room.auditEvents = [
-      {
-        id: "audit-1",
-        action: "file_updated",
-        createdAt: "2026-05-15T00:00:00.000Z",
-        actor: "Alice",
-      },
-    ];
+    room.currentController = "Bob";
 
     saveRoomToDisk(roomId, room);
 
@@ -523,10 +529,6 @@ test("persisted room saves and loads state without auditEvents", () => {
     assert.equal(persisted.stdinMode, "file");
     assert.deepEqual(persisted.runHistory, room.runHistory);
     assert.deepEqual(persisted.controlTimeline, room.controlTimeline);
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(persisted, "auditEvents"),
-      false
-    );
 
     const loaded = loadRoomFromDisk(roomId) as Room;
     assert.deepEqual(loaded.files, room.files);
@@ -535,15 +537,66 @@ test("persisted room saves and loads state without auditEvents", () => {
     assert.equal(loaded.consoleInput, "console value\n");
     assert.equal(loaded.stdinMode, "file");
     assert.equal(loaded.runHistory[0].stdinContent, "from-file\n");
-    assert.deepEqual(loaded.controlTimeline, room.controlTimeline);
-    assert.deepEqual(loaded.auditEvents, []);
+    // Bob held control when the file was saved by a server that then
+    // stopped: control is not restored, and his time ends at the save.
+    assert.equal(loaded.currentController, null);
+    assert.deepEqual(loaded.controlTimeline.slice(0, 1), room.controlTimeline);
+    assert.equal(loaded.controlTimeline.length, 2);
+    assert.deepEqual(
+      {
+        type: loaded.controlTimeline[1].type,
+        createdAt: loaded.controlTimeline[1].createdAt,
+        previousController: loaded.controlTimeline[1].previousController,
+        nextController: loaded.controlTimeline[1].nextController,
+      },
+      {
+        type: "auto_transferred",
+        createdAt: persisted.savedAt,
+        previousController: "Bob",
+        nextController: null,
+      }
+    );
+    // A file that ends with nobody in control gets no extra event.
+    saveRoomToDisk(roomId, loaded);
+    assert.equal((loadRoomFromDisk(roomId) as Room).controlTimeline.length, 2);
   } finally {
     deleteRoomFromDisk(roomId);
   }
 });
 
-test("persisted auditEvents are cleaned and loaded runtime auditEvents are empty", () => {
-  const roomId = uniqueRoomId("audit-cleanup");
+test("a timeline is kept up to 1,000 events through a save and a load", () => {
+  const roomId = uniqueRoomId("timeline");
+  const room = createDefaultRoom();
+
+  try {
+    room.controlTimeline = controlEvents(1000);
+    saveRoomToDisk(roomId, room);
+
+    const raw = JSON.parse(fs.readFileSync(roomFilePath(roomId), "utf8")) as {
+      controlTimeline: ControlEvent[];
+    };
+
+    assert.equal(raw.controlTimeline.length, 1000);
+
+    // A longer file, edited by hand or by an older server, is trimmed to the
+    // latest events. The last one hands control to Alice, so loading adds the
+    // closing event and the first kept event moves on by one.
+    raw.controlTimeline = controlEvents(1200);
+    fs.writeFileSync(roomFilePath(roomId), JSON.stringify(raw), "utf8");
+
+    const loaded = (loadRoomFromDisk(roomId) as Room).controlTimeline;
+
+    assert.equal(loaded.length, 1000);
+    assert.equal(loaded[0].id, "control-201");
+    assert.equal(loaded[998].id, "control-1199");
+    assert.equal(loaded[999].nextController, null);
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
+});
+
+test("a room file from an older server loads, and saving it drops what is no longer kept", () => {
+  const roomId = uniqueRoomId("legacy-file");
   const filePath = roomFilePath(roomId);
 
   try {
@@ -585,20 +638,18 @@ test("persisted auditEvents are cleaned and loaded runtime auditEvents are empty
       "utf8"
     );
 
-    clearPersistedAuditEvents();
-
-    const cleaned = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    assert.equal(
-      Object.prototype.hasOwnProperty.call(cleaned, "auditEvents"),
-      false
-    );
-
     const loaded = loadRoomFromDisk(roomId) as Room;
+
     assert.equal(loaded.runHistory[0].stdinContent, "");
-    assert.deepEqual(loaded.auditEvents, []);
+    assert.equal(loaded.currentController, null);
+    assert.deepEqual(loaded.controlRequests, []);
+    assert.equal(Object.prototype.hasOwnProperty.call(loaded, "auditEvents"), false);
+
+    saveRoomToDisk(roomId, loaded);
+
+    const saved = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+
+    assert.equal(Object.prototype.hasOwnProperty.call(saved, "auditEvents"), false);
   } finally {
     deleteRoomFromDisk(roomId);
   }

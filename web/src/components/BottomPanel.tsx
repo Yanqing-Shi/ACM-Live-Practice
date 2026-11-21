@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { ControlEvent, RunRecord, RunStatus, StdinMode } from "../protocol";
+import type { ControlEvent, FileItem, RunRecord, RunStatus, StdinMode, TestRun } from "../protocol";
 import type { RunOutput } from "../state/roomReducer";
+import { TestsPanel } from "./TestsPanel";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "Queued",
@@ -60,7 +61,7 @@ function formatEvent(event: ControlEvent): string {
   }
 }
 
-type Tab = "input" | "output" | "history" | "activity";
+type Tab = "input" | "output" | "tests" | "history" | "activity";
 
 export function BottomPanel({
   canControl,
@@ -72,6 +73,8 @@ export function BottomPanel({
   running,
   runHistory,
   controlTimeline,
+  testRun,
+  files,
   onConsoleInput,
   onStdinMode,
   onShowRecord,
@@ -87,6 +90,9 @@ export function BottomPanel({
   running: boolean;
   runHistory: RunRecord[];
   controlTimeline: ControlEvent[];
+  /** The room's latest test run. */
+  testRun: TestRun | undefined;
+  files: FileItem[];
   onConsoleInput: (value: string) => void;
   onStdinMode: (mode: StdinMode) => void;
   onShowRecord: (record: RunRecord) => void;
@@ -94,24 +100,44 @@ export function BottomPanel({
 }) {
   const [tab, setTab] = useState<Tab>("input");
   const lastOutputAt = useRef(output?.receivedAt ?? 0);
+  const lastTestRunId = useRef(testRun?.id);
+  const testsRunning = testRun?.state === "running";
 
-  // A new result is what people are waiting for: bring it to the front.
+  // A new result is what people are waiting for: bring it to the front. A
+  // test run's results have their own tab, unless it was refused outright.
   useEffect(() => {
     if (output && output.receivedAt !== lastOutputAt.current) {
       lastOutputAt.current = output.receivedAt;
-      setTab("output");
+
+      if (output.kind !== "tests" || output.status === "rejected") setTab("output");
     }
   }, [output]);
 
+  // Everyone watches a test run that starts. (A run that was already there
+  // when this member joined is not news.) Its state is not checked: a quick
+  // run may have started and ended by the time this renders.
+  useEffect(() => {
+    if (testRun && testRun.id !== lastTestRunId.current) {
+      lastTestRunId.current = testRun.id;
+      setTab("tests");
+    }
+  }, [testRun]);
+
   const history = runHistory.slice().reverse();
+  const testsLabel =
+    testRun && testRun.state === "finished" ? `Tests (${testRun.passed}/${testRun.total})` : "Tests";
 
   return (
-    <section className="panel bottom-panel" aria-label="Console">
+    <section
+      className={tab === "tests" ? "panel bottom-panel expanded" : "panel bottom-panel"}
+      aria-label="Console"
+    >
       <header className="tabs" role="tablist">
         {(
           [
             ["input", "Input"],
             ["output", "Output"],
+            ["tests", testsLabel],
             ["history", `History${history.length ? ` (${history.length})` : ""}`],
             ["activity", "Activity"],
           ] as const
@@ -125,7 +151,9 @@ export function BottomPanel({
             onClick={() => setTab(id)}
           >
             {label}
-            {id === "output" && running ? <span className="spinner" aria-label="running" /> : null}
+            {(id === "output" && running && !testsRunning) || (id === "tests" && testsRunning) ? (
+              <span className="spinner" aria-label="running" />
+            ) : null}
           </button>
         ))}
       </header>
@@ -199,6 +227,14 @@ export function BottomPanel({
         </div>
       ) : null}
 
+      {tab === "tests" ? (
+        <TestsPanel
+          run={testRun}
+          files={files}
+          waiting={testsRunning && output?.kind === "tests" && output.status === "queued"}
+        />
+      ) : null}
+
       {tab === "history" ? (
         <div className="tab-body history-tab" role="tabpanel">
           {history.length === 0 ? (
@@ -218,6 +254,11 @@ export function BottomPanel({
                     <span className="history-time">{formatTime(record.finishedAt)}</span>
                     <StatusBadge status={recordStatus(record)} />
                     <span className="history-file">{record.filePath}</span>
+                    {record.kind === "tests" ? (
+                      <span className="history-kind">
+                        tests{record.summary ? `: ${record.summary}` : ""}
+                      </span>
+                    ) : null}
                     <span className="muted">{record.runner}</span>
                   </button>
                   {canControl && record.stdinMode === "console" ? (

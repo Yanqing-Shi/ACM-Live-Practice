@@ -3,6 +3,8 @@ import type {
   RunResultMessage,
   RunStatus,
   ServerMessage,
+  TestCaseResultMessage,
+  TestRun,
 } from "../protocol";
 
 export type RunOutput = {
@@ -11,6 +13,8 @@ export type RunOutput = {
   runner: string;
   /** Local time the message arrived, used to key animations and focus. */
   receivedAt: number;
+  /** "tests" for the results of a test run, which have a tab of their own. */
+  kind?: "tests";
 };
 
 export type RoomClientState = {
@@ -70,6 +74,53 @@ function statusOf(message: RunResultMessage): RunStatus {
   return message.exitCode === 0 ? "ok" : "runtime_error";
 }
 
+function countPassed(run: TestRun): number {
+  return run.cases.filter((testCase) => testCase.verdict === "accepted").length;
+}
+
+/**
+ * The room's test run from a room update, keeping the tests this client got
+ * live: those carry the whole output, the room update a shortened copy.
+ */
+export function mergeTestRun(
+  local: TestRun | undefined,
+  incoming: TestRun | undefined
+): TestRun | undefined {
+  if (!incoming || !local || local.id !== incoming.id) return incoming;
+
+  const cases = incoming.cases.slice();
+
+  local.cases.forEach((testCase, index) => {
+    if (index <= cases.length) cases[index] = testCase;
+  });
+
+  const merged = { ...incoming, cases };
+
+  return { ...merged, passed: countPassed(merged) };
+}
+
+/** One finished test of the room's current run, in order. */
+function applyTestCase(state: RoomClientState, message: TestCaseResultMessage): RoomClientState {
+  const run = state.room?.testRun;
+
+  // A test of a run this client does not know, or out of order, waits for
+  // the next room update instead of leaving a gap.
+  if (!state.room || !run || run.id !== message.runId || message.index > run.cases.length) {
+    return state;
+  }
+
+  const cases = run.cases.slice();
+
+  cases[message.index] = message.case;
+
+  const next = { ...run, cases };
+
+  return {
+    ...state,
+    room: { ...state.room, testRun: { ...next, passed: countPassed(next) } },
+  };
+}
+
 function applyRoomState(
   state: RoomClientState,
   message: RoomStateMessage,
@@ -110,7 +161,13 @@ function applyRoomState(
     keepsLocalEdits && previous && context.consoleUnacked
       ? previous.consoleInput
       : message.consoleInput;
-  const room: RoomStateMessage = { ...message, files, consoleInput };
+  const testRun = mergeTestRun(previous?.testRun, message.testRun);
+  const room: RoomStateMessage = {
+    ...message,
+    files,
+    consoleInput,
+    ...(testRun ? { testRun } : {}),
+  };
 
   return {
     ...state,
@@ -160,8 +217,12 @@ export function applyServerMessage(
           status: statusOf(message),
           runner: message.runner,
           receivedAt,
+          ...(message.kind === "tests" ? { kind: "tests" as const } : {}),
         },
       };
+
+    case "test_case_result":
+      return applyTestCase(state, message);
 
     default:
       return state;

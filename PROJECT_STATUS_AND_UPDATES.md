@@ -11,7 +11,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | Team codes and session tokens | Done. Names cannot be taken over; a refresh or reconnect resumes the seat. |
 | Server lock-down | Done. HTTP export needs a member token, import needs the controller, listing and deletion need an admin token; messages are validated and size-capped; joins and room creation are rate limited. |
 | Sync protocol | Done. Edits go to other members only, with per-connection acknowledgements so the typist's text is never rolled back. |
-| Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. |
+| Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. Run tests shows every member a verdict per sample test, with expected and actual output side by side. |
 | Contest clock | Done. Any length from 1 minute to 30 days; any member can set, start, end and reset it. |
 | Runner | Reworked behind an executor interface with output caps, a run queue, and verdicts. Running unchanged code again reuses the compiled program (compile cache, per room); in the sandbox this waits for the container checks below. The image precompiles `bits/stdc++.h` for C++ compiles (not built yet, like the rest of the image). The server runs a folder's sample tests (`1.in` with `1.ans`) as one job: one build, a verdict and the first difference per test. |
 | Sandbox (nsjail) | **Written, not yet run.** See below. |

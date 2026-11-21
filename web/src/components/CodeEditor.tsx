@@ -1,16 +1,7 @@
 import * as monaco from "monaco-editor";
-import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import { useEffect, useRef } from "react";
 import { minimalEdit } from "../lib/textDiff";
-
-// Only syntax colouring is used, which needs just the base editor worker.
-self.MonacoEnvironment = {
-  getWorker: () => new EditorWorker(),
-};
-
-function prefersDark(): boolean {
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
+import { currentTheme, followColorScheme } from "./monacoSetup";
 
 type Props = {
   /** Workspace path of the file shown; the editor keeps one model per path. */
@@ -26,6 +17,7 @@ type Props = {
   readOnly: boolean;
   onChange: (path: string, content: string) => void;
   onRun: () => void;
+  onRunTests: () => void;
 };
 
 export default function CodeEditor({
@@ -36,6 +28,7 @@ export default function CodeEditor({
   readOnly,
   onChange,
   onRun,
+  onRunTests,
 }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<monaco.editor.IStandaloneCodeEditor | null>(null);
@@ -45,16 +38,16 @@ export default function CodeEditor({
   const applyingRemote = useRef(false);
   // The server revision each model was last brought up to date with.
   const appliedRevs = useRef(new Map<string, number>());
-  const latest = useRef({ onChange, onRun, readOnly });
+  const latest = useRef({ onChange, onRun, onRunTests, readOnly });
 
-  latest.current = { onChange, onRun, readOnly };
+  latest.current = { onChange, onRun, onRunTests, readOnly };
 
   useEffect(() => {
     if (!hostRef.current) return;
 
     const editor = monaco.editor.create(hostRef.current, {
       model: null,
-      theme: prefersDark() ? "vs-dark" : "vs",
+      theme: currentTheme(),
       automaticLayout: true,
       minimap: { enabled: false },
       fontSize: 14,
@@ -79,16 +72,16 @@ export default function CodeEditor({
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       latest.current.onRun();
     });
+    // Takes the place of Monaco's "insert line above" in this editor.
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
+      latest.current.onRunTests();
+    });
 
-    const scheme = window.matchMedia("(prefers-color-scheme: dark)");
-    const onSchemeChange = () => monaco.editor.setTheme(scheme.matches ? "vs-dark" : "vs");
-
-    scheme.addEventListener("change", onSchemeChange);
-
+    const stopFollowing = followColorScheme();
     const modelMap = models.current;
 
     return () => {
-      scheme.removeEventListener("change", onSchemeChange);
+      stopFollowing();
       changeListener.dispose();
       editor.dispose();
 

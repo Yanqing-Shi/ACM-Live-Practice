@@ -5,12 +5,13 @@ import {
   getActionAvailabilityState,
   getEditorDisplayState,
 } from "../lib/permissions";
+import { hasSampleTests, TEST_NAMING_HINT } from "../lib/sampleTests";
 import type { RoomStateMessage, RunRecord } from "../protocol";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
 import { ConfirmDialog } from "./Dialogs";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
-import { PlayIcon } from "./icons";
+import { PlayIcon, TestsIcon } from "./icons";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -51,6 +52,9 @@ export function RoomView({
   const following = canControl || display.path === room.activeFilePath;
   const canEdit = canControl && display.hasFile && display.path === room.activeFilePath;
   const canRun = !availability.runCodeDisabled && isRunnablePath(room.activeFilePath);
+  const serverRunsTests = connection.can("tests");
+  const hasTests = hasSampleTests(room.files, room.activeFilePath);
+  const canRunTests = canRun && serverRunsTests && hasTests;
 
   useEffect(() => {
     // Taking control means working in the shared active file again.
@@ -63,17 +67,43 @@ export function RoomView({
     send({ type: "run_code", activeFilePath: room.activeFilePath });
   }, [canRun, room.activeFilePath, send]);
 
+  const runTests = useCallback(() => {
+    if (!canRunTests) return;
+
+    send({ type: "run_tests", activeFilePath: room.activeFilePath });
+  }, [canRunTests, room.activeFilePath, send]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.defaultPrevented) {
         event.preventDefault();
-        run();
+
+        if (event.shiftKey) {
+          runTests();
+        } else {
+          run();
+        }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [run]);
+  }, [run, runTests]);
+
+  // Why Run tests is not available, or what it will do.
+  const runTestsTitle = canRunTests
+    ? `Run every test next to ${room.activeFilePath} (Ctrl+Shift+Enter). ${TEST_NAMING_HINT}`
+    : !serverRunsTests
+      ? "This server cannot run tests"
+      : !canControl
+        ? "Only the member with control can run tests"
+        : room.running
+          ? "A run is in progress"
+          : !isRunnablePath(room.activeFilePath)
+            ? `Open the solution (.cpp, .c, .py, .java or .kt) to run the tests next to it. ${TEST_NAMING_HINT}`
+            : !hasTests
+              ? `No tests next to ${room.activeFilePath} yet. ${TEST_NAMING_HINT}`
+              : "Not connected";
 
   function openFile(path: string) {
     if (canControl) {
@@ -239,7 +269,16 @@ export function RoomView({
                             : "Not connected"
                 }
               >
-                <PlayIcon /> {room.running ? "Running…" : "Run"}
+                <PlayIcon /> {room.running && room.testRun?.state !== "running" ? "Running…" : "Run"}
+              </button>
+              <button
+                type="button"
+                className="button small run-tests-button"
+                disabled={!canRunTests}
+                onClick={runTests}
+                title={runTestsTitle}
+              >
+                <TestsIcon /> {room.testRun?.state === "running" ? "Testing…" : "Run tests"}
               </button>
             </header>
 
@@ -254,6 +293,7 @@ export function RoomView({
                     readOnly={!canEdit}
                     onChange={connection.editFile}
                     onRun={run}
+                    onRunTests={runTests}
                   />
                 </Suspense>
               ) : (
@@ -291,6 +331,8 @@ export function RoomView({
             running={room.running}
             runHistory={room.runHistory}
             controlTimeline={room.controlTimeline}
+            testRun={room.testRun}
+            files={room.files}
             onConsoleInput={connection.setConsoleInput}
             onStdinMode={(stdinMode) => send({ type: "update_stdin_mode", stdinMode })}
             onShowRecord={showRecord}

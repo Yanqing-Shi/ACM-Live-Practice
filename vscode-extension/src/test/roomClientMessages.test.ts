@@ -57,6 +57,29 @@ test("error and invalid messages become displayable errors", () => {
   });
 });
 
+test("cursor and pointer messages are recognised", () => {
+  const cursor = {
+    type: "cursor_updated",
+    userName: "Ada",
+    path: "A/main.cpp",
+    selections: [{ anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 3 } }],
+  } as const;
+  const pointer = {
+    type: "pointed",
+    userName: "Grace",
+    path: "A/main.cpp",
+    startLine: 2,
+    endLine: 4,
+    ttlMs: 4000,
+  } as const;
+
+  assert.deepEqual(parseServerMessage(JSON.stringify(cursor)), { kind: "cursor", message: cursor });
+  assert.deepEqual(parseServerMessage(JSON.stringify(pointer)), {
+    kind: "pointed",
+    message: pointer,
+  });
+});
+
 test("unknown message types are ignored", () => {
   assert.deepEqual(parseServerMessage(JSON.stringify({ type: "future_message" })), {
     kind: "ignored",

@@ -31,7 +31,7 @@
         "icpcLive.followController": {
           "type": "boolean",
           "default": true,
-          "description": "While you do not hold control, open the file the controller switches to."
+          "description": "While you do not hold control, open the file the controller switches to and keep their cursor in view."
         }
       }
     },
@@ -114,6 +114,12 @@
         "command": "icpcLive.openRunOutput",
         "title": "Show Run Output",
         "category": "ICPC Live"
+      },
+      {
+        "command": "icpcLive.pointHere",
+        "title": "Point Here",
+        "category": "ICPC Live",
+        "icon": "$(location)"
       }
     ],
     "keybindings": [
@@ -236,6 +242,17 @@
         {
           "command": "icpcLive.requestControlButton",
           "when": "false"
+        },
+        {
+          "command": "icpcLive.pointHere",
+          "when": "icpcLive.joined && icpcLive.server.presence"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "icpcLive.pointHere",
+          "when": "resourceScheme == icpc-room && icpcLive.joined && icpcLive.server.presence",
+          "group": "navigation@100"
         }
       ],
       "editor/title/run": [

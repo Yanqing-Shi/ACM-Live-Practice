@@ -1,5 +1,7 @@
 import type {
+  CursorUpdatedMessage,
   FileItem,
+  PointedMessage,
   RoomStateMessage,
   RunResultMessage,
   ServerMessage,
@@ -12,6 +14,8 @@ export type ServerMessageEffect =
   | { kind: "file_updated"; path: string; content: string }
   | { kind: "console_input"; consoleInput: string }
   | { kind: "run"; result: RunResultMessage }
+  | { kind: "cursor"; message: CursorUpdatedMessage }
+  | { kind: "pointed"; message: PointedMessage }
   | { kind: "error"; message: string; code?: string }
   | { kind: "invalid"; message: string }
   | { kind: "ignored" };
@@ -55,6 +59,14 @@ export function parseServerMessage(raw: string): ServerMessageEffect {
 
   if (message.type === "run_result") {
     return { kind: "run", result: message };
+  }
+
+  if (message.type === "cursor_updated") {
+    return { kind: "cursor", message };
+  }
+
+  if (message.type === "pointed") {
+    return { kind: "pointed", message };
   }
 
   if (message.type === "error") {

@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
+- See the controller's cursor and selection in your editors, in their colour, with their name on hover. While `icpcLive.followController` is on, the editor scrolls to keep their cursor in view. Your own cursor is shown to the others while you hold control.
+- **ICPC Live: Point Here** (in the editor's right-click menu) highlights the selected lines for everyone for a few seconds. When a teammate points at a file you are not looking at, a notification offers to show it. Needs a server with this feature.
 
 ## 0.2.3
 

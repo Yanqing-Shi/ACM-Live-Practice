@@ -1,10 +1,20 @@
 // The connection to one room. No `vscode` import: this is tested with plain
 // Node against the real server.
 import WebSocket from "ws";
+import {
+  MAX_CURSOR_SELECTIONS,
+  mayPoint,
+  POINT_LIMIT,
+  POINTER_TTL_MS,
+  PresenceModel,
+  type Pointer,
+  type RemoteCursor,
+} from "./presence";
 import type {
   Capability,
   ClientDescription,
   ClientMessage,
+  CursorSelection,
   ErrorCode,
   RoomStateMessage,
   RunResultMessage,
@@ -60,6 +70,11 @@ export type StateChange = {
 };
 
 export type EndReason = "left" | "replaced" | "refused";
+
+/** The controller's cursor changed or went, or someone pointed at lines. */
+export type PresenceChange =
+  | { kind: "cursor"; cursor: RemoteCursor | null }
+  | { kind: "pointer"; pointer: Pointer };
 
 export class JoinError extends Error {
   constructor(
@@ -131,6 +146,8 @@ export class RoomClient {
   private readonly resendFiles = new Set<string>();
   private unackedConsoleSeq = 0;
   private resendConsole = false;
+  // When this window pointed recently, to stay within the server's limit.
+  private pointTimes: number[] = [];
 
   private readonly stateEmitter = new Emitter<StateChange>();
   private readonly statusEmitter = new Emitter<ClientStatus>();
@@ -138,6 +155,7 @@ export class RoomClient {
   private readonly errorEmitter = new Emitter<{ message: string; code?: string }>();
   private readonly endEmitter = new Emitter<{ reason: EndReason; message: string }>();
   private readonly consoleEmitter = new Emitter<string>();
+  private readonly presenceEmitter = new Emitter<PresenceChange>();
 
   readonly onDidChangeState = this.stateEmitter.event;
   readonly onDidChangeStatus = this.statusEmitter.event;
@@ -147,9 +165,12 @@ export class RoomClient {
   readonly onDidEnd = this.endEmitter.event;
   /** The program input was replaced by the server (not typed here). */
   readonly onDidChangeConsoleInput = this.consoleEmitter.event;
+  readonly onDidChangePresence = this.presenceEmitter.event;
 
   /** Times for room files, as the file system provider reports them. */
   readonly fileClock = new FileClock();
+  /** The controller's cursor and the pointers to show in this window. */
+  readonly presence = new PresenceModel();
   /** When the program input last changed from the server's side. */
   consoleInputMtime = Date.now();
 
@@ -211,6 +232,7 @@ export class RoomClient {
     this.close();
     this.identityValue = identity;
     this.stateValue = null;
+    this.presence.clear();
     this.wasEditable = false;
     this.reconnectAttempt = 0;
     this.unackedFiles.clear();
@@ -353,6 +375,62 @@ export class RoomClient {
     this.stateValue = { ...this.stateValue, consoleInput };
   }
 
+  /**
+   * Tell the others where this member's cursor is. Only the controller's is
+   * shared, and only with a server that has "presence". Send it after the
+   * edits it refers to.
+   */
+  shareCursor(path: string, selections: CursorSelection[]): void {
+    if (!this.canEdit || !this.can("presence")) return;
+
+    this.send({
+      type: "update_cursor",
+      path,
+      selections: selections.slice(0, MAX_CURSOR_SELECTIONS),
+    });
+  }
+
+  /**
+   * Point at lines for everyone. The server does not send it back, so this
+   * window shows the pointer itself. Returns null when this window pointed
+   * too often lately; nothing is sent then.
+   */
+  point(path: string, startLine: number, endLine: number): Pointer | null {
+    if (!this.can("presence")) {
+      throw new Error("This room's server cannot show pointers. It needs a newer ICPC Live.");
+    }
+
+    const now = Date.now();
+
+    if (!mayPoint(this.pointTimes, now)) return null;
+
+    const lines = { startLine: Math.min(startLine, endLine), endLine: Math.max(startLine, endLine) };
+
+    this.send({ type: "point", path, ...lines });
+    this.pointTimes = [...this.pointTimes.filter((at) => now - at < POINT_LIMIT.windowMs), now];
+
+    return this.showPointer({ userName: this.userName, path, ...lines });
+  }
+
+  /** Show a pointer in this window only, for a full lifetime from now. */
+  showPointer(pointer: Pick<Pointer, "userName" | "path" | "startLine" | "endLine">): Pointer {
+    const now = Date.now();
+    const shown = this.presence.addPointer(
+      {
+        userName: pointer.userName,
+        path: pointer.path,
+        startLine: pointer.startLine,
+        endLine: pointer.endLine,
+        expiresAt: now + POINTER_TTL_MS,
+        source: "local",
+      },
+      now
+    );
+
+    this.presenceEmitter.fire({ kind: "pointer", pointer: shown });
+    return shown;
+  }
+
   // -------------------------------------------------------------------------
 
   private setStatus(status: ClientStatus): void {
@@ -451,7 +529,13 @@ export class RoomClient {
       changes: diffWorkspace(previous, null),
       accessChanged: true,
     });
+    this.clearPresence();
     this.endEmitter.fire({ reason, message });
+  }
+
+  private clearPresence(): void {
+    this.presence.clear();
+    this.presenceEmitter.fire({ kind: "cursor", cursor: null });
   }
 
   private openSocket(): void {
@@ -589,6 +673,22 @@ export class RoomClient {
       return;
     }
 
+    if (effect.kind === "cursor") {
+      if (this.presence.applyCursor(effect.message, identity.userName)) {
+        this.presenceEmitter.fire({ kind: "cursor", cursor: this.presence.cursor });
+      }
+      return;
+    }
+
+    if (effect.kind === "pointed") {
+      if (effect.message.userName === identity.userName) return;
+
+      const pointer = this.presence.applyPointed(effect.message, Date.now());
+
+      this.presenceEmitter.fire({ kind: "pointer", pointer });
+      return;
+    }
+
     if (effect.kind === "error") {
       this.handleError(effect.message, effect.code);
     }
@@ -693,6 +793,10 @@ export class RoomClient {
     }
 
     this.emitState(previous, next, changes);
+
+    if (this.presence.applyRoomState(next)) {
+      this.presenceEmitter.fire({ kind: "cursor", cursor: null });
+    }
 
     if (firstState) {
       this.resendUnconfirmedEdits(next, stillController);

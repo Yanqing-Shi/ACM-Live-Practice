@@ -7,7 +7,17 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { ClientDescription, RunRecord } from "./protocol";
+import {
+  describeLines,
+  linesOfSelection,
+  POINT_LIMIT,
+  toWireSelections,
+  type Pointer,
+  type PresenceSnapshot,
+  type RemoteCursor,
+} from "./presence";
+import { PresenceDecorations } from "./presenceDecorations";
+import type { Capability, ClientDescription, CursorSelection, RunRecord } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -41,9 +51,12 @@ import {
 
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
+/** Optional protocol features this extension understands (see `Capability`). */
+const CAPABILITIES: Capability[] = ["presence"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
+let presenceDecorations: PresenceDecorations;
 /** How this extension introduces itself to the server. */
 let clientDescription: ClientDescription | undefined;
 let output: vscode.OutputChannel;
@@ -110,13 +123,26 @@ export type ExtensionApi = {
   flushTyping: () => void;
   /** What Join Room does once the server, code and name have been typed. */
   enterRoom: (identity: RoomIdentity) => Promise<void>;
+  /**
+   * The controller's cursor and the pointers this window draws right now.
+   * VS Code cannot read decorations back, so tests look here.
+   */
+  presence: () => PresenceSnapshot;
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
   registry = createSessionRegistry(context.globalState);
   clientDescription = { app: "vscode", version: String(context.extension.packageJSON.version) };
-  client = new RoomClient({ tokens: registry, client: clientDescription });
+  client = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CAPABILITIES,
+  });
   output = vscode.window.createOutputChannel("ICPC Live");
+  presenceDecorations = new PresenceDecorations(
+    (now) => client.presence.snapshot(now),
+    (uri) => roomPathOf(uri)
+  );
 
   roomProvider = new RoomFileSystemProvider(client);
   // Nothing can be edited before the room is joined.
@@ -140,6 +166,10 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("canEdit", client.canEdit);
     set("isController", client.isController);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
+
+    // Which optional features this room's server has, e.g. `icpcLive.server.presence`.
+    for (const cap of CAPABILITIES) set(`server.${cap}`, client.can(cap));
+
     controlView.description = controlProvider.describe();
   }
 
@@ -160,6 +190,23 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     createStatusBar(client),
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
+    vscode.window.onDidChangeTextEditorSelection((event) => queueCursor(event.textEditor)),
+    presenceDecorations,
+    vscode.window.onDidChangeVisibleTextEditors(() => presenceDecorations.render()),
+    // A file can change after the cursor in it arrived (VS Code reads it
+    // again a moment later), so the decorations are placed again.
+    vscode.workspace.onDidChangeTextDocument(({ document }) => {
+      if (showsPresence(document)) presenceDecorations.render();
+    }),
+    client.onDidChangePresence((change) => {
+      presenceDecorations.render();
+
+      if (change.kind === "cursor") {
+        followCursor(change.cursor);
+      } else if (change.pointer.source === "remote") {
+        offerPointer(change.pointer);
+      }
+    }),
     { dispose: () => client.disconnect() },
 
     command("icpcLive.createRoom", createRoom),
@@ -175,6 +222,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
     command("icpcLive.clockMenu", clockMenu),
+    command("icpcLive.pointHere", pointHere),
     command("icpcLive.openRunOutput", (record?: RunRecord) => {
       if (!record) return;
 
@@ -188,6 +236,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     updateContext();
 
     if (accessChanged || current === null) syncFileSystemAccess();
+
+    // Whoever just got control shares where their cursor already is.
+    if (accessChanged && client.canEdit) queueCursor(vscode.window.activeTextEditor);
+
+    // Files may have been renamed or deleted under a cursor or pointer.
+    presenceDecorations.render();
 
     notifyControlRequest();
 
@@ -243,7 +297,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   updateContext();
   void connectToOpenRoomFolder();
 
-  return { client, flushTyping, enterRoom };
+  return {
+    client,
+    flushTyping,
+    enterRoom,
+    presence: () => client.presence.snapshot(Date.now()),
+  };
 }
 
 export function deactivate(): void {
@@ -405,7 +464,11 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
     return;
   }
 
-  const probe = new RoomClient({ tokens: registry, client: clientDescription });
+  const probe = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CAPABILITIES,
+  });
   let joined: RoomIdentity;
 
   try {
@@ -857,23 +920,172 @@ function onDocumentChanged(event: vscode.TextDocumentChangeEvent): void {
     timer: setTimeout(() => {
       pendingSync.delete(key);
       pushDocument(document);
+      flushCursor();
     }, TYPING_SYNC_DELAY_MS),
   });
 }
 
-/** Send everything typed so far right now. */
+/** Send everything typed so far right now, and then the cursor. */
 function flushTyping(): void {
   for (const [key, entry] of Array.from(pendingSync)) {
     clearTimeout(entry.timer);
     pendingSync.delete(key);
     pushDocument(entry.document);
   }
+
+  flushCursor();
 }
 
 function cancelPendingTyping(): void {
   for (const entry of pendingSync.values()) clearTimeout(entry.timer);
 
   pendingSync.clear();
+  clearTimeout(cursorTimer);
+  cursorTimer = undefined;
+  pendingCursor = null;
+}
+
+// --- sharing the controller's cursor ----------------------------------------------
+
+/** The controller's latest selection, not sent yet. Only the latest is kept. */
+let pendingCursor: { key: string; path: string; selections: CursorSelection[] } | null = null;
+let cursorTimer: ReturnType<typeof setTimeout> | undefined;
+
+function queueCursor(editor: vscode.TextEditor | undefined): void {
+  if (!editor || !client.canEdit || !client.can("presence")) return;
+
+  const path = roomPathOf(editor.document.uri);
+
+  if (!path) return;
+
+  pendingCursor = {
+    key: editor.document.uri.toString(),
+    path,
+    selections: toWireSelections(editor.selections),
+  };
+  cursorTimer ??= setTimeout(flushCursor, TYPING_SYNC_DELAY_MS);
+}
+
+/**
+ * Send the latest cursor. A position must never refer to text the others do
+ * not have yet, so while typing in its document is still waiting, nothing is
+ * sent: pushing that typing sends the cursor right after it.
+ */
+function flushCursor(): void {
+  clearTimeout(cursorTimer);
+  cursorTimer = undefined;
+
+  const cursor = pendingCursor;
+
+  if (!cursor || pendingSync.has(cursor.key)) return;
+
+  pendingCursor = null;
+
+  try {
+    client.shareCursor(cursor.path, cursor.selections);
+  } catch {
+    // Offline: the next move after reconnecting is shared instead.
+  }
+}
+
+// --- the controller's cursor and pointers in this window ----------------------------
+
+/** A visible editor showing this room file, the active one first. */
+function editorShowing(path: string): vscode.TextEditor | undefined {
+  const active = vscode.window.activeTextEditor;
+
+  if (active && roomPathOf(active.document.uri) === path) return active;
+
+  return vscode.window.visibleTextEditors.find(
+    (editor) => roomPathOf(editor.document.uri) === path
+  );
+}
+
+function showsPresence(document: vscode.TextDocument): boolean {
+  const path = roomPathOf(document.uri);
+  const { cursor, pointers } = client.presence.snapshot(Date.now());
+
+  return path !== null && (cursor?.path === path || pointers.some((pointer) => pointer.path === path));
+}
+
+/** While following the controller, keep their caret in view. */
+function followCursor(cursor: RemoteCursor | null): void {
+  const head = cursor?.selections[0]?.head;
+
+  if (!cursor || !head || client.isController) return;
+  if (!vscode.workspace.getConfiguration("icpcLive").get<boolean>("followController", true)) return;
+
+  const editor = editorShowing(cursor.path);
+
+  if (!editor) return;
+
+  const position = editor.document.validatePosition(new vscode.Position(head.line, head.ch));
+
+  editor.revealRange(
+    new vscode.Range(position, position),
+    vscode.TextEditorRevealType.InCenterIfOutsideViewport
+  );
+}
+
+/**
+ * Someone points at lines in a file no editor here shows. Nothing moves by
+ * itself: Show opens the file in this window only.
+ */
+function offerPointer(pointer: Pointer): void {
+  if (editorShowing(pointer.path)) return;
+
+  void vscode.window
+    .showInformationMessage(
+      `ICPC Live: ${pointer.userName} is pointing at ${describeLines(pointer.startLine, pointer.endLine)} of ${pointer.path}.`,
+      "Show"
+    )
+    .then((choice) => (choice === "Show" ? showPointerHere(pointer) : undefined))
+    .then(undefined, (error: unknown) => {
+      void vscode.window.showErrorMessage(
+        `ICPC Live: ${error instanceof Error ? error.message : String(error)}`
+      );
+    });
+}
+
+async function showPointerHere(pointer: Pointer): Promise<void> {
+  const seat = client.identity;
+
+  if (!seat || !findFile(client.state, pointer.path)) {
+    throw new Error(`${pointer.path} is no longer in the room.`);
+  }
+
+  const document = await vscode.workspace.openTextDocument(roomUri(seat, pointer.path));
+  const editor = await vscode.window.showTextDocument(document, { preview: !client.isController });
+
+  editor.revealRange(
+    document.validateRange(new vscode.Range(pointer.startLine, 0, pointer.endLine, 0)),
+    vscode.TextEditorRevealType.InCenterIfOutsideViewport
+  );
+  // It may have faded already: show it again, here only.
+  client.showPointer(pointer);
+}
+
+/** ICPC Live: Point Here, for the selected lines or the line with the cursor. */
+function pointHere(): void {
+  requireRoom();
+
+  const editor = vscode.window.activeTextEditor;
+  const path = roomPathOf(editor?.document.uri);
+
+  if (!editor || !path) {
+    throw new Error("Open a room file and put the cursor on the lines to point at.");
+  }
+
+  // The others must already have the text being pointed at.
+  flushTyping();
+
+  const { startLine, endLine } = linesOfSelection(editor.selection);
+
+  if (!client.point(path, startLine, endLine)) {
+    void vscode.window.showInformationMessage(
+      `ICPC Live: you can point ${POINT_LIMIT.max} times in ${POINT_LIMIT.windowMs / 1000} seconds. Wait a moment and try again.`
+    );
+  }
 }
 
 async function restoreRoomText(document: vscode.TextDocument): Promise<void> {
@@ -934,6 +1146,9 @@ function onActiveEditorChanged(editor: vscode.TextEditor | undefined): void {
   const path = roomPathOf(editor?.document.uri);
   const state = client.state;
 
+  // The controller's cursor moves with them to the editor they switch to.
+  queueCursor(editor);
+
   // The controller's open file is the room's active file, which is what
   // observers follow and what Run uses by default.
   if (!path || !state || !client.canEdit) return;
@@ -971,6 +1186,8 @@ async function followActiveFile(path: string, firstState: boolean): Promise<void
     const document = await vscode.workspace.openTextDocument(roomUri(seat, path));
 
     await vscode.window.showTextDocument(document, { preview: !client.isController, preserveFocus: true });
+    // The controller's cursor may have arrived before this editor was shown.
+    followCursor(client.presence.cursor);
   } catch {
     // The file may have been deleted or renamed in the meantime.
   }

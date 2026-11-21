@@ -19,7 +19,8 @@ In the room window:
 | To do this | Do this |
 | --- | --- |
 | Create, rename, delete files and folders | Use the Explorer as usual: New File, New Folder, F2, Delete. Only possible while you hold control. |
-| See what the controller types | Just watch: open files update as they type, and your editor follows the file they switch to (`icpcLive.followController`). |
+| See what the controller types | Just watch: open files update as they type, their cursor and selection are drawn in their colour (hover for the name), and your editor follows the file they switch to and keeps their cursor in view (`icpcLive.followController`). |
+| Point at lines for everyone | Select them (or put the cursor on one) and choose **ICPC Live: Point Here** in the editor's right-click menu. Everyone sees the lines highlighted with your name for a few seconds. If a teammate points at a file you do not have open, a notification offers **Show**. |
 | Ask for control | Click **Request Control** in the **ICPC Live** section under the file tree, the key button in the Explorer's folder header, or the **Request Control** button at the top right of a read-only editor. |
 | Give control away | Answer the notification, or use the buttons on the request in the **ICPC Live** section under the file tree. |
 | Run the open file | `Ctrl+Enter`, the ▶ button in the editor title, or **ICPC Live: Run File**. Output appears in the **ICPC Live** output panel. |
@@ -66,13 +67,16 @@ Press `F5` in this folder to start an Extension Development Host. Use `npm run w
 | `src/roomClient.ts` | The connection: join with a saved seat token, reconnect, acknowledged edits. No VS Code dependency. |
 | `src/roomFileSystemProvider.ts` | Serves the room as the `icpc-room://` file system behind the Explorer, and the program input as a one-file file system. |
 | `src/extension.ts` | Commands, live typing sync, following the controller, control hand-over. |
+| `src/presence.ts` | The controller's cursor and the pointers to show, and the position helpers. No VS Code dependency. |
+| `src/presenceDecorations.ts` | Draws that cursor and those pointers as editor decorations. |
 | `src/views.ts` | Side-bar views and status bar. |
 | `src/protocol.ts` | Copy of `backend/src/protocol.ts`; a test fails if they differ. |
 
 ## Not verified
 
-Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, and Join Room opening a new window, including two members joining one room from the same VS Code, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
+Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, cursors and pointing (what the extension knows, not how it is drawn), and Join Room opening a new window, including two members joining one room from the same VS Code, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
 
+- how the teammate's cursor, selection and pointers look in the editor, and the **Show** notification;
 - the input prompts of **Join Room** and **Create Room**, the clock menu, and the room menu;
 - VS Code on Windows or macOS, and VS Code connected to WSL or SSH;
 - the installed `.vsix` in a normal (non-development) VS Code window.

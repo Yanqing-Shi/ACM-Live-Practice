@@ -45,12 +45,14 @@ Open http://localhost:5173.
 ```sh
 npm test                               # backend, web app, VS Code extension (unit)
 npm run lint                           # ESLint over the whole repository
-npx playwright install chromium        # once
+npx playwright install chromium firefox webkit   # once
 npm run test:e2e                       # real browsers against the built app
 npm run test:vscode                    # the extension inside a real VS Code
 ```
 
 The extension has its own dependencies: run `npm ci --prefix vscode-extension` once before `npm test`.
+
+The end-to-end tests run in Chromium, Firefox and WebKit, one after another. `npm run test:e2e -- --project=firefox` runs one of them. WebKit also needs system libraries, which `npx playwright install-deps webkit` installs (with sudo).
 
 | Suite | Where | What it covers |
 | --- | --- | --- |
@@ -58,7 +60,7 @@ The extension has its own dependencies: run `npm ci --prefix vscode-extension` o
 | Web | `web/src/lib/lib.test.ts` | File tree, permissions, room state merging, contest clock, session storage |
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
 | Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room |
-| End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, contest clock, file tree, refresh, typing under load, server restart |
+| End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, hand over control, contest clock, file tree, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container, as the CI `sandbox` job does. |
 
 ## Layout

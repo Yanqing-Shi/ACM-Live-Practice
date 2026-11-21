@@ -44,12 +44,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-      # Builds the server and web app, then drives them with real browsers.
-      # Code runs with RUNNER_MODE=direct here; the sandbox itself is covered
-      # by the `sandbox` job below, inside the container.
-      - name: Run end-to-end test
+      - name: Install Chromium, Firefox and WebKit
+        run: npx playwright install --with-deps chromium firefox webkit
+      # Builds the server and web app, then drives them with each of the three
+      # browsers in turn. Code runs with RUNNER_MODE=direct here; the sandbox
+      # itself is covered by the `sandbox` job below, inside the container.
+      - name: Run end-to-end tests
         run: npm run test:e2e
       - uses: actions/upload-artifact@v4
         if: failure()

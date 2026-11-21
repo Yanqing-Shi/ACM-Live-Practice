@@ -17,7 +17,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | Sandbox (nsjail) | **Written, not yet run.** A CI job that runs its hostile-program suite in the real container exists but has not run yet. See below. |
 | Deployment | Docker Compose + Caddy files written; the image is based on Debian trixie (GCC 14, Python 3.13, OpenJDK 21). **Never built**; the CI sandbox job builds the image once it runs. |
 | VS Code extension | Rebuilt in 0.2.0 (now 0.2.3): the room opens as the window's folder in the Explorer. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. A tag `v<version>` publishes the `.vsix` as a GitHub Release (workflow written; no release yet). |
-| CI | Runs on every pull request and on pushes to `main`, and by hand on any branch: unit tests, end-to-end tests in Chromium, and the extension inside a real VS Code. Green since 2026-11-16. A fourth job, the sandbox in the real container, has not run yet. |
+| CI | Runs on every pull request and on pushes to `main`, and by hand on any branch: unit tests, end-to-end tests in Chromium, Firefox and WebKit, and the extension inside a real VS Code. Green since 2026-11-16 with Chromium only; Firefox, WebKit and a fourth job, the sandbox in the real container, have not run in CI yet. |
 
 ## Not verified yet
 

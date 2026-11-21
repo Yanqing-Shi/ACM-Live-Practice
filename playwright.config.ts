@@ -1,4 +1,4 @@
-import { defineConfig } from "@playwright/test";
+import { defineConfig, devices } from "@playwright/test";
 import os from "os";
 import path from "path";
 
@@ -19,6 +19,14 @@ export default defineConfig({
     baseURL: `http://127.0.0.1:${port}`,
     trace: "retain-on-failure",
   },
+  // Every spec runs in each engine a teammate might use: Chrome or Edge,
+  // Firefox, Safari. One worker runs them all in turn, because the specs
+  // share one server and are timing-sensitive. `--project=firefox` picks one.
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "firefox", use: { ...devices["Desktop Firefox"] } },
+    { name: "webkit", use: { ...devices["Desktop Safari"] } },
+  ],
   webServer: {
     command: "node backend/dist/index.js",
     url: `http://127.0.0.1:${port}/health`,

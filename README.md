@@ -100,6 +100,8 @@ All settings are environment variables read by the backend.
 
 `vscode-extension/` joins the same rooms from inside VS Code. The room opens as the window's folder, so files are in the normal Explorer; teammates can mix browser and VS Code freely. See [vscode-extension/README.md](./vscode-extension/README.md).
 
+Teammates install the `.vsix` attached to the [latest release](https://github.com/Yanqing-Shi/ACM-Live-Practice/releases/latest); pushing a tag `v<version>` publishes a new one. To build and test it locally:
+
 ```sh
 npm ci --prefix vscode-extension
 npm run package:extension     # builds vscode-extension/icpc-live-vscode-<version>.vsix

@@ -34,16 +34,19 @@ Typing is shared live, without saving. `Ctrl+S` works as usual and only clears t
 
 ## Install
 
-There is no Marketplace listing yet. Build the package and install it from the file:
+There is no Marketplace listing. Download `icpc-live-vscode-<version>.vsix` from the [latest release](https://github.com/Yanqing-Shi/ACM-Live-Practice/releases/latest) on GitHub, then run **Extensions: Install from VSIX…** in VS Code and choose the file, or install it from a terminal:
+
+```sh
+code --install-extension icpc-live-vscode-0.2.3.vsix
+```
+
+To build the package yourself instead:
 
 ```sh
 cd vscode-extension
 npm install
 npm run package          # writes icpc-live-vscode-<version>.vsix
-code --install-extension icpc-live-vscode-0.2.3.vsix
 ```
-
-Teammates can install the same `.vsix` file with **Extensions: Install from VSIX…**.
 
 If you use VS Code connected to WSL or SSH, install the extension on the local side (run the command from a Windows or macOS terminal, or use **Install from VSIX…** in a local window). A room window is a local window, so an extension installed only inside WSL is not available to it.
 
@@ -58,6 +61,17 @@ npm run test:vscode      # starts a real VS Code and drives the extension in it
 `npm test` and `npm run test:vscode` need the backend built first (`npm run build -w backend` in the repository root); `npm run test:vscode` from the root does that for you. The VS Code test downloads VS Code on first use and runs under `xvfb-run` on Linux, so no window appears. Set `ICPC_LIVE_TEST_HEADFUL=1` to watch it.
 
 Press `F5` in this folder to start an Extension Development Host. Use `npm run watch` to rebuild on change.
+
+### Releasing
+
+Raise `version` in `package.json` and turn `## Unreleased` in `CHANGELOG.md` into a heading with that version. Once that is merged, tag the commit and push the tag:
+
+```sh
+git tag v0.2.4
+git push origin v0.2.4
+```
+
+The Release workflow (`.github/workflows/release.yml`) checks that the tag is `v` plus the version in `package.json`, packages the extension, and publishes a GitHub Release with the `.vsix` attached and that version's changelog section as its notes. A pull request that changes the extension gets the `.vsix` as a workflow artifact.
 
 ### How it works
 

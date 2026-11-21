@@ -1,0 +1,112 @@
+name: Release
+
+# Packages the VS Code extension. A version tag (for example v0.2.4) publishes
+# the .vsix as a GitHub Release, so teammates download it instead of building
+# it. A pull request that changes the extension gets the .vsix as a workflow
+# artifact, which also tests the packaging before merge.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "vscode-extension/**"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package the VS Code extension
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      vsix: ${{ steps.package.outputs.vsix }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            vscode-extension/package-lock.json
+      - name: Read the extension's version
+        id: version
+        run: echo "version=$(node -p "require('./vscode-extension/package.json').version")" >> "$GITHUB_OUTPUT"
+      # A release must be the version that is inside its .vsix.
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error title=Tag does not match the extension version::The tag is $TAG, but vscode-extension/package.json says $VERSION. Tag the commit v$VERSION, or change the version first."
+            exit 1
+          fi
+      - run: npm ci
+      - run: npm ci --prefix vscode-extension
+      - name: Package the .vsix
+        id: package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          npm run package:extension
+          vsix="icpc-live-vscode-$VERSION.vsix"
+          test -f "vscode-extension/$vsix"
+          echo "vsix=$vsix" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icpc-live-vscode-${{ steps.version.outputs.version }}
+          path: vscode-extension/${{ steps.package.outputs.vsix }}
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: Publish the GitHub Release
+    needs: package
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # For the changelog.
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: icpc-live-vscode-${{ needs.package.outputs.version }}
+      # The release notes are this version's section of the changelog, plus
+      # how to install the file.
+      - name: Write the release notes
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+          VSIX: ${{ needs.package.outputs.vsix }}
+        run: |
+          awk -v heading="## $VERSION" '
+            $0 == heading { found = 1; next }
+            found && /^## / { exit }
+            found { print }
+          ' vscode-extension/CHANGELOG.md > release-notes.md
+
+          if ! grep -q '[^[:space:]]' release-notes.md; then
+            echo "::warning::vscode-extension/CHANGELOG.md has no section \"## $VERSION\"."
+            echo "See vscode-extension/CHANGELOG.md." > release-notes.md
+          fi
+
+          {
+            echo
+            echo "## Install"
+            echo
+            echo "Download \`$VSIX\` below, then run **Extensions: Install from VSIX…** in VS Code, or:"
+            echo
+            echo '```sh'
+            echo "code --install-extension $VSIX"
+            echo '```'
+          } >> release-notes.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          name: VS Code extension ${{ needs.package.outputs.version }}
+          body_path: release-notes.md
+          files: ${{ needs.package.outputs.vsix }}
+          fail_on_unmatched_files: true

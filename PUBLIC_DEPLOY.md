@@ -4,7 +4,7 @@ ICPC Live runs as one container: the server, the web app, and the sandbox that e
 
 ## Read this first
 
-**The sandbox has not been run yet.** The executor, the nsjail configuration, the seccomp policy, and the container entrypoint are written and unit-tested, but they were developed on a machine without Docker. Until the checklist in [docs/sandbox.md](./docs/sandbox.md) passes on your host, treat the deployment as unsandboxed and only share it with people you trust.
+**The sandbox has not been run yet.** The executor, the nsjail configuration, the seccomp policy, and the container entrypoint are written and unit-tested, but they were developed on a machine without Docker. A CI job that builds the image and runs the sandbox's tests in it on GitHub is written but has not run yet. Until the checklist in [docs/sandbox.md](./docs/sandbox.md) passes on your host, treat the deployment as unsandboxed and only share it with people you trust.
 
 Submitted code is arbitrary code. Even with the sandbox working, it shares the host's kernel, so:
 
@@ -16,6 +16,7 @@ Submitted code is arbitrary code. Even with the sandbox working, it shares the h
 
 - Linux with cgroup v2 (any current distribution; WSL2 works) and Docker with Compose.
 - Permission to run a **privileged** container. nsjail creates namespaces and cgroups, which Docker's default profile forbids. Platforms that do not allow privileged containers (Render's Docker services, for example) cannot run the sandbox.
+- Unprivileged user namespaces. Where `/proc/sys/kernel/apparmor_restrict_unprivileged_userns` exists (Ubuntu 24.04, for example), AppArmor restricts them: run `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, and add it to `/etc/sysctl.d/` to keep it after a reboot.
 - About 2 GB of free memory for the default limits (two concurrent runs of 256 MB plus compilers).
 
 ## Start it
@@ -31,7 +32,12 @@ curl http://127.0.0.1:3001/health
 curl http://127.0.0.1:3001/health/runners     # "executor": { "mode": "nsjail", "sandboxed": true }
 ```
 
-Then run the sandbox checklist in [docs/sandbox.md](./docs/sandbox.md).
+Then run the sandbox checklist in [docs/sandbox.md](./docs/sandbox.md). Its test suite runs in a new container with `run`, not `exec`, so that it starts through the entrypoint as the unprivileged user, like the server:
+
+```sh
+docker compose -f deploy/compose.yaml run --rm app \
+  node --test dist/sandbox/sandbox.integration.test.js
+```
 
 Settings go in a `deploy/.env` file or the shell environment: `ADMIN_TOKEN`, `RUN_MAX_CONCURRENT`, `RUN_TIME_LIMIT_MS`, `RUN_MEMORY_LIMIT_MB`, `ICPC_MEM_LIMIT` (container memory, default `3g`), and `KOTLIN_VERSION` plus `ENABLE_KOTLIN=1` to include Kotlin.
 

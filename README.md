@@ -59,7 +59,7 @@ The extension has its own dependencies: run `npm ci --prefix vscode-extension` o
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
 | Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room |
 | End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, contest clock, file tree, refresh, typing under load, server restart |
-| Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container. |
+| Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container, as the CI `sandbox` job does. |
 
 ## Layout
 

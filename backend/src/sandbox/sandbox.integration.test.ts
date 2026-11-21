@@ -1,11 +1,13 @@
 import assert from "assert/strict";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import test from "node:test";
 import { createDefaultRoom } from "../roomActions";
 import { runCodeInRoom } from "../runner";
 import type { FileItem, Room, RunResultMessage } from "../types";
 import { createExecutorFromEnv } from "./index";
+import { compileCommand, CPP_PROFILE, findPrecompiledHeader } from "./languages";
 import { loadRunnerLimits } from "./limits";
 import { createRunQueue } from "./runQueue";
 
@@ -262,6 +264,56 @@ test("sandbox: a reused build is still read-only to the program", options, async
   assert.equal(first.compileCached, false, first.output);
   assert.equal(second.compileCached, true, second.output);
   assert.match(second.stdout, /read-only/, second.output);
+});
+
+test("sandbox: C++ compiles use the image's precompiled bits/stdc++.h", options, async () => {
+  assert.ok(executor);
+
+  const pchDir = findPrecompiledHeader(CPP_PROFILE);
+
+  assert.ok(pchDir, "the image has a precompiled header");
+
+  const job = fs.mkdtempSync(path.join(process.env.RUNNER_WORK_DIR || os.tmpdir(), "pch-check-"));
+  const workspaceDir = path.join(job, "ws");
+  const buildDir = path.join(job, "build");
+
+  fs.mkdirSync(workspaceDir);
+  fs.mkdirSync(buildDir);
+  fs.writeFileSync(path.join(workspaceDir, "main.cpp"), "#include <bits/stdc++.h>\nint main() {}\n");
+
+  try {
+    const command = compileCommand({
+      language: "cpp",
+      sourcePath: "/box/main.cpp",
+      buildDir: "/build",
+      join: path.posix.join,
+      sandboxed: true,
+      platform: "linux",
+      runMemoryMb: limits.run.memoryMb,
+      pchDir,
+    });
+
+    assert.ok(command);
+
+    // -H lists the headers read; "!" marks a precompiled one that was used.
+    const result = await executor.exec({
+      step: "compile",
+      argv: [...command.argv, "-H"],
+      cwd: "/box",
+      limits: limits.compile,
+      workspaceDir,
+      buildDir,
+      logDir: job,
+    });
+
+    assert.equal(result.verdict, "ok", result.systemError || result.stderr);
+    assert.ok(
+      result.stderr.split("\n").includes(`! ${pchDir}/bits/stdc++.h.gch`),
+      result.stderr.slice(0, 2000)
+    );
+  } finally {
+    fs.rmSync(job, { recursive: true, force: true });
+  }
 });
 
 test("sandbox: namespace and tracing syscalls are refused", options, async () => {

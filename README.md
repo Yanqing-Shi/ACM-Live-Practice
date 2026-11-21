@@ -89,6 +89,7 @@ All settings are environment variables read by the backend.
 | `RUN_OUTPUT_LIMIT_BYTES` | `65536` | Output kept per stream before the run is stopped |
 | `RUN_MAX_CONCURRENT` | `2` | Runs at once across all rooms; others queue |
 | `ENABLE_KOTLIN` | off | Allow Kotlin in the sandbox (needs about 1 GB to compile) |
+| `ICPC_PCH_DIR` | `/usr/local/lib/icpc-pch` | Where C++ compiles look for a precompiled `bits/stdc++.h`. The Docker image builds one; elsewhere, build it with `node backend/dist/sandbox/buildPch.js <folder>` and point this at the folder. With the sandbox it must be under `/usr`. |
 | `ICPC_MAX_ROOM_MEMBERS` | `6` | Seats per room |
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |

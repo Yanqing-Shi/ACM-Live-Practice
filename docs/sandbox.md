@@ -33,9 +33,17 @@ Running unchanged code again skips the compiler; the output then says `[Compile 
 - A kept build is reused only for the same room, source file, language and exact compiler command, and only while its inputs are unchanged. For C and C++ the inputs are the workspace files GCC lists in its dependency file (`-MMD`), compared by SHA-256, plus the set of C and C++ file names in the workspace, because a new header can shadow an include. Data files such as `2.in` do not count. Files under `/usr` are ignored; any other file outside the workspace, or a dependency file the server cannot parse, means the build is not kept. For Java and Kotlin every `.java` or `.kt` file in the workspace counts.
 - Builds live in memory per room: at most 10 per room and 128 MB in all, least recently used first out. A room's builds are deleted when it unloads, and the server removes what an earlier server process left behind when it starts.
 
+### Precompiled header
+
+The image precompiles `bits/stdc++.h` once, while it is built (`node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch` in the Dockerfile), so the first compile of a program that includes it takes about a third of the time.
+
+- GCC uses a precompiled header only if it was built with exactly the flags of the compile, and silently ignores it otherwise. Both therefore take the flags from one list, `CPP_PROFILE` in `languages.ts`, whose name (`cpp17-release`) is also the header's folder: `/usr/local/lib/icpc-pch/cpp17-release/bits/stdc++.h.gch` (about 115 MB), next to a copy of the header itself.
+- When that file exists, C++ compiles add `-I /usr/local/lib/icpc-pch/cpp17-release -Winvalid-pch`; the second flag makes GCC say why when it cannot use the header. The jail sees the folder through its read-only `/usr` mount.
+- `ICPC_PCH_DIR` moves it, for example to a folder built with the same script on a development machine. With the sandbox it must stay under `/usr`, the only host folder the jail mounts.
+
 ## What is and is not verified
 
-Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), and when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox).
+Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox), and that a header precompiled by `buildPch.ts` is used by the runner's own compile command (real `g++`, outside the sandbox).
 
 Verified against nsjail's source: every command-line flag and configuration field used exists in nsjail 3.6.
 
@@ -46,6 +54,7 @@ Verified against nsjail's source: every command-line flag and configuration fiel
 3. The per-step parent cgroup still reports `memory.events`, `memory.peak` and `cpu.stat` after nsjail removes its child cgroup. If not, verdicts degrade to "runtime error", and `isolate` (which writes verdicts to a meta file) is the alternative.
 4. `g++`, CPython and the JVM run under the seccomp policy and the mount list, and the JVM fits in 64 processes.
 5. The Kafel policy file parses.
+6. The image builds the precompiled header, and compiles inside the jail use it.
 
 ## Checklist for a new host
 
@@ -70,6 +79,7 @@ The suite runs real hostile programs and must pass completely:
 | Write a 2 GB file | Stops near 16 MiB; not copied back |
 | Overwrite `/build/program` or `/usr/bin` | Refused |
 | The same program run twice | The second run reuses the build, which is still read-only |
+| A C++ compile with `-H` | Lists `! /usr/local/lib/icpc-pch/cpp17-release/bits/stdc++.h.gch`: the precompiled header was used |
 | `unshare(CLONE_NEWUSER)` | Refused; `NoNewPrivs: 1`, `Seccomp: 2`, no capabilities |
 | `#include "/dev/zero"` | Compile error |
 | 200 KB of input the program never reads | Normal result |

@@ -13,7 +13,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | Sync protocol | Done. Edits go to other members only, with per-connection acknowledgements so the typist's text is never rolled back. |
 | Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. |
 | Contest clock | Done. Any length from 1 minute to 30 days; any member can set, start, end and reset it. |
-| Runner | Reworked behind an executor interface with output caps, a run queue, and verdicts. Running unchanged code again reuses the compiled program (compile cache, per room); in the sandbox this waits for the container checks below. |
+| Runner | Reworked behind an executor interface with output caps, a run queue, and verdicts. Running unchanged code again reuses the compiled program (compile cache, per room); in the sandbox this waits for the container checks below. The image precompiles `bits/stdc++.h` for C++ compiles (not built yet, like the rest of the image). |
 | Sandbox (nsjail) | **Written, not yet run.** See below. |
 | Deployment | Docker Compose + Caddy files written. **Never built.** |
 | VS Code extension | Rebuilt in 0.2.0 (now 0.2.3): the room opens as the window's folder in the Explorer. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. |

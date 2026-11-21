@@ -17,10 +17,19 @@ import {
   type BuildCache,
   type KeptBuild,
 } from "./buildCache";
+import { buildPrecompiledHeader } from "./buildPch";
 import { DirectExecutor } from "./directExecutor";
 import type { ExecDirs, ExecRequest, ExecResult, Executor } from "./executor";
 import { createExecutorFromEnv, isKotlinEnabled, resolveRunnerMode } from "./index";
-import { compileCommand, runCommand, type LanguageContext } from "./languages";
+import {
+  compileCommand,
+  CPP_PROFILE,
+  findPrecompiledHeader,
+  pchRoot,
+  precompileCommand,
+  runCommand,
+  type LanguageContext,
+} from "./languages";
 import { loadRunnerLimits, type RunnerLimits } from "./limits";
 import {
   buildNsjailArgs,
@@ -176,6 +185,58 @@ test("sandboxed commands use absolute tools and keep binaries out of the workspa
   const kotlin = context({ language: "kotlin", sourcePath: "/box/a.kt" });
   assert.equal(compileCommand(kotlin)?.argv[0], "/opt/kotlinc/bin/kotlinc");
   assert.deepEqual(runCommand(kotlin, "").argv.slice(-2), ["-jar", "/build/program.jar"]);
+});
+
+test("a precompiled header is offered to g++ with the compile's own flags", () => {
+  const pchDir = "/usr/local/lib/icpc-pch/cpp17-release";
+
+  assert.deepEqual(compileCommand(context({ pchDir }))?.argv, [
+    "/usr/bin/g++",
+    "/box/A/main.cpp",
+    "-std=c++17",
+    "-O2",
+    "-Wall",
+    "-I",
+    pchDir,
+    "-Winvalid-pch",
+    "-o",
+    "/build/program",
+    "-MMD",
+    "-MF",
+    "/build/program.d",
+  ]);
+  // GCC ignores a header built with other flags, so both use one list.
+  assert.deepEqual(precompileCommand(CPP_PROFILE, "/h/bits/stdc++.h", "/h/bits/stdc++.h.gch"), [
+    "g++",
+    ...CPP_PROFILE.flags,
+    "-x",
+    "c++-header",
+    "/h/bits/stdc++.h",
+    "-o",
+    "/h/bits/stdc++.h.gch",
+  ]);
+  assert.deepEqual(compileCommand(context({ pchDir }))?.argv.slice(2, 5), [...CPP_PROFILE.flags]);
+  // C has no precompiled header.
+  assert.equal(
+    compileCommand(context({ language: "c", sourcePath: "/box/a.c", pchDir }))?.argv.includes("-I"),
+    false
+  );
+});
+
+test("the precompiled header is looked for under ICPC_PCH_DIR, one folder per profile", () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-lookup-"));
+  const gch = path.join(dir, "cpp17-release", "bits", "stdc++.h.gch");
+
+  assert.equal(pchRoot({}), "/usr/local/lib/icpc-pch");
+  assert.equal(findPrecompiledHeader(CPP_PROFILE, { ICPC_PCH_DIR: dir }), null);
+
+  fs.mkdirSync(path.dirname(gch), { recursive: true });
+  fs.writeFileSync(gch, "");
+
+  assert.equal(
+    findPrecompiledHeader(CPP_PROFILE, { ICPC_PCH_DIR: dir }),
+    path.join(dir, "cpp17-release")
+  );
 });
 
 test("direct commands follow the host platform", () => {
@@ -902,6 +963,58 @@ test("a different compile command recompiles; per-run directories do not", async
   assert.equal(seen[4].argv[0], path.join(seen[3].buildDir, "program"));
 });
 
+async function withPchDir<T>(dir: string, body: () => Promise<T>): Promise<T> {
+  const previous = process.env.ICPC_PCH_DIR;
+
+  process.env.ICPC_PCH_DIR = dir;
+
+  try {
+    return await body();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.ICPC_PCH_DIR;
+    } else {
+      process.env.ICPC_PCH_DIR = previous;
+    }
+  }
+}
+
+test("a precompiled header that appears changes the flags, so the build is not reused", async () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-appears-"));
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const executor = fakeExecutor({}, seen);
+
+  await withPchDir(dir, async () => {
+    await run(room, executor);
+    fs.mkdirSync(path.join(dir, "cpp17-release", "bits"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "cpp17-release", "bits", "stdc++.h.gch"), "");
+    await run(room, executor);
+    await run(room, executor);
+  });
+
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run"]);
+  assert.equal(seen[0].argv.includes("-Winvalid-pch"), false);
+  assert.equal(seen[2].argv.includes("-Winvalid-pch"), true);
+});
+
+test("a build that read the copy of bits/stdc++.h beside the precompiled one is kept", async () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-fallback-"));
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  // What GCC lists when it cannot use the precompiled header.
+  const executor = fakeExecutor({}, seen, {
+    dependencyFile: `/build/program: /box/A/main.cpp ${dir}/cpp17-release/bits/stdc++.h\n`,
+  });
+
+  await withPchDir(dir, async () => {
+    await run(room, executor);
+    await run(room, executor);
+  });
+
+  assert.deepEqual(steps(seen), ["compile", "run", "run"]);
+});
+
 test("a failed compile is not kept", async () => {
   const seen: ExecRequest[] = [];
   const cache = createBuildCache({ root: path.join(scratch, "failed-cache") });
@@ -1247,3 +1360,54 @@ test("a real run writes output files back but never the compiled binary", { skip
   assert.equal(room.files.find((f) => f.path === "A/answer.out")?.content, "99\n");
   assert.deepEqual(room.files.map((f) => f.path).sort(), ["A/answer.out", "A/main.cpp"]);
 });
+
+test(
+  "a precompiled bits/stdc++.h is built with the compile's flags, and compiles use it",
+  { skip: !hasCommand("g++") || process.platform === "win32", timeout: 180_000 },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, "real-pch-"));
+    const source =
+      "#include <bits/stdc++.h>\nint main() { long long a, b; std::cin >> a >> b; std::cout << a + b << '\\n'; }\n";
+
+    try {
+      const gch = buildPrecompiledHeader(dir);
+
+      assert.equal(gch, path.join(dir, "cpp17-release", "bits", "stdc++.h.gch"));
+
+      await withPchDir(dir, async () => {
+        const ws = fs.mkdtempSync(path.join(scratch, "pch-ws-"));
+        const command = compileCommand({
+          ...context({ sandboxed: false, join: path.join }),
+          sourcePath: path.join(ws, "main.cpp"),
+          buildDir: ws,
+          pchDir: findPrecompiledHeader(CPP_PROFILE),
+        });
+        const [compiler, ...args] = command?.argv || [];
+
+        fs.writeFileSync(path.join(ws, "main.cpp"), source);
+
+        // -H lists the headers a compile reads; "!" marks a precompiled one it used.
+        const compiled = spawnSync(compiler, [...args, "-H"], { encoding: "utf8" });
+
+        assert.equal(compiled.status, 0, compiled.stderr);
+        assert.equal(
+          compiled.stderr.split("\n").includes(`! ${gch}`),
+          true,
+          compiled.stderr.slice(0, 2000)
+        );
+
+        // Through the runner, and the build is still kept.
+        const room = roomWith([{ path: "main.cpp", content: source }], "main.cpp", {
+          consoleInput: "2 5\n",
+        });
+        const first = await run(room, direct);
+        const second = await run(room, direct);
+
+        assert.equal(first.result.stdout.trim(), "7", first.result.output);
+        assert.equal(second.result.compileCached, true, second.result.output);
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);

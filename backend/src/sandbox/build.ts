@@ -11,7 +11,10 @@ import {
 import type { ExecResult, Executor, ExecutorPaths } from "./executor";
 import {
   compileCommand,
+  CPP_PROFILE,
   DEPENDENCY_FILE,
+  findPrecompiledHeader,
+  pchRoot,
   runCommand,
   type Command,
   type LanguageContext,
@@ -51,8 +54,14 @@ export type BuildOutcome =
   /** The compile step's result, whose verdict is not "ok". */
   | { ok: false; compile: ExecResult };
 
-/** Directories whose files cannot change while the server runs. */
-const FIXED_DIRS = ["/usr"];
+/**
+ * Directories whose files cannot change while the server runs: the system,
+ * and the precompiled headers, which GCC lists when it falls back to the copy
+ * of `bits/stdc++.h` kept next to them.
+ */
+function fixedDirs(): string[] {
+  return ["/usr", pchRoot()];
+}
 
 /**
  * Names a C or C++ compile might pick up by name. Their mere presence can
@@ -176,7 +185,7 @@ function toWorkspacePath(dependency: string, viewWorkspace: string): string | nu
 function isInFixedDir(dependency: string): boolean {
   const normalized = path.posix.normalize(dependency);
 
-  return FIXED_DIRS.some((dir) => normalized.startsWith(`${dir}/`));
+  return fixedDirs().some((dir) => normalized.startsWith(`${dir}/`));
 }
 
 /**
@@ -267,6 +276,8 @@ function languageContext(
     sandboxed: executor.sandboxed,
     platform: process.platform,
     runMemoryMb: request.limits.run.memoryMb,
+    // The same path inside the jail, which sees it through its /usr mount.
+    pchDir: request.language === "cpp" ? findPrecompiledHeader(CPP_PROFILE) : null,
   };
 }
 

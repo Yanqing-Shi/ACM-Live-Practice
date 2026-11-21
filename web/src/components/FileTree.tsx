@@ -20,6 +20,7 @@ import {
   parentFolders,
   parentOf,
   planDuplicate,
+  planMove,
   resolveNewEntry,
   type TreeNode,
   type TreeSelection,
@@ -44,6 +45,12 @@ export type TreeItem = { type: "file" | "folder"; path: string };
 function isFileDrag(event: DragEvent): boolean {
   return Array.from(event.dataTransfer.types).includes("Files");
 }
+
+/**
+ * The data type of a tree row being dragged. A private type rather than
+ * text, so a row dropped on the editor is not typed into it as its path.
+ */
+const TREE_ITEM_TYPE = "application/x-icpc-tree-item";
 
 export type FileTreeHandle = {
   /** Start typing a new file or folder name in the tree. */
@@ -218,8 +225,14 @@ export function FileTree({
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const [selection, setSelection] = useState<TreeSelection>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  // The folder ("" for the top level) that something dragged over the tree would land in.
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  // The folder ("" for the top level) that something dragged over the tree
+  // would land in, and whether it would be refused there.
+  const [dropTarget, setDropTarget] = useState<{ folder: string; refused: boolean } | null>(
+    null
+  );
+  // The row being dragged to move it. Kept here because the browser hides a
+  // drag's data until the drop.
+  const draggedItem = useRef<TreeItem | null>(null);
   const uploadInput = useRef<HTMLInputElement>(null);
   // Reading files takes a moment; the upload then works with the tree as it is.
   const latest = useRef({ existing, canControl });
@@ -320,25 +333,87 @@ export function FileTree({
     onAddEntries({ folders: copy.folders, files: copy.files });
   }
 
-  /** Drag-over handling shared by the rows and the tree; `folder` is where a drop lands. */
-  function onDragOverFolder(event: DragEvent, folder: string) {
-    if (!isFileDrag(event)) return;
+  function startDrag(event: DragEvent, item: TreeItem) {
+    if (!canControl) {
+      event.preventDefault();
+      return;
+    }
 
-    // Also keeps the browser from opening a dropped file in place of the app.
-    event.preventDefault();
+    draggedItem.current = item;
+    event.dataTransfer.effectAllowed = "move";
+    // Some browsers only start a drag that carries data.
+    event.dataTransfer.setData(TREE_ITEM_TYPE, item.path);
+  }
+
+  function endDrag() {
+    draggedItem.current = null;
+    setDropTarget(null);
+  }
+
+  /**
+   * Drag-over handling shared by the rows and the tree; `folder` is where a
+   * drop would land. The innermost handler decides, so a row never lets the
+   * tree around it offer the top level instead.
+   */
+  function onDragOverFolder(event: DragEvent, folder: string) {
+    if (isFileDrag(event)) {
+      // Also keeps the browser from opening a dropped file in place of the app.
+      event.preventDefault();
+      event.stopPropagation();
+      event.dataTransfer.dropEffect = canControl ? "copy" : "none";
+      setDropTarget(canControl ? { folder, refused: false } : null);
+      return;
+    }
+
+    const item = draggedItem.current;
+
+    if (!item) return;
+
     event.stopPropagation();
-    event.dataTransfer.dropEffect = canControl ? "copy" : "none";
-    setDropTarget(canControl ? folder : null);
+
+    const move = planMove(item, folder, existing);
+
+    // Where it already is: not a place to drop it.
+    if (move.kind === "none") {
+      setDropTarget(null);
+      return;
+    }
+
+    // A refused place still takes the drop, so the reason can be shown.
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setDropTarget({ folder, refused: move.kind === "refused" });
   }
 
   function onDropOnFolder(event: DragEvent, folder: string) {
-    if (!isFileDrag(event)) return;
+    if (isFileDrag(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setDropTarget(null);
+
+      if (canControl) void upload(Array.from(event.dataTransfer.files), folder);
+      return;
+    }
+
+    const item = draggedItem.current;
+
+    if (!item) return;
 
     event.preventDefault();
     event.stopPropagation();
-    setDropTarget(null);
+    endDrag();
 
-    if (canControl) void upload(Array.from(event.dataTransfer.files), folder);
+    if (!canControl) return;
+
+    const move = planMove(item, folder, existing);
+
+    if (move.kind === "refused") {
+      onNotice("error", `Could not move ${item.path}: ${move.error}`);
+    } else if (move.kind === "move") {
+      expand(folder);
+      setSelection({ type: item.type, path: move.path });
+      onRename(item, move.path);
+    }
   }
 
   function onRowKeyDown(event: KeyboardEvent, item: TreeItem) {
@@ -392,6 +467,13 @@ export function FileTree({
         </div>
       </li>
     );
+  }
+
+  /** `base` when a drag over the tree would land in `folder`, `base-refused` when refused there. */
+  function dropClass(folder: string, base: string): string {
+    if (dropTarget?.folder !== folder) return "";
+
+    return dropTarget.refused ? `${base}-refused` : base;
   }
 
   function renderNode(node: TreeNode, depth: number) {
@@ -461,12 +543,15 @@ export function FileTree({
               "tree-row folder",
               isSelected ? "selected" : "",
               renaming ? "editing" : "",
-              dropTarget === node.path ? "drop-target" : "",
+              dropClass(node.path, "drop-target"),
             ]
               .filter(Boolean)
               .join(" ")}
             data-depth={depth}
             data-path={node.path}
+            draggable={canControl && !renaming}
+            onDragStart={(event) => startDrag(event, item)}
+            onDragEnd={endDrag}
             onDragOver={(event) => onDragOverFolder(event, node.path)}
             onDrop={(event) => onDropOnFolder(event, node.path)}
             // The whole row is the target, including its indentation.
@@ -525,6 +610,9 @@ export function FileTree({
             .join(" ")}
           data-depth={depth}
           data-path={node.path}
+          draggable={canControl && !renaming}
+          onDragStart={(event) => startDrag(event, item)}
+          onDragEnd={endDrag}
           // Something dropped on a file lands beside it.
           onDragOver={(event) => onDragOverFolder(event, parentOf(node.path))}
           onDrop={(event) => onDropOnFolder(event, parentOf(node.path))}
@@ -627,7 +715,7 @@ export function FileTree({
           next new entry goes to the top level. Files dropped there go to
           the top level too. */}
       <div
-        className={dropTarget === "" ? "tree-scroll drop-root" : "tree-scroll"}
+        className={["tree-scroll", dropClass("", "drop-root")].filter(Boolean).join(" ")}
         onClick={() => setSelection(null)}
         onDragOver={(event) => onDragOverFolder(event, "")}
         onDrop={(event) => onDropOnFolder(event, "")}

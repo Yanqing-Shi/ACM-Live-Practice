@@ -224,3 +224,69 @@ test("files are uploaded, dropped in, duplicated and downloaded; a teammate sees
   expect((await download).suggestedFilename()).toBe("notes.txt");
   expect(fs.readFileSync(await (await download).path(), "utf8")).toBe("check the edge cases\n");
 });
+
+test("rows are dragged onto folders to move them; a teammate sees the moves", async ({
+  browser,
+}) => {
+  const alice = await (await browser.newContext()).newPage();
+
+  await alice.goto("/");
+  await alice.getByLabel("Your name").fill("Alice");
+  await alice.getByRole("button", { name: "Create a new room" }).click();
+
+  const code = ((await alice.getByTestId("room-code").textContent()) as string).replace("-", "");
+  const newFile = alice.getByLabel("Workspace files").getByRole("button", { name: "New File" });
+  const emptyArea = alice.locator(".tree-scroll");
+
+  for (const name of ["notes.txt", "A/main.cpp"]) {
+    await emptyArea.click({ position: { x: 100, y: 300 } });
+    await newFile.click();
+    await alice.getByLabel("New file name").fill(name);
+    await alice.getByLabel("New file name").press("Enter");
+  }
+
+  await alice.locator(".editor-host").click();
+  await alice.keyboard.insertText("int main() { return 0; }\n");
+  await emptyArea.click({ position: { x: 100, y: 300 } });
+  await alice.getByLabel("Workspace files").getByRole("button", { name: "New Folder" }).click();
+  await alice.getByLabel("New folder name").fill("B");
+  await alice.getByLabel("New folder name").press("Enter");
+
+  const bob = await (await browser.newContext()).newPage();
+
+  await bob.goto(`/r/${code}`);
+  await bob.getByLabel("Your name").fill("Bob");
+  await bob.getByRole("button", { name: "Join room" }).click();
+  await expect(row(bob, "B")).toBeVisible();
+
+  // --- A file onto a folder ------------------------------------------------------------
+  await row(alice, "notes.txt").dragTo(row(alice, "A"));
+  await expect(row(bob, "A/notes.txt")).toHaveAttribute("data-depth", "1");
+  await expect(row(bob, "notes.txt")).toHaveCount(0);
+
+  // --- The file being edited: everyone's editor follows it ---------------------------------
+  await row(alice, "A/main.cpp").dragTo(row(alice, "B"));
+  await expect(row(bob, "B/main.cpp")).toBeVisible();
+  await expect(bob.locator(".editor-path")).toHaveText("B/main.cpp");
+  await expect(bob.locator(".editor-host .view-lines")).toContainText("return 0;");
+
+  // --- A folder onto a folder, with what is inside -------------------------------------------
+  await row(alice, "B").dragTo(row(alice, "A"));
+  await expect(row(bob, "A/B/main.cpp")).toHaveAttribute("data-depth", "2");
+  await expect(alice.locator(".editor-path")).toHaveText("A/B/main.cpp");
+
+  // --- Onto the empty part of the tree: back to the top level ----------------------------------
+  await row(alice, "A/notes.txt").dragTo(emptyArea, { targetPosition: { x: 100, y: 300 } });
+  await expect(row(bob, "notes.txt")).toHaveAttribute("data-depth", "0");
+
+  // --- A folder into its own subfolder is refused ---------------------------------------------
+  await row(alice, "A").dragTo(row(alice, "A/B"));
+  await expect(
+    alice.getByText("Could not move A: A folder cannot be moved into one of its own folders.")
+  ).toBeVisible();
+  await expect(row(bob, "A/B/main.cpp")).toHaveAttribute("data-depth", "2");
+
+  // --- Only the member with control can drag ----------------------------------------------------
+  await expect(row(alice, "notes.txt")).toHaveAttribute("draggable", "true");
+  await expect(row(bob, "notes.txt")).toHaveAttribute("draggable", "false");
+});

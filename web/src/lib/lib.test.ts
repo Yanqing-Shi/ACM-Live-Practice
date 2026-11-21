@@ -48,6 +48,7 @@ import {
   parentFolders,
   parentOf,
   planDuplicate,
+  planMove,
   resolveNewEntry,
   shouldShowItemActions,
 } from "./workspaceTree";
@@ -194,6 +195,56 @@ describe("workspace tree", () => {
     expect(resolveNewEntry("solution.cpp", "A", existing, "A/main.cpp")).toEqual({
       ok: true,
       path: "A/solution.cpp",
+    });
+  });
+});
+
+describe("drag to move", () => {
+  const existing = new Set(["A", "A/main.cpp", "A/sub", "A/sub/1.in", "AB", "B", "B/main.cpp", "notes.txt"]);
+  const file = (path: string) => ({ type: "file" as const, path });
+  const folder = (path: string) => ({ type: "folder" as const, path });
+
+  test("a row dropped on a folder moves into it", () => {
+    expect(planMove(file("notes.txt"), "A", existing)).toEqual({ kind: "move", path: "A/notes.txt" });
+    expect(planMove(file("A/sub/1.in"), "", existing)).toEqual({ kind: "move", path: "1.in" });
+    expect(planMove(folder("A/sub"), "B", existing)).toEqual({ kind: "move", path: "B/sub" });
+    // A folder whose name merely starts the same is not inside it.
+    expect(planMove(folder("A"), "AB", existing)).toEqual({ kind: "move", path: "AB/A" });
+  });
+
+  test("dropping where it already is does nothing", () => {
+    expect(planMove(file("A/main.cpp"), "A", existing)).toEqual({ kind: "none" });
+    expect(planMove(file("notes.txt"), "", existing)).toEqual({ kind: "none" });
+    expect(planMove(folder("A/sub"), "A", existing)).toEqual({ kind: "none" });
+    expect(planMove(folder("A"), "A", existing)).toEqual({ kind: "none" });
+  });
+
+  test("a folder cannot go into one of its own folders", () => {
+    expect(planMove(folder("A"), "A/sub", existing)).toEqual({
+      kind: "refused",
+      error: "A folder cannot be moved into one of its own folders.",
+    });
+  });
+
+  test("a name that is taken in the target is refused, never overwritten", () => {
+    expect(planMove(file("A/main.cpp"), "B", existing)).toEqual({
+      kind: "refused",
+      error: '"B" already has something named "main.cpp".',
+    });
+    expect(planMove(file("A/sub/1.in"), "", new Set([...existing, "1.in"]))).toEqual({
+      kind: "refused",
+      error: 'The top level already has something named "1.in".',
+    });
+  });
+
+  test("a move that would make a path too long is refused", () => {
+    const deep = "d".repeat(150);
+    const long = `${"x".repeat(60)}.txt`;
+    const names = new Set([deep, long]);
+
+    expect(planMove(file(long), deep, names)).toEqual({
+      kind: "refused",
+      error: "That path is too long.",
     });
   });
 });

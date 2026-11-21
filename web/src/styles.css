@@ -706,6 +706,16 @@ select {
   box-shadow: inset 0 0 0 2px var(--accent);
 }
 
+/* A move that would be refused there; dropping explains why. */
+.tree-row.drop-target-refused {
+  background: var(--danger-soft);
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.tree-scroll.drop-root-refused {
+  box-shadow: inset 0 0 0 2px var(--danger);
+}
+
 /* One block per level of nesting, with a guide line down its middle. */
 .tree-indent {
   flex: none;

@@ -177,6 +177,40 @@ export function resolveNewEntry(
   return { ok: true, path };
 }
 
+export type MovePlan =
+  | { kind: "move"; path: string }
+  /** Dropped where it already is (its own folder, or itself). */
+  | { kind: "none" }
+  | { kind: "refused"; error: string };
+
+/**
+ * Moving a file or folder into `folder` ("" for the top level) by dragging
+ * it there: its new path, nothing to do, or why it cannot go there.
+ */
+export function planMove(
+  item: { type: "file" | "folder"; path: string },
+  folder: string,
+  existing: ReadonlySet<string>
+): MovePlan {
+  if (folder === parentOf(item.path) || folder === item.path) return { kind: "none" };
+
+  if (item.type === "folder" && folder.startsWith(`${item.path}/`)) {
+    return { kind: "refused", error: "A folder cannot be moved into one of its own folders." };
+  }
+
+  const name = baseName(item.path);
+  const resolved = resolveNewEntry(name, folder, existing);
+
+  if (resolved.ok) return { kind: "move", path: resolved.path };
+
+  return {
+    kind: "refused",
+    error: existing.has(folder ? `${folder}/${name}` : name)
+      ? `${folder ? `"${folder}"` : "The top level"} already has something named "${name}".`
+      : resolved.error,
+  };
+}
+
 /**
  * Where a copy of a file or folder goes: beside it, named as editors name
  * copies ("main copy.cpp", then "main copy 2.cpp"). Copying a copy numbers

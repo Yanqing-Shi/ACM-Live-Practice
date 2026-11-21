@@ -158,6 +158,22 @@ test("rename folder moves nested files and active file", () => {
   assert.equal(room.folders.includes("B/tests"), true);
 });
 
+test("a folder cannot be moved into one of its own folders", () => {
+  const room = createDefaultRoom();
+
+  createFile(room, "A/sub/main.cpp");
+  const result = renameItem(room, "folder", "A", "A/sub/A");
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(room.folders, ["A", "A/sub"]);
+  assert.deepEqual(room.files.map((file) => file.path), ["A/sub/main.cpp"]);
+
+  // Moving it next to itself, or a file into a folder, still works.
+  assert.equal(renameItem(room, "folder", "A/sub", "B/sub").ok, true);
+  assert.equal(renameItem(room, "file", "B/sub/main.cpp", "A/main.cpp").ok, true);
+  assert.equal(room.activeFilePath, "A/main.cpp");
+});
+
 test("delete active file chooses the next available file", () => {
   const room = createDefaultRoom();
 

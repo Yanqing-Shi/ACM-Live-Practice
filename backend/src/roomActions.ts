@@ -540,6 +540,15 @@ export function renameItem(
 
   const oldPrefix = oldPath + "/";
 
+  // Moving a folder under itself would tangle its contents into a copy of
+  // its own path. Clients refuse this too; the server does not rely on it.
+  if (newPath.startsWith(oldPrefix)) {
+    return {
+      ok: false,
+      error: "A folder cannot be moved into one of its own folders",
+    };
+  }
+
   room.folders = room.folders.map((folder) => {
     if (folder === oldPath) return newPath;
 

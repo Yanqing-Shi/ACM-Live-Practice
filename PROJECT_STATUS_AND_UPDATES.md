@@ -38,6 +38,7 @@ These are the things to check before relying on them:
 - A new room is an empty workspace. Nothing is pre-created.
 - Any member may set, start, end and reset the contest clock. Only the controller touches the workspace.
 - Editing is paused while a client is disconnected, so nothing can be typed and then lost if control moved on.
+- The controller's cursor and pointing at lines are never saved: the server keeps the last cursor in memory for members who join, forgets it when control moves, and relays a pointer without keeping it.
 - Hosting: no spend for now. Own PC plus a free tunnel; a paid host is chosen later.
 - The extension stays outside the npm workspace (it has its own `package-lock.json`) because VS Code packaging does not handle hoisted dependencies.
 

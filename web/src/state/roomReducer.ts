@@ -1,4 +1,6 @@
+import { pointerLifetime, pointerPhase } from "../lib/presence";
 import type {
+  CursorSelection,
   RoomStateMessage,
   RunResultMessage,
   RunStatus,
@@ -13,6 +15,30 @@ export type RunOutput = {
   receivedAt: number;
 };
 
+/** The controller's cursor, as the other members see it. */
+export type RemoteCursor = {
+  userName: string;
+  path: string;
+  selections: CursorSelection[];
+};
+
+/** Lines someone is pointing at, until `expiresAt` (local clock). */
+export type Pointer = {
+  /** Increases with every pointer, so a new one can be told from the ones before. */
+  id: number;
+  userName: string;
+  path: string;
+  /** Zero-based and inclusive. */
+  startLine: number;
+  endLine: number;
+  expiresAt: number;
+  /**
+   * "local": pointed from here, or shown again on request. Only pointers
+   * from others raise a hint when they are in another file.
+   */
+  source: "remote" | "local";
+};
+
 export type RoomClientState = {
   room: RoomStateMessage | null;
   /** Server clock minus local clock, in ms. Add to Date.now() for server time. */
@@ -24,6 +50,10 @@ export type RoomClientState = {
    * local typing is never fed back into the editor.
    */
   remoteRevs: Readonly<Record<string, number>>;
+  cursor: RemoteCursor | null;
+  /** At most one per member; expired ones are dropped as new ones arrive. */
+  pointers: readonly Pointer[];
+  nextPointerId: number;
 };
 
 export const initialRoomClientState: RoomClientState = {
@@ -31,6 +61,9 @@ export const initialRoomClientState: RoomClientState = {
   serverTimeOffsetMs: 0,
   output: null,
   remoteRevs: {},
+  cursor: null,
+  pointers: [],
+  nextPointerId: 1,
 };
 
 /** What the reducer needs to know about edits this client has made itself. */
@@ -119,6 +152,27 @@ function applyRoomState(
     serverTimeOffsetMs: Number.isNaN(serverMs)
       ? state.serverTimeOffsetMs
       : serverMs - receivedAt,
+    // A cursor belongs to whoever holds control. The server also says when
+    // it is gone; this covers the moment between the two messages.
+    cursor:
+      state.cursor && state.cursor.userName === message.currentController ? state.cursor : null,
+  };
+}
+
+/** Someone points at lines. Their earlier pointer, and expired ones, are dropped. */
+export function addPointer(
+  state: RoomClientState,
+  pointer: Omit<Pointer, "id">,
+  now: number
+): RoomClientState {
+  const kept = state.pointers.filter(
+    (existing) => existing.userName !== pointer.userName && pointerPhase(existing, now) !== "gone"
+  );
+
+  return {
+    ...state,
+    pointers: [...kept, { ...pointer, id: state.nextPointerId }],
+    nextPointerId: state.nextPointerId + 1,
   };
 }
 
@@ -162,6 +216,33 @@ export function applyServerMessage(
           receivedAt,
         },
       };
+
+    case "cursor_updated": {
+      if (message.userName === context.userName) return state;
+
+      if (message.selections.length === 0) {
+        return state.cursor?.userName === message.userName ? { ...state, cursor: null } : state;
+      }
+
+      return {
+        ...state,
+        cursor: { userName: message.userName, path: message.path, selections: message.selections },
+      };
+    }
+
+    case "pointed":
+      return addPointer(
+        state,
+        {
+          userName: message.userName,
+          path: message.path,
+          startLine: message.startLine,
+          endLine: message.endLine,
+          expiresAt: receivedAt + pointerLifetime(message.ttlMs),
+          source: "remote",
+        },
+        receivedAt
+      );
 
     default:
       return state;

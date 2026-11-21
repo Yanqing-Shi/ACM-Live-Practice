@@ -859,6 +859,90 @@ select {
   inset: 0;
 }
 
+/* --- the controller's cursor and pointers, drawn inside Monaco ------------- */
+
+/* One colour per member, in the order of PRESENCE_COLORS in lib/presence.ts. */
+.presence-c0 {
+  --presence: #e8590c;
+}
+
+.presence-c1 {
+  --presence: #d6336c;
+}
+
+.presence-c2 {
+  --presence: #9c36b5;
+}
+
+.presence-c3 {
+  --presence: #1c7ed6;
+}
+
+.presence-c4 {
+  --presence: #0ca678;
+}
+
+.presence-c5 {
+  --presence: #e67700;
+}
+
+.monaco-editor .remote-selection {
+  background: color-mix(in srgb, var(--presence) 30%, transparent);
+  border-radius: 2px;
+}
+
+/* An empty inline element at the caret; taken out of the text flow so the
+   letters around it do not move, and as tall as the line. */
+.monaco-editor .remote-caret {
+  position: absolute;
+  height: 100%;
+  margin-left: -1px;
+  border-left: 2px solid var(--presence);
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.monaco-editor .remote-caret::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -3px;
+  width: 6px;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--presence);
+}
+
+.monaco-editor .remote-pointer {
+  background: color-mix(in srgb, var(--presence) 22%, transparent);
+}
+
+.monaco-editor .remote-pointer-margin {
+  box-shadow: inset 4px 0 0 var(--presence);
+}
+
+.monaco-editor .remote-pointer-label {
+  margin-left: 1.5em;
+  padding: 0 6px;
+  border-radius: 3px;
+  background: var(--presence);
+  color: #fff;
+  font-family: var(--sans);
+  font-size: 0.85em;
+  font-weight: 600;
+}
+
+/* The last second of a pointer's life. */
+.monaco-editor .remote-fading {
+  animation: presence-fade 1s linear forwards;
+}
+
+@keyframes presence-fade {
+  to {
+    opacity: 0;
+  }
+}
+
 /* --- tabs and console ----------------------------------------------------- */
 
 .tabs {
@@ -1218,6 +1302,10 @@ select {
 .toast span {
   flex: 1;
   overflow-wrap: anywhere;
+}
+
+.toast .button {
+  flex: none;
 }
 
 /* --- smaller screens ------------------------------------------------------ */

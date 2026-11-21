@@ -1,13 +1,16 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadSnapshot, downloadWorkspaceZip, importSnapshot } from "../lib/api";
 import { editorLanguageForPath, isRunnablePath } from "../lib/language";
 import {
   getActionAvailabilityState,
   getEditorDisplayState,
 } from "../lib/permissions";
+import { describeLines, nextPointerChange, pointerPhase } from "../lib/presence";
 import type { RoomStateMessage, RunRecord } from "../protocol";
+import type { Pointer } from "../state/roomReducer";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
+import type { EditorPointer, RevealRequest } from "./CodeEditor";
 import { ConfirmDialog } from "./Dialogs";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
 import { PlayIcon } from "./icons";
@@ -21,6 +24,23 @@ type Dialog =
   | { kind: "leave" }
   | null;
 
+/** The time, brought up to date whenever a pointer starts to fade or disappears. */
+function usePointerClock(pointers: readonly Pointer[]): number {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    const delay = nextPointerChange(pointers, Date.now());
+
+    if (delay === null) return;
+
+    const timer = window.setTimeout(() => setNow(Date.now()), delay + 20);
+
+    return () => window.clearTimeout(timer);
+  }, [pointers, now]);
+
+  return now;
+}
+
 export function RoomView({
   connection,
   room,
@@ -28,12 +48,19 @@ export function RoomView({
   connection: RoomConnection;
   room: RoomStateMessage;
 }) {
-  const { userName, roomId, sessionToken, send, state, phase, addNotice } = connection;
+  const { userName, roomId, sessionToken, send, state, phase, addNotice, showPointerAgain } =
+    connection;
   const [dialog, setDialog] = useState<Dialog>(null);
   // An observer may look at a file of their own choice instead of following.
   const [localPath, setLocalPath] = useState("");
+  // An observer who scrolls by hand, or opens a pointer, stops following
+  // until they press Follow.
+  const [followPaused, setFollowPaused] = useState(false);
+  const [reveal, setReveal] = useState<RevealRequest | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileTree = useRef<FileTreeHandle>(null);
+  const presence = connection.can("presence");
+  const now = usePointerClock(state.pointers);
 
   const availability = getActionAvailabilityState({
     joined: phase === "joined",
@@ -48,14 +75,106 @@ export function RoomView({
     room.activeFilePath,
     canControl ? "" : localPath
   );
-  const following = canControl || display.path === room.activeFilePath;
+  const following = canControl || (!followPaused && display.path === room.activeFilePath);
   const canEdit = canControl && display.hasFile && display.path === room.activeFilePath;
   const canRun = !availability.runCodeDisabled && isRunnablePath(room.activeFilePath);
 
   useEffect(() => {
     // Taking control means working in the shared active file again.
-    if (canControl) setLocalPath("");
+    if (canControl) {
+      setLocalPath("");
+      setFollowPaused(false);
+    }
   }, [canControl]);
+
+  // The controller's cursor is drawn in everyone else's editor, when it is
+  // in the file shown there.
+  const cursor = state.cursor;
+  const remoteCursor =
+    cursor &&
+    cursor.path === display.path &&
+    cursor.userName === room.currentController &&
+    cursor.userName !== userName
+      ? cursor
+      : null;
+
+  const editorPointers = useMemo<EditorPointer[]>(
+    () =>
+      state.pointers.flatMap((pointer) => {
+        const shown = pointerPhase(pointer, now);
+
+        return pointer.path === display.path && shown !== "gone"
+          ? [
+              {
+                id: pointer.id,
+                userName: pointer.userName,
+                startLine: pointer.startLine,
+                endLine: pointer.endLine,
+                fading: shown === "fading",
+              },
+            ]
+          : [];
+      }),
+    [state.pointers, display.path, now]
+  );
+
+  /** Open the file someone pointed at and show their lines, for this member only. */
+  const showPointer = useCallback(
+    (pointer: Pointer) => {
+      if (canControl) {
+        // The controller's file is the room's active file.
+        if (pointer.path !== room.activeFilePath) send({ type: "switch_file", path: pointer.path });
+      } else {
+        setLocalPath(pointer.path);
+        setFollowPaused(true);
+      }
+
+      setReveal((previous) => ({
+        path: pointer.path,
+        startLine: pointer.startLine,
+        endLine: pointer.endLine,
+        seq: (previous?.seq ?? 0) + 1,
+      }));
+      showPointerAgain(pointer);
+    },
+    [canControl, room.activeFilePath, send, showPointerAgain]
+  );
+  const showPointerRef = useRef(showPointer);
+
+  showPointerRef.current = showPointer;
+
+  // Someone pointing at a file this member is not looking at raises a hint.
+  // Nothing moves by itself: Show opens the file here only.
+  const announcedPointer = useRef(0);
+
+  useEffect(() => {
+    for (const pointer of state.pointers) {
+      if (pointer.id <= announcedPointer.current) continue;
+
+      announcedPointer.current = pointer.id;
+
+      if (pointer.source !== "remote" || pointer.path === display.path) continue;
+
+      addNotice(
+        "info",
+        `${pointer.userName} is pointing at ${describeLines(pointer.startLine, pointer.endLine)} of ${pointer.path}.`,
+        {
+          key: `pointer:${pointer.userName}`,
+          action: { label: "Show", run: () => showPointerRef.current(pointer) },
+        }
+      );
+    }
+  }, [state.pointers, display.path, addNotice]);
+
+  const pauseFollowing = useCallback(() => {
+    setLocalPath(display.path);
+    setFollowPaused(true);
+  }, [display.path]);
+
+  function follow() {
+    setLocalPath("");
+    setFollowPaused(false);
+  }
 
   const run = useCallback(() => {
     if (!canRun) return;
@@ -79,6 +198,7 @@ export function RoomView({
     if (canControl) {
       if (path !== room.activeFilePath) send({ type: "switch_file", path });
     } else {
+      setFollowPaused(false);
       setLocalPath(path === room.activeFilePath ? "" : path);
     }
   }
@@ -213,7 +333,7 @@ export function RoomView({
               )}
 
               {!following ? (
-                <button type="button" className="button small" onClick={() => setLocalPath("")}>
+                <button type="button" className="button small" onClick={follow}>
                   Follow {room.currentController ?? "controller"}
                 </button>
               ) : null}
@@ -254,6 +374,16 @@ export function RoomView({
                     readOnly={!canEdit}
                     onChange={connection.editFile}
                     onRun={run}
+                    remoteCursor={remoteCursor}
+                    pointers={editorPointers}
+                    follow={!canControl && following}
+                    onUserScroll={!canControl && following && remoteCursor ? pauseFollowing : undefined}
+                    reveal={reveal}
+                    onCursorChange={presence ? connection.shareCursor : undefined}
+                    onPoint={presence ? connection.point : undefined}
+                    // The controller's selection is already shown to everyone,
+                    // so for them a click on a line number only selects.
+                    pointOnLineNumberClick={!canControl}
                   />
                 </Suspense>
               ) : (

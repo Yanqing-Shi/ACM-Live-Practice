@@ -4,12 +4,15 @@ import os from "os";
 import path from "path";
 import test, { after } from "node:test";
 import WebSocket from "ws";
+import { SERVER_CAPABILITIES } from "./capabilities";
 import { createRateLimiter } from "./rateLimit";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
   ClientMessage,
+  CursorUpdatedMessage,
   ErrorMessage,
   FileUpdatedMessage,
+  PointedMessage,
   RoomStateMessage,
   ServerMessage,
   SessionMessage,
@@ -491,7 +494,7 @@ test("the handshake: clients may announce features; old and new clients both joi
       "session"
     );
 
-    assert.deepEqual(session.caps, []);
+    assert.deepEqual(session.caps, [...SERVER_CAPABILITIES]);
     await modern.state((state) => state.members.includes("Modern"));
 
     // A malformed announcement is refused like any other malformed message.
@@ -744,6 +747,226 @@ test("cross-origin browsers get CORS headers only for listed origins", async () 
         "https://allowed.example"
       );
       assert.equal(other.headers.get("access-control-allow-origin"), null);
+    }
+  );
+});
+
+// --- presence: the controller's cursor, and pointing ----------------------------
+
+/** Join as a client that announces "presence", as the current clients do. */
+async function joinWithPresence(
+  connect: () => Promise<TestClient>,
+  roomId: string,
+  userName: string,
+  sessionToken?: string
+): Promise<TestClient> {
+  const client = await connect();
+
+  client.send({ type: "join_room", roomId, userName, sessionToken, caps: ["presence"] });
+  await client.next((message) => message.type === "session", "session");
+  await client.state((state) => state.members.includes(userName));
+  return client;
+}
+
+const isPresence = (message: ServerMessage) =>
+  message.type === "cursor_updated" || message.type === "pointed";
+
+function cursorAt(line: number, ch: number) {
+  return [{ anchor: { line, ch }, head: { line, ch } }];
+}
+
+/** A room with a file in it, Alice in control, and Bob and Carol watching. */
+async function presenceRoom(context: {
+  connect: () => Promise<TestClient>;
+  createRoom: () => Promise<string>;
+  join: (roomId: string, userName: string) => Promise<{ client: TestClient }>;
+}) {
+  const roomId = await context.createRoom();
+  const alice = await joinWithPresence(context.connect, roomId, "Alice");
+  const bob = await joinWithPresence(context.connect, roomId, "Bob");
+  // Carol's client is from before presence existed and announces nothing.
+  const carol = (await context.join(roomId, "Carol")).client;
+
+  alice.send({ type: "create_file", path: "a.cpp", content: "int main() {\n  return 0;\n}\n" });
+
+  for (const client of [alice, bob, carol]) {
+    await client.state((state) => state.files.length === 1);
+  }
+
+  return { roomId, alice, bob, carol };
+}
+
+test("the controller's cursor reaches the others; pointing reaches everyone else", async () => {
+  await withServer({}, async (context) => {
+    const { alice, bob, carol } = await presenceRoom(context);
+
+    alice.send({
+      type: "update_cursor",
+      path: "a.cpp",
+      selections: [{ anchor: { line: 1, ch: 2 }, head: { line: 1, ch: 8 }, extra: "x" }],
+    });
+
+    // Only the protocol's fields are passed on.
+    assert.deepEqual(
+      await bob.next<CursorUpdatedMessage>((message) => message.type === "cursor_updated"),
+      {
+        type: "cursor_updated",
+        userName: "Alice",
+        path: "a.cpp",
+        selections: [{ anchor: { line: 1, ch: 2 }, head: { line: 1, ch: 8 } }],
+      }
+    );
+
+    // An observer points; the lines come out in order with a lifetime.
+    bob.send({ type: "point", path: "a.cpp", startLine: 2, endLine: 0 });
+
+    assert.deepEqual(
+      await alice.next<PointedMessage>((message) => message.type === "pointed"),
+      { type: "pointed", userName: "Bob", path: "a.cpp", startLine: 0, endLine: 2, ttlMs: 4000 }
+    );
+
+    // Neither is sent back to its sender, and a client that announced
+    // nothing receives neither.
+    await alice.quiet();
+    assert.deepEqual(alice.messages.filter(isPresence).map((message) => message.type), ["pointed"]);
+    assert.deepEqual(bob.messages.filter(isPresence).map((message) => message.type), [
+      "cursor_updated",
+    ]);
+    assert.deepEqual(carol.messages.filter(isPresence), []);
+
+    // A file that does not exist (any more) is dropped without a reply.
+    bob.send({ type: "point", path: "gone.cpp", startLine: 0, endLine: 0 });
+    alice.send({ type: "update_cursor", path: "gone.cpp", selections: cursorAt(0, 0) });
+    assert.deepEqual(await Promise.all([alice.quiet(), bob.quiet()]), [[], []]);
+  });
+});
+
+test("an observer's cursor is dropped without a reply", async () => {
+  await withServer({}, async (context) => {
+    const { alice, bob } = await presenceRoom(context);
+
+    bob.send({ type: "update_cursor", path: "a.cpp", selections: cursorAt(0, 1) });
+
+    const [toAlice, toBob] = await Promise.all([alice.quiet(), bob.quiet()]);
+
+    assert.deepEqual(toBob, [], "no error for the observer");
+    assert.deepEqual(toAlice.filter(isPresence), []);
+
+    // Malformed ones are refused like any other malformed message.
+    alice.send({ type: "update_cursor", path: "a.cpp", selections: [{ anchor: { line: -1 } }] });
+    assert.equal((await alice.error()).code, "invalid_message");
+  });
+});
+
+test("someone who joins later sees the controller's cursor right after the room", async () => {
+  await withServer({}, async (context) => {
+    const { roomId, alice, bob } = await presenceRoom(context);
+
+    alice.send({ type: "update_cursor", path: "a.cpp", selections: cursorAt(2, 1) });
+    await bob.next((message) => message.type === "cursor_updated");
+
+    const dave = await joinWithPresence(context.connect, roomId, "Dave");
+    const cursor = await dave.next<CursorUpdatedMessage>(
+      (message) => message.type === "cursor_updated"
+    );
+    const types = dave.messages.map((message) => message.type);
+
+    assert.deepEqual(cursor.selections, cursorAt(2, 1));
+    assert.equal(types.indexOf("cursor_updated"), types.indexOf("room_state") + 1);
+
+    // A client that announced nothing is not sent it.
+    const eve = await context.join(roomId, "Eve");
+
+    await eve.client.quiet();
+    assert.deepEqual(eve.client.messages.filter(isPresence), []);
+  });
+});
+
+test("a shared cursor is removed for everyone when control moves", async () => {
+  await withServer({}, async (context) => {
+    const { roomId, alice, bob, carol } = await presenceRoom(context);
+
+    alice.send({ type: "update_cursor", path: "a.cpp", selections: cursorAt(1, 4) });
+    await bob.next((message) => message.type === "cursor_updated");
+
+    bob.send({ type: "request_control" });
+    await alice.state((state) => state.controlRequests.includes("Bob"));
+    alice.send({ type: "approve_control", targetUserName: "Bob" });
+
+    assert.deepEqual(
+      await bob.next<CursorUpdatedMessage>(
+        (message) => message.type === "cursor_updated" && message.selections.length === 0
+      ),
+      { type: "cursor_updated", userName: "Alice", path: "a.cpp", selections: [] }
+    );
+
+    // Nothing is replayed to a newcomer after that.
+    const dave = await joinWithPresence(context.connect, roomId, "Dave");
+
+    await dave.quiet();
+    assert.deepEqual(dave.messages.filter(isPresence), []);
+
+    // The same happens when the controller leaves: Bob shares a cursor, then
+    // leaves, and control passes back to Alice.
+    bob.send({ type: "update_cursor", path: "a.cpp", selections: cursorAt(0, 3) });
+    await alice.next(
+      (message) => message.type === "cursor_updated" && message.userName === "Bob"
+    );
+    bob.send({ type: "leave_room" });
+
+    const cleared = await alice.next<CursorUpdatedMessage>(
+      (message) => message.type === "cursor_updated" && message.selections.length === 0
+    );
+
+    assert.equal(cleared.userName, "Bob");
+    // Carol's client announced nothing, so none of this reached it.
+    assert.deepEqual(carol.messages.filter(isPresence), []);
+  });
+});
+
+test("cursor updates and pointing over the limit are dropped silently", async () => {
+  await withServer(
+    {
+      cursorLimiter: createRateLimiter({ windowMs: 60_000, max: 3 }),
+      pointLimiter: createRateLimiter({ windowMs: 60_000, max: 2 }),
+    },
+    async (context) => {
+      const { alice, bob, carol } = await presenceRoom(context);
+
+      for (let ch = 0; ch < 5; ch++) {
+        alice.send({ type: "update_cursor", path: "a.cpp", selections: cursorAt(0, ch) });
+      }
+
+      for (let line = 0; line < 3; line++) {
+        bob.send({ type: "point", path: "a.cpp", startLine: line, endLine: line });
+      }
+
+      await alice.quiet(300);
+
+      const cursors = bob.messages.filter(
+        (message): message is CursorUpdatedMessage => message.type === "cursor_updated"
+      );
+      const points = alice.messages.filter(
+        (message): message is PointedMessage => message.type === "pointed"
+      );
+
+      assert.deepEqual(
+        cursors.map((message) => message.selections[0].head.ch),
+        [0, 1, 2]
+      );
+      assert.deepEqual(
+        points.map((message) => message.startLine),
+        [0, 1]
+      );
+      // Nobody is told off: older clients would show an error each time.
+      assert.equal(alice.messages.some((message) => message.type === "error"), false);
+      assert.equal(bob.messages.some((message) => message.type === "error"), false);
+
+      // The limit is per connection: Carol can still point.
+      carol.send({ type: "point", path: "a.cpp", startLine: 2, endLine: 2 });
+      await alice.next(
+        (message) => message.type === "pointed" && message.userName === "Carol"
+      );
     }
   );
 });

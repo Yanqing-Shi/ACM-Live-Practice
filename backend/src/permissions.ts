@@ -53,6 +53,14 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
   contest_start: MEMBER,
   contest_end: MEMBER,
   contest_reset: MEMBER,
+  // Cursor moves and pointing are frequent and disposable: a refused one is
+  // dropped, so a client that has just lost control shows no error.
+  update_cursor: {
+    who: "controller",
+    refusal: "drop",
+    error: "Only the member with control shares a cursor",
+  },
+  point: { who: "member", refusal: "drop" },
 };
 
 export type PermissionResult =

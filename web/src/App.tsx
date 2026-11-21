@@ -79,6 +79,18 @@ export function App() {
         {connection.notices.map((notice) => (
           <div key={notice.id} className={`toast ${notice.kind}`} role="status">
             <span>{notice.text}</span>
+            {notice.action ? (
+              <button
+                type="button"
+                className="button small"
+                onClick={() => {
+                  notice.action?.run();
+                  connection.dismissNotice(notice.id);
+                }}
+              >
+                {notice.action.label}
+              </button>
+            ) : null}
             <button
               type="button"
               className="icon-button small"

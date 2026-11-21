@@ -117,3 +117,15 @@ test("every room message type has a rule, and refusals carry their reason", () =
     false
   );
 });
+
+test("only the controller shares a cursor, anyone may point, and refusals are silent", () => {
+  const room = createDefaultRoom();
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+
+  assert.deepEqual(checkMessagePermission(room, "Alice", "update_cursor"), { ok: true });
+  assert.equal(checkMessagePermission(room, "Bob", "update_cursor").ok, false);
+  assert.equal(MESSAGE_RULES.update_cursor.refusal, "drop");
+  assert.deepEqual(checkMessagePermission(room, "Bob", "point"), { ok: true });
+  assert.deepEqual(checkMessagePermission(room, "Alice", "point"), { ok: true });
+});

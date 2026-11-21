@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ContestClock as ClockState } from "../lib/contest";
 import { formatRoomCode, roomPath } from "../lib/validation";
 import type { ClientMessage, ContestState, MemberState } from "../protocol";
 import type { ConnectionPhase } from "../state/useRoomConnection";
@@ -96,7 +97,7 @@ export function TopBar({
   currentController,
   controlRequests,
   contest,
-  serverTimeOffsetMs,
+  clock,
   send,
   onRequestControl,
   onExportZip,
@@ -112,7 +113,8 @@ export function TopBar({
   currentController: string | null;
   controlRequests: string[];
   contest: ContestState;
-  serverTimeOffsetMs: number;
+  /** The room's contest clock at the current tick. */
+  clock: ClockState;
   send: (message: ClientMessage) => void;
   onRequestControl: () => void;
   onExportZip: () => void;
@@ -167,7 +169,7 @@ export function TopBar({
 
       <ContestClock
         contest={contest}
-        serverTimeOffsetMs={serverTimeOffsetMs}
+        clock={clock}
         disabled={phase !== "joined"}
         send={send}
       />

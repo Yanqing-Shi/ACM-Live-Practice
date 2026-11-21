@@ -1180,6 +1180,24 @@ select {
   color: var(--text);
 }
 
+/* Desktop notifications for the clock alerts, under the clock controls. */
+.notify-toggle {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+}
+
 .timeline li {
   display: flex;
   gap: 10px;
@@ -1307,6 +1325,10 @@ select {
 
 .toast.error {
   border-left-color: var(--danger);
+}
+
+.toast.warning {
+  border-left-color: var(--warn);
 }
 
 .toast span {

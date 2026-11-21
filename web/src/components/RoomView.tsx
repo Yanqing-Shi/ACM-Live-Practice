@@ -1,11 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { downloadSnapshot, downloadWorkspaceZip, importSnapshot } from "../lib/api";
+import { formatClock } from "../lib/contest";
 import { editorLanguageForPath, isRunnablePath } from "../lib/language";
 import {
   getActionAvailabilityState,
   getEditorDisplayState,
 } from "../lib/permissions";
+import { roomTitle } from "../lib/validation";
 import type { RoomStateMessage, RunRecord } from "../protocol";
+import { useClockAlerts, useContestClock } from "../state/useContestClock";
 import { useEditorPrefs } from "../state/useEditorPrefs";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
@@ -60,6 +63,29 @@ export function RoomView({
     // Taking control means working in the shared active file again.
     if (canControl) setLocalPath("");
   }, [canControl]);
+
+  // One tick for the clock in the top bar, the tab title and the alerts.
+  const { now, clock } = useContestClock(room.contest, state.serverTimeOffsetMs);
+  const contestRunning = clock.phase === "running";
+  const timeLeft = contestRunning ? formatClock(clock.remainingMs) : "";
+  const clockAlert = useCallback((text: string) => addNotice("warning", text), [addNotice]);
+
+  useClockAlerts(room.contest, now, clockAlert);
+
+  // While a contest runs the tab shows the time left, so it can be seen
+  // from another tab. App sets the plain title otherwise.
+  useEffect(() => {
+    if (timeLeft) document.title = `${timeLeft} · ${roomTitle(roomId)}`;
+  }, [timeLeft, roomId]);
+
+  useEffect(() => {
+    if (!contestRunning) return;
+
+    // When the contest stops running, or this view closes, the time goes.
+    return () => {
+      document.title = roomTitle(roomId);
+    };
+  }, [contestRunning, roomId]);
 
   const run = useCallback(() => {
     if (!canRun) return;
@@ -136,7 +162,7 @@ export function RoomView({
         currentController={room.currentController}
         controlRequests={room.controlRequests}
         contest={room.contest}
-        serverTimeOffsetMs={state.serverTimeOffsetMs}
+        clock={clock}
         send={send}
         onRequestControl={() => send({ type: "request_control" })}
         onExportZip={() => runExport(() => downloadWorkspaceZip(roomId, sessionToken))}

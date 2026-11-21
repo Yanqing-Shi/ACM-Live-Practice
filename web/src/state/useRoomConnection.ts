@@ -24,7 +24,8 @@ export type ConnectionPhase =
 
 export type Notice = {
   id: number;
-  kind: "error" | "info";
+  /** "warning" is for the contest clock's alerts. */
+  kind: "error" | "info" | "warning";
   text: string;
 };
 

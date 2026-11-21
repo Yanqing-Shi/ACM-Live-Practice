@@ -11,7 +11,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Shared editing.** Monaco editor, live for everyone. Each member picks their own font size, tab size, line wrapping and Vim keys (room menu, **Editor settings**); these stay in their browser.
 - **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented, and rows dragged onto a folder to move them. Text files can be uploaded or dropped in from your computer (up to 256 KiB each, never overwriting), and files and folders can be duplicated; anyone can download a file.
-- **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it.
+- **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it. While it runs, the browser tab shows the time left, and each member is alerted at 60, 15, 5 and 1 minutes left and when time is up (also as a desktop notification if they turn on **Notify me** in the clock).
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
 - **Export.** Download the workspace as a ZIP, or a JSON snapshot that can be imported again.
 

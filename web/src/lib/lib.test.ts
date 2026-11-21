@@ -7,7 +7,18 @@ import {
   type LocalEditContext,
 } from "../state/roomReducer";
 import { readServerCaps, WEB_CLIENT } from "./capabilities";
-import { formatClock, formatDuration, getContestClock, parseDuration } from "./contest";
+import { createClockNotifyPref } from "./clockNotify";
+import {
+  CLOCK_ALERT_MINUTES,
+  clockAlertDecision,
+  crossedThresholds,
+  describeClockAlert,
+  formatClock,
+  formatDuration,
+  getContestClock,
+  parseDuration,
+  type ClockAlertMemory,
+} from "./contest";
 import {
   createEditorPrefsStore,
   DEFAULT_EDITOR_PREFS,
@@ -38,6 +49,7 @@ import {
   normalizeRoomCode,
   readRoomFromLocation,
   roomPath,
+  roomTitle,
 } from "./validation";
 import {
   baseName,
@@ -855,6 +867,164 @@ describe("contest clock", () => {
     expect(clock.phase).toBe("running");
     expect(formatClock(clock.remainingMs)).toBe("71:59:00");
     expect(formatDuration(72 * 60)).toBe("72 h");
+  });
+});
+
+describe("clock alerts", () => {
+  const start = Date.parse("2026-11-01T10:00:00.000Z");
+  const minute = 60_000;
+  const running = (durationMinutes = 300) =>
+    contest({ durationMinutes, startedAt: "2026-11-01T10:00:00.000Z" });
+  /** Run the check at each time (minutes after the start); collect the alerts. */
+  function watch(steps: Array<{ at: number; contest: ContestState }>) {
+    let memory: ClockAlertMemory = null;
+    const alerts: number[] = [];
+
+    for (const step of steps) {
+      const decision = clockAlertDecision(
+        step.contest,
+        start + step.at * minute,
+        CLOCK_ALERT_MINUTES,
+        memory
+      );
+
+      memory = decision.memory;
+      if (decision.alert !== null) alerts.push(decision.alert);
+    }
+
+    return alerts;
+  }
+
+  test("a threshold counts when the time left passes it", () => {
+    expect(crossedThresholds(15 * minute + 1, 15 * minute, [60, 15, 5])).toBe(15);
+    expect(crossedThresholds(15 * minute + 1000, 15 * minute - 1000, [60, 15, 5])).toBe(15);
+    expect(crossedThresholds(15 * minute, 15 * minute - 1000, [60, 15, 5])).toBe(null);
+    expect(crossedThresholds(20 * minute, 16 * minute, [60, 15, 5])).toBe(null);
+    expect(crossedThresholds(1000, 0, [5, 0])).toBe(0);
+    expect(crossedThresholds(0, 0, [5, 0])).toBe(null);
+    expect(crossedThresholds(16 * minute, 14 * minute, [])).toBe(null);
+  });
+
+  test("several thresholds passed in one tick report only the smallest", () => {
+    // The laptop slept from 70 minutes left to 3 minutes left.
+    expect(crossedThresholds(70 * minute, 3 * minute, [60, 15, 5, 1, 0])).toBe(5);
+    expect(crossedThresholds(70 * minute, 0, [60, 15, 5, 1, 0])).toBe(0);
+    expect(watch([{ at: 230, contest: running() }, { at: 297, contest: running() }])).toEqual([5]);
+  });
+
+  test("each alert comes once, as the clock runs down to time up", () => {
+    const steps = [];
+
+    for (let at = 235; at <= 302; at += 0.5) steps.push({ at, contest: running() });
+
+    expect(watch(steps)).toEqual([60, 15, 5, 1, 0]);
+  });
+
+  test("joining late or reloading does not announce what already passed", () => {
+    // First seen with 10 minutes left: nothing about 60 or 15 minutes, but
+    // the next threshold still comes when it is reached.
+    expect(watch([{ at: 290, contest: running() }, { at: 290.5, contest: running() }])).toEqual([]);
+    expect(
+      watch([
+        { at: 290, contest: running() },
+        { at: 295.5, contest: running() },
+      ])
+    ).toEqual([5]);
+  });
+
+  test("a changed length starts afresh instead of replaying alerts", () => {
+    // 20 minutes left, then the length is cut so only 3 remain: no 15 or 5.
+    expect(
+      watch([
+        { at: 280, contest: running(300) },
+        { at: 280.5, contest: running(283) },
+        { at: 281, contest: running(283) },
+      ])
+    ).toEqual([]);
+    // Lengthened past an alert already given: it comes again when reached.
+    expect(
+      watch([
+        { at: 284, contest: running(300) },
+        { at: 286, contest: running(300) },
+        { at: 286.5, contest: running(320) },
+        { at: 305.5, contest: running(320) },
+      ])
+    ).toEqual([15, 15]);
+  });
+
+  test("a reset re-arms the alerts for the next contest", () => {
+    const again = contest({ durationMinutes: 300, startedAt: "2026-11-01T15:30:00.000Z" });
+
+    expect(
+      watch([
+        { at: 299, contest: running() },
+        { at: 300.5, contest: running() },
+        { at: 301, contest: contest() },
+        { at: 330, contest: again },
+        { at: 330 + 300.5, contest: again },
+      ])
+    ).toEqual([0, 0]);
+  });
+
+  test("a contest ended by hand, or not started, has nothing to announce", () => {
+    const ended = contest({
+      startedAt: "2026-11-01T10:00:00.000Z",
+      endedAt: "2026-11-01T14:50:00.000Z",
+    });
+
+    expect(watch([{ at: 280, contest: running() }, { at: 296, contest: ended }])).toEqual([]);
+    expect(watch([{ at: 0, contest: contest() }, { at: 400, contest: contest() }])).toEqual([]);
+    expect(clockAlertDecision(null, start, CLOCK_ALERT_MINUTES, null)).toEqual({
+      alert: null,
+      memory: null,
+    });
+  });
+
+  test("a clock correction that adds time back does not repeat an alert", () => {
+    expect(
+      watch([
+        { at: 284, contest: running() },
+        { at: 285.1, contest: running() },
+        { at: 284.9, contest: running() },
+        { at: 285.2, contest: running() },
+      ])
+    ).toEqual([15]);
+  });
+
+  test("alerts are worded for people", () => {
+    expect(describeClockAlert(60)).toBe("1 hour left in the contest.");
+    expect(describeClockAlert(120)).toBe("2 hours left in the contest.");
+    expect(describeClockAlert(15)).toBe("15 minutes left in the contest.");
+    expect(describeClockAlert(1)).toBe("1 minute left in the contest.");
+    expect(describeClockAlert(0)).toBe("Time is up. The contest is over.");
+    expect(roomTitle("ABCDEF")).toBe("ABC-DEF · ICPC Live");
+    expect(roomTitle("room-12ab34cd")).toBe("room-12ab34cd · ICPC Live");
+  });
+
+  test("the notification choice is remembered, and blocked storage means no", () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    };
+    const broken = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+
+    expect(createClockNotifyPref(storage).get()).toBe(false);
+    createClockNotifyPref(storage).set(true);
+    expect(createClockNotifyPref(storage).get()).toBe(true);
+    expect([...data.keys()]).toEqual(["icpc.clockNotify"]);
+    createClockNotifyPref(storage).set(false);
+    expect(createClockNotifyPref(storage).get()).toBe(false);
+    expect(createClockNotifyPref(broken).get()).toBe(false);
+    expect(() => createClockNotifyPref(broken).set(true)).not.toThrow();
+    expect(createClockNotifyPref(null).get()).toBe(false);
   });
 });
 

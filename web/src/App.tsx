@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Landing } from "./components/Landing";
 import { RoomView } from "./components/RoomView";
 import { CloseIcon } from "./components/icons";
-import { cleanRoomInput, readRoomFromLocation, roomPath } from "./lib/validation";
+import { cleanRoomInput, readRoomFromLocation, roomPath, roomTitle } from "./lib/validation";
 import { getSessionStore, useRoomConnection } from "./state/useRoomConnection";
 
 export function App() {
@@ -30,7 +30,8 @@ export function App() {
       }
 
       setUrlRoom(roomId);
-      document.title = `${roomId} · ICPC Live`;
+      // While a contest runs, RoomView puts the time left in front of this.
+      document.title = roomTitle(roomId);
     }
 
     if (phase === "idle") {

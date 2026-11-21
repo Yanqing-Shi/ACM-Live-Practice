@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Warns you when the contest clock reaches 60, 15, 5 and 1 minutes left and when time is up. Choose the minutes with the `icpcLive.clockAlerts` setting; an empty list turns the warnings off. The status-bar clock turns yellow in the last five minutes.
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
 
 ## 0.2.3

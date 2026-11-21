@@ -1,9 +1,13 @@
 import * as vscode from "vscode";
 import {
+  clockAlertDecision,
+  clockAlertThresholds,
+  describeClockAlert,
   formatClock,
   formatDuration,
   getContestClock,
   parseLengthInput,
+  type ClockAlertMemory,
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
@@ -161,6 +165,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
     { dispose: () => client.disconnect() },
+    { dispose: () => clearInterval(clockAlertTimer) },
 
     command("icpcLive.createRoom", createRoom),
     command("icpcLive.joinRoom", () => joinRoom()),
@@ -190,6 +195,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     if (accessChanged || current === null) syncFileSystemAccess();
 
     notifyControlRequest();
+    watchClockAlerts();
 
     if (previous === null && current !== null) {
       // VS Code adds extension sections to the Explorer collapsed. Open ours
@@ -790,6 +796,42 @@ async function clockMenu(): Promise<void> {
       client.send({ type: choice.action === "end" ? "contest_end" : "contest_reset" });
     }
   }
+}
+
+// --- contest clock alerts -----------------------------------------------------
+
+let clockAlertMemory: ClockAlertMemory = null;
+let clockAlertTimer: ReturnType<typeof setInterval> | undefined;
+
+/** Warn at the minutes listed in icpcLive.clockAlerts, and when time is up. */
+function checkClockAlerts(): void {
+  const decision = clockAlertDecision(
+    client.state?.contest ?? null,
+    Date.now() + client.serverTimeOffsetMs,
+    clockAlertThresholds(vscode.workspace.getConfiguration("icpcLive").get("clockAlerts")),
+    clockAlertMemory
+  );
+
+  clockAlertMemory = decision.memory;
+
+  if (decision.alert !== null) {
+    void vscode.window.showWarningMessage(`ICPC Live: ${describeClockAlert(decision.alert)}`);
+  }
+}
+
+/** Check once a second while a contest runs, like the status-bar clock. */
+function watchClockAlerts(): void {
+  const contest = client.state?.contest;
+  const running = Boolean(contest?.startedAt && !contest.endedAt);
+
+  if (running && !clockAlertTimer) {
+    clockAlertTimer = setInterval(checkClockAlerts, 1000);
+  } else if (!running && clockAlertTimer) {
+    clearInterval(clockAlertTimer);
+    clockAlertTimer = undefined;
+  }
+
+  checkClockAlerts();
 }
 
 // --- live typing --------------------------------------------------------------

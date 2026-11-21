@@ -47,6 +47,8 @@ test("client messages with wrong field types are rejected", () => {
     { type: "nope" },
     { type: "join_room", roomId: 5, userName: "A" },
     { type: "join_room", roomId: "ABCDEF", userName: "A", sessionToken: 1 },
+    { type: "join_room", roomId: "ABCDEF", userName: "A", role: "judge" },
+    { type: "join_room", roomId: "ABCDEF", userName: "A", role: 1 },
     { type: "update_file", content: 5 },
     { type: "update_file", path: 5, content: "" },
     { type: "create_file", path: "a".repeat(5000) },
@@ -72,6 +74,7 @@ test("well-formed client messages are accepted", () => {
   const good: unknown[] = [
     { type: "join_room", roomId: "ABCDEF", userName: "A" },
     { type: "join_room", roomId: "ABCDEF", userName: "A", sessionToken: "t" },
+    { type: "join_room", roomId: "ABCDEF", userName: "A", role: "coach" },
     { type: "leave_room" },
     { type: "update_file", content: "x" },
     { type: "update_file", path: "a.cpp", content: "x" },

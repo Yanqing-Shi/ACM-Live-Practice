@@ -6,7 +6,7 @@ import {
   resetContest,
   startContest,
 } from "./contestActions";
-import { describeClient, readCapabilities, SERVER_CAPABILITIES } from "./capabilities";
+import { describeClient, offeredCapabilities, readCapabilities } from "./capabilities";
 import { appendAuditEvent } from "./events";
 import { idleCountdown, trackRequestTimes, type IdleCountdown } from "./idleHandover";
 import { ROOM_LIMITS } from "./limits";
@@ -139,10 +139,7 @@ export function registerRoomWebSocket(
   // Activity only moves the room's timestamp; the clock looks again when its
   // timer fires.
   const idleClocks = new Map<string, IdleClock>();
-  // Without the hand-over, the feature is not offered.
-  const serverCapabilities = SERVER_CAPABILITIES.filter(
-    (cap) => cap !== "idle" || idleHandoverMs > 0
-  );
+  const serverCapabilities = offeredCapabilities(idleHandoverMs);
 
   /** Save and send the room's state; the idle clock follows the change. */
   function broadcastRoomState(roomId: string): void {
@@ -496,7 +493,8 @@ export function registerRoomWebSocket(
     }
 
     const caps = readCapabilities(data.caps);
-    const claim = claimSeat(room, userName, data.sessionToken);
+    // The role only shapes a new seat; a returning member keeps their own.
+    const claim = claimSeat(room, userName, data.sessionToken, { role: data.role });
 
     if (!claim.ok) {
       sendError(socket, claim.error, joinRefusalCode(claim.code, caps));
@@ -550,6 +548,7 @@ export function registerRoomWebSocket(
       userName,
       sessionToken: claim.sessionToken,
       caps: serverCapabilities,
+      ...(claim.member.role ? { role: claim.member.role } : {}),
     });
 
     log(`[JOIN] ${userName} joined room ${roomId} (${describeClient(data.client)})`);

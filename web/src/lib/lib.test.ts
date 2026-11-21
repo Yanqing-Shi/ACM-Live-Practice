@@ -1,5 +1,6 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { formatEvent } from "../components/BottomPanel";
+import { fetchServerCaps } from "./api";
 import type { ContestState, ControlEvent, RoomStateMessage } from "../protocol";
 import {
   applyLocalFileEdit,
@@ -740,6 +741,33 @@ describe("idle hand-over countdown", () => {
     expect(formatCountdown(60_000)).toBe("1:00");
     expect(formatCountdown(605_000)).toBe("10:05");
     expect(formatCountdown(-3000)).toBe("0:00");
+  });
+});
+
+describe("server features before joining", () => {
+  const replying = (body: unknown, ok = true) =>
+    vi.fn(async () => ({ ok, json: async () => body }) as unknown as Response);
+
+  test("GET /health says whether coach seats exist; anything unclear means no", async () => {
+    try {
+      vi.stubGlobal("fetch", replying({ message: "running", caps: ["handoff", "roles", 3] }));
+      expect(await fetchServerCaps()).toEqual(["handoff", "roles"]);
+
+      // A server from before the list, an error, or no connection at all.
+      vi.stubGlobal("fetch", replying({ message: "running" }));
+      expect(await fetchServerCaps()).toEqual([]);
+      vi.stubGlobal("fetch", replying({ caps: ["roles"] }, false));
+      expect(await fetchServerCaps()).toEqual([]);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          throw new Error("offline");
+        })
+      );
+      expect(await fetchServerCaps()).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

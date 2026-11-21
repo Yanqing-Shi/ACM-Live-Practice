@@ -4,6 +4,7 @@ import type {
   ContestState,
   ControlEvent,
   FileItem,
+  MemberRole,
   RunRecord,
   StdinMode,
 } from "./protocol";
@@ -55,6 +56,8 @@ export type RoomMember = {
   tokenHash: string;
   joinedAt: string;
   lastSeenAt: string;
+  /** Set for a coach's seat, from its creation on; it never changes. */
+  role?: MemberRole;
 };
 
 export type Room = {

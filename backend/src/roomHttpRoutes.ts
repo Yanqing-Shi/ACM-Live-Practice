@@ -17,7 +17,7 @@ import {
 } from "./snapshot";
 import { buildWorkspaceZip } from "./workspaceExport";
 import { checkRunnerHealth, type RunnerHealthItem } from "./runnerHealth";
-import type { Room } from "./types";
+import type { Capability, Room } from "./types";
 import { generateRoomCode, isValidRoomId, roomIdCandidates } from "./validation";
 
 export type RegisterRoomHttpRoutesOptions = {
@@ -33,6 +33,11 @@ export type RegisterRoomHttpRoutesOptions = {
   createRoomLimiter?: RateLimiter;
   /** Extra fields for `/health/runners`, e.g. the active executor. */
   describeExecutor?: () => unknown;
+  /**
+   * The optional features this server offers, listed by `GET /health` as in
+   * `session.caps`, so clients can find out before joining.
+   */
+  capabilities?: readonly Capability[];
 };
 
 const RUNNER_HEALTH_CACHE_MS = 60_000;
@@ -75,6 +80,7 @@ export function registerRoomHttpRoutes({
   trustProxy = false,
   createRoomLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20 }),
   describeExecutor,
+  capabilities = [],
 }: RegisterRoomHttpRoutesOptions): void {
   let runnerHealthCache: { at: number; runners: RunnerHealthItem[] } | null = null;
 
@@ -148,6 +154,8 @@ export function registerRoomHttpRoutes({
   app.get("/health", (_req, res) => {
     res.json({
       message: "ICPC Collab Backend is running",
+      // For example whether a client may offer joining as a coach.
+      caps: capabilities,
     });
   });
 
@@ -342,8 +350,7 @@ export function registerRoomHttpRoutes({
       return;
     }
 
-    // Importing is the controller acting, so they are not idle. Counted
-    // first: if the file names another controller, that one starts afresh.
+    // Importing is the controller acting, so they are not idle.
     markControllerActive(room, userName);
 
     try {

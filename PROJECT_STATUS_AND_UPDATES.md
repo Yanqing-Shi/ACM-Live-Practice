@@ -37,7 +37,8 @@ These are the things to check before relying on them:
 - No problem board. A list of problems with status and assignees was built and then removed (2026-11-14): without importing a contest it was a template to fill in by hand, and the team only needs an empty workspace. Rooms saved with a board still load; the board is dropped.
 - A new room is an empty workspace. Nothing is pre-created.
 - Any member may set, start, end and reset the contest clock. Only the controller touches the workspace.
-- Any member may lock a room against new names, and unlock it. The lock never removes anyone; members with a seat can always come back. It clears when the last member leaves, and the admin token can unlock a room whose members lost their seats.
+- Any member of the team may lock a room against new names, and unlock it. The lock never removes anyone; members with a seat can always come back. It clears when the last member leaves, and the admin token can unlock a room whose members lost their seats.
+- A coach seat watches without taking one of the team's seats (`ICPC_MAX_ROOM_COACHES`, 2 by default) and never holds control: a coach cannot ask for it or be given it, and cannot lock or unlock the room, but may operate the clock. A seat keeps its role for good. Without accounts it is a self-chosen restriction, not a security boundary.
 - Editing is paused while a client is disconnected, so nothing can be typed and then lost if control moved on.
 - A controller who stays idle while a teammate asks loses control to the first requester: after 60 seconds without any action, and never sooner than 10 seconds after the request or while code runs (`ICPC_IDLE_HANDOVER_MS`; 0 turns it off). It applies to extension builds from before the feature too, for which mostly their typing counts as activity.
 - Hosting: no spend for now. Own PC plus a free tunnel; a paid host is chosen later.

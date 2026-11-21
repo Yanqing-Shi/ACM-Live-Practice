@@ -7,7 +7,7 @@ One member at a time holds control and can edit and run code. Everyone else sees
 ## Using it
 
 1. Install the extension (see below) and click the **ICPC Live** icon in the activity bar.
-2. Choose **Join Room** (or **Create Room**), enter the server address, the team code, and your name.
+2. Choose **Join Room** (or **Create Room**), enter the server address, the team code, and your name. If the server has coach seats, Join Room then asks whether you join as a member of the team or as a coach, who watches without taking a team seat and never holds control.
 3. The room opens in a new window. If the current window has no folder open, it is reused.
 
 The window says who you are: its folder is named after the team code and your name, for example `ZNA-MR7 (Alice)`, and the status bar starts with your name.
@@ -27,7 +27,7 @@ In the room window:
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
 | Invite teammates | **ICPC Live: Copy Invite Link**. They can join from a browser or from VS Code. |
-| Keep newcomers out | Click the status bar item for the room menu and choose **Lock room** (or **ICPC Live: Lock Room**). Nobody new can join with the code; teammates with a seat can still come back. **Room locked** in the Room view, or **Unlock room** in the same menu, opens it again. Any member can do both. |
+| Keep newcomers out | Click the status bar item for the room menu and choose **Lock room** (or **ICPC Live: Lock Room**). Nobody new can join with the code; teammates with a seat can still come back. **Room locked** in the Room view, or **Unlock room** in the same menu, opens it again. Any member of the team can do both; a coach cannot. |
 
 While you do not hold control, the room is read-only: VS Code greys out New File, New Folder, Rename and Delete in the Explorer and locks the editors, and the server refuses changes in any case.
 

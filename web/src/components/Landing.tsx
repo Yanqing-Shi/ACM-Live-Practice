@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { fetchServerCaps } from "../lib/api";
 import {
   cleanRoomInput,
   formatRoomCode,
   isJoinableRoomInput,
   isValidUserName,
 } from "../lib/validation";
+import type { MemberRole } from "../protocol";
 
 export function Landing({
   initialRoom,
@@ -18,20 +20,37 @@ export function Landing({
   initialName: string;
   busy: boolean;
   error: string | null;
-  onJoin: (roomInput: string, userName: string) => void;
-  onCreate: (userName: string) => void;
+  onJoin: (roomInput: string, userName: string, role?: MemberRole) => void;
+  onCreate: (userName: string, role?: MemberRole) => void;
 }) {
   const [name, setName] = useState(initialName);
   const [code, setCode] = useState(initialRoom ? formatRoomCode(initialRoom) : "");
   const [fieldError, setFieldError] = useState<string | null>(null);
+  // Offered only once the server is known to have coach seats: an older one
+  // would quietly give a seat of the team instead.
+  const [coachSeats, setCoachSeats] = useState(false);
+  const [asCoach, setAsCoach] = useState(false);
   const nameRef = useRef<HTMLInputElement>(null);
   const codeRef = useRef<HTMLInputElement>(null);
   const invited = initialRoom !== "";
+  const role: MemberRole | undefined = coachSeats && asCoach ? "coach" : undefined;
 
   useEffect(() => {
     // Someone following an invite link only has their name left to type.
     (invited || !initialName ? nameRef : codeRef).current?.focus();
   }, [invited, initialName]);
+
+  useEffect(() => {
+    let current = true;
+
+    void fetchServerCaps().then((caps) => {
+      if (current) setCoachSeats(caps.includes("roles"));
+    });
+
+    return () => {
+      current = false;
+    };
+  }, []);
 
   function checkName(): string | null {
     const trimmed = name.trim();
@@ -64,7 +83,7 @@ export function Landing({
     }
 
     setFieldError(null);
-    onJoin(cleanRoomInput(code), userName);
+    onJoin(cleanRoomInput(code), userName, role);
   }
 
   function create() {
@@ -72,7 +91,7 @@ export function Landing({
     if (!userName) return;
 
     setFieldError(null);
-    onCreate(userName);
+    onCreate(userName, role);
   }
 
   const message = fieldError || error;
@@ -126,6 +145,19 @@ export function Landing({
               {busy ? "Joining…" : "Join room"}
             </button>
           </div>
+
+          {coachSeats ? (
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={asCoach}
+                onChange={(event) => setAsCoach(event.target.checked)}
+              />
+              <span>
+                Join as coach <span className="muted">· watch only, without taking a team seat</span>
+              </span>
+            </label>
+          ) : null}
 
           {message ? (
             <p className="field-error" role="alert">

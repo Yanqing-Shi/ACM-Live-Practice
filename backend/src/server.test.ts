@@ -6,6 +6,7 @@ import path from "path";
 import test, { after } from "node:test";
 import WebSocket from "ws";
 import { SERVER_CAPABILITIES } from "./capabilities";
+import { ROOM_LIMITS } from "./limits";
 import { createRateLimiter } from "./rateLimit";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
@@ -862,7 +863,10 @@ test("with the hand-over off, the server does not offer it and nothing moves", a
 
     const session = await bob.next<SessionMessage>((message) => message.type === "session");
 
-    assert.deepEqual(session.caps, ["handoff", "lock"]);
+    assert.deepEqual(
+      session.caps,
+      SERVER_CAPABILITIES.filter((cap) => cap !== "idle")
+    );
     bob.send({ type: "request_control" });
     await alice.client.state((state) => state.controlRequests.includes("Bob"));
 
@@ -874,6 +878,143 @@ test("with the hand-over off, the server does not offer it and nothing moves", a
       false
     );
   });
+});
+
+/** Join as a coach, with a client that knows about roles. */
+async function coachJoin(
+  connect: () => Promise<TestClient>,
+  roomId: string,
+  userName: string,
+  sessionToken?: string
+) {
+  const client = await connect();
+
+  client.send({ type: "join_room", roomId, userName, sessionToken, caps: ["roles"], role: "coach" });
+
+  const session = await client.next<SessionMessage>((message) => message.type === "session");
+  const state = await client.state((message) => message.members.includes(userName));
+
+  return { client, session, state };
+}
+
+test("a coach joins a full team, watches, and can never take control", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+
+    for (let player = 2; player <= ROOM_LIMITS.maxMembers; player++) {
+      await join(roomId, `Player ${player}`);
+    }
+
+    const latecomer = await connect();
+
+    latecomer.send({ type: "join_room", roomId, userName: "One Too Many" });
+    assert.equal((await latecomer.error()).code, "room_full");
+
+    // The team is full, but a coach does not take one of its seats.
+    const coach = await coachJoin(connect, roomId, "Coach");
+
+    assert.equal(coach.session.role, "coach");
+    assert.equal(coach.state.currentController, "Alice");
+    assert.deepEqual(
+      coach.state.memberStates.find((member) => member.name === "Coach"),
+      { name: "Coach", connected: true, role: "coach" }
+    );
+
+    coach.client.send({ type: "request_control" });
+
+    const refusal = await coach.client.error();
+
+    assert.equal(refusal.code, "not_controller");
+    assert.equal(refusal.message, "Coaches watch the room; they cannot take control");
+    coach.client.send({ type: "set_room_lock", locked: true });
+    assert.match((await coach.client.error()).message, /not a coach/);
+    coach.client.send({ type: "create_file", path: "coach.cpp" });
+    assert.equal((await coach.client.error()).code, "not_controller");
+
+    // The controller cannot hand it over to them either.
+    alice.client.send({ type: "give_control", targetUserName: "Coach" });
+    assert.match((await alice.client.error()).message, /coach/);
+
+    // Like any member, a coach may set the clock.
+    coach.client.send({ type: "contest_configure", durationMinutes: 90 });
+
+    const clocked = await alice.client.state((state) => state.contest.durationMinutes === 90);
+
+    assert.equal(clocked.currentController, "Alice");
+    assert.equal(clocked.locked, false);
+    assert.deepEqual(clocked.controlRequests, []);
+  });
+});
+
+test("with only coaches in, nobody has control until a member of the team arrives", async () => {
+  await withServer({}, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const coach = await coachJoin(connect, roomId, "Coach");
+
+    assert.equal(coach.state.currentController, null);
+
+    const alice = await join(roomId, "Alice");
+
+    assert.equal(alice.state.currentController, "Alice");
+    alice.client.send({ type: "leave_room" });
+
+    const alone = await coach.client.state((state) => !state.members.includes("Alice"));
+
+    assert.equal(alone.currentController, null, "control does not fall to the coach");
+
+    const bob = await join(roomId, "Bob");
+
+    assert.equal(bob.state.currentController, "Bob");
+  });
+});
+
+test("a seat keeps its role when it comes back; a role the server does not know is refused", async () => {
+  await withServer({ controllerGraceMs: 60_000 }, async ({ connect, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const coach = await coachJoin(connect, roomId, "Coach");
+
+    coach.client.socket.terminate();
+    await alice.client.state((state) => !state.members.includes("Coach"));
+
+    // Back with the seat's token, asking for no role: still a coach.
+    const back = await join(roomId, "Coach", coach.session.sessionToken, ["roles"]);
+
+    assert.equal(
+      back.state.memberStates.find((member) => member.name === "Coach")?.role,
+      "coach"
+    );
+
+    // Alice asks to come back as a coach: she stays a member of the team.
+    const aliceAgain = await coachJoin(connect, roomId, "Alice", alice.token);
+
+    assert.equal(aliceAgain.session.role, undefined);
+    assert.equal(aliceAgain.state.currentController, "Alice");
+
+    const stranger = await connect();
+
+    stranger.send({ type: "join_room", roomId, userName: "Judge", role: "judge" });
+    assert.equal((await stranger.error()).code, "invalid_message");
+  });
+});
+
+test("GET /health lists the features, so a client can offer them before joining", async () => {
+  for (const idleHandoverMs of [60_000, 0]) {
+    await withServer({ idleHandoverMs }, async ({ baseUrl, connect, createRoom }) => {
+      const roomId = await createRoom();
+      const health = (await (await fetch(`${baseUrl}/health`)).json()) as { caps?: string[] };
+      const client = await connect();
+
+      client.send({ type: "join_room", roomId, userName: "Alice" });
+
+      const session = await client.next<SessionMessage>((message) => message.type === "session");
+
+      assert.deepEqual(health.caps, session.caps);
+      assert.equal(health.caps?.includes("roles"), true);
+      assert.equal(health.caps?.includes("idle"), idleHandoverMs > 0);
+    });
+  }
 });
 
 test("the handshake: clients may announce features; old and new clients both join", async () => {

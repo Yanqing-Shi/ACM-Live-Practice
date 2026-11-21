@@ -224,6 +224,37 @@ test("a client that announces it sees the idle hand-over countdown; control pass
   });
 });
 
+test("a coach joins with that role, watches, and is refused control", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
+    const roomId = await createRoom();
+    const coach = new RoomClient({ tokens: memoryTokens(), capabilities: ["roles"] });
+    const alice = newClient();
+
+    try {
+      const first = await coach.connect({ serverUrl, roomId, userName: "Coach", role: "coach" });
+
+      assert.equal(coach.isCoach, true);
+      assert.equal(first.currentController, null, "a coach never takes control, even first");
+
+      await alice.connect({ serverUrl, roomId, userName: "Alice" });
+      await until(() => coach.state?.currentController === "Alice", "Alice to hold control");
+      assert.equal(alice.isCoach, false);
+      assert.deepEqual(
+        coach.state?.memberStates.find((member) => member.name === "Coach"),
+        { name: "Coach", connected: true, role: "coach" }
+      );
+
+      await assert.rejects(
+        coach.request({ type: "request_control" }, () => false),
+        /Coaches watch the room/
+      );
+      assert.equal(coach.canEdit, false);
+    } finally {
+      coach.disconnect();
+    }
+  });
+});
+
 test("requests wait for the room to change and surface refusals", options, async () => {
   await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
     const roomId = await createRoom();

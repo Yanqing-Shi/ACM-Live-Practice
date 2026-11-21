@@ -13,7 +13,8 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it.
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
-- **Room lock.** Once the team is in, any member can lock the room from the room menu, so a leaked code lets nobody new in. Members who already have a seat can still come back; nobody inside is removed. The lock clears when the last member leaves.
+- **Room lock.** Once the team is in, any member of the team can lock the room from the room menu, so a leaked code lets nobody new in. Members who already have a seat can still come back; nobody inside is removed. The lock clears when the last member leaves.
+- **Coach seat.** A coach joins with "Join as coach" and watches everything live without taking one of the team's seats. A coach never holds control and cannot ask for it or lock the room, but may use the contest clock. Without accounts this is a seat the coach chooses, not a security boundary.
 - **Export.** Download the workspace as a ZIP, or a JSON snapshot that can be imported again.
 
 Problem statements and judging stay on Codeforces, QOJ, or wherever the contest lives. This app does not know about problems and does not judge submissions.
@@ -59,7 +60,7 @@ The extension has its own dependencies: run `npm ci --prefix vscode-extension` o
 | Web | `web/src/lib/lib.test.ts` | File tree, permissions, room state merging, contest clock, session storage |
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
 | Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room |
-| End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, hand-over from an idle controller, contest clock, room lock, file tree, refresh, typing under load, server restart |
+| End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container. |
 
 ## Layout
@@ -90,7 +91,8 @@ All settings are environment variables read by the backend.
 | `RUN_OUTPUT_LIMIT_BYTES` | `65536` | Output kept per stream before the run is stopped |
 | `RUN_MAX_CONCURRENT` | `2` | Runs at once across all rooms; others queue |
 | `ENABLE_KOTLIN` | off | Allow Kotlin in the sandbox (needs about 1 GB to compile) |
-| `ICPC_MAX_ROOM_MEMBERS` | `6` | Seats per room |
+| `ICPC_MAX_ROOM_MEMBERS` | `6` | Team seats per room |
+| `ICPC_MAX_ROOM_COACHES` | `2` | Coach seats per room, on top of the team's (`0` allows no coaches) |
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |
 | `ICPC_IDLE_HANDOVER_MS` | `60000` | How long a connected controller may do nothing while a teammate asks for control before it passes to them (never sooner than 10 seconds after the request, never while code runs). `0` turns the hand-over off. Up to `3600000`. |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |

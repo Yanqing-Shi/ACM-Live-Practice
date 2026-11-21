@@ -75,6 +75,22 @@ test("the room lock survives a save and load; older room files load unlocked", (
   assert.equal(loadRoomFromDisk("ODDLOCK")?.locked, false);
 });
 
+test("a coach's seat keeps its role across a save and load", () => {
+  const room = createDefaultRoom();
+
+  claimSeat(room, "Alice", undefined);
+  claimSeat(room, "Coach", undefined, { role: "coach" });
+  saveRoomToDisk("COACHED", room);
+
+  assert.deepEqual(
+    loadRoomFromDisk("COACHED")?.members.map((member) => [member.name, member.role]),
+    [
+      ["Alice", undefined],
+      ["Coach", "coach"],
+    ]
+  );
+});
+
 test("saving leaves no temporary files behind", () => {
   saveRoomToDisk("ATOMIC", createDefaultRoom());
   saveRoomToDisk("ATOMIC", createDefaultRoom());

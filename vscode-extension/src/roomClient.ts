@@ -119,6 +119,7 @@ export class RoomClient {
   private statusValue: ClientStatus = "idle";
   private offsetMs = 0;
   private serverCaps: ReadonlySet<string> = new Set();
+  private coachSeat = false;
   private countdownValue: ControlCountdown | null = null;
   private wasEditable = false;
   private reconnectAttempt = 0;
@@ -199,6 +200,14 @@ export class RoomClient {
     );
   }
 
+  /**
+   * Whether this seat is a coach's, as the server said on joining: a coach
+   * watches, and never holds or asks for control.
+   */
+  get isCoach(): boolean {
+    return this.coachSeat;
+  }
+
   /** Editing needs control and a live connection, as in the web app. */
   get canEdit(): boolean {
     return this.isController && this.statusValue === "connected";
@@ -226,6 +235,7 @@ export class RoomClient {
     this.close();
     this.identityValue = identity;
     this.stateValue = null;
+    this.coachSeat = false;
     this.wasEditable = false;
     this.reconnectAttempt = 0;
     this.unackedFiles.clear();
@@ -514,6 +524,8 @@ export class RoomClient {
           sessionToken: this.options.tokens.getToken(identity),
           caps: this.options.capabilities ?? [],
           ...(this.options.client ? { client: this.options.client } : {}),
+          // Only for a new seat; a returning one keeps its role whatever this says.
+          ...(identity.role ? { role: identity.role } : {}),
         } satisfies ClientMessage)
       );
     });
@@ -564,11 +576,14 @@ export class RoomClient {
     if (!identity) return;
 
     if (effect.kind === "session") {
-      // The server answers with the canonical id for the code that was typed.
+      // The server answers with the canonical id for the code that was typed,
+      // and with the role the seat really has.
+      this.coachSeat = effect.session.role === "coach";
       this.identityValue = {
         serverUrl: identity.serverUrl,
         roomId: effect.session.roomId,
         userName: effect.session.userName,
+        ...(this.coachSeat ? { role: "coach" as const } : {}),
       };
       this.options.tokens.saveToken(this.identityValue, effect.session.sessionToken);
       // Servers before the handshake send no list: no optional features.

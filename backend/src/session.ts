@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "crypto";
 import { ROOM_LIMITS } from "./limits";
-import type { ErrorCode, Room, RoomMember } from "./types";
+import type { ErrorCode, MemberRole, Room, RoomMember } from "./types";
 
 export function createSessionToken(): string {
   return randomBytes(24).toString("base64url");
@@ -23,6 +23,11 @@ function tokenMatches(member: RoomMember, token: string): boolean {
 
 export function findMember(room: Room, userName: string): RoomMember | null {
   return room.members.find((member) => member.name === userName) || null;
+}
+
+/** Whether `userName`'s seat is a coach's: they watch and never hold control. */
+export function isCoach(room: Room, userName: string): boolean {
+  return findMember(room, userName)?.role === "coach";
 }
 
 export function findMemberByToken(
@@ -53,15 +58,28 @@ function isConnected(room: Room, userName: string): boolean {
  * A name that already has a seat can only be taken again with the token that
  * was issued for it, so a refresh resumes the seat and nobody else can use the
  * name. A new name gets a new seat and a new token, unless the room is locked.
+ *
+ * A seat keeps the role it was created with: `role` only matters for a new
+ * one. Coaches have their own seats (`maxCoaches`), so a coach never takes
+ * one of the team's, and a full team still leaves room for its coach.
  */
 export function claimSeat(
   room: Room,
   userName: string,
   sessionToken: string | undefined,
-  options: { now?: Date; maxMembers?: number; staleSeatMs?: number } = {}
+  options: {
+    now?: Date;
+    maxMembers?: number;
+    maxCoaches?: number;
+    staleSeatMs?: number;
+    role?: MemberRole;
+  } = {}
 ): ClaimSeatResult {
   const now = options.now || new Date();
-  const maxMembers = options.maxMembers ?? ROOM_LIMITS.maxMembers;
+  const coach = options.role === "coach";
+  const maxSeats = coach
+    ? options.maxCoaches ?? ROOM_LIMITS.maxCoaches
+    : options.maxMembers ?? ROOM_LIMITS.maxMembers;
   const staleSeatMs = options.staleSeatMs ?? ROOM_LIMITS.staleSeatMs;
   const existing = findMember(room, userName);
 
@@ -84,8 +102,11 @@ export function claimSeat(
     return { ok: false, code: "room_locked", error: ROOM_LOCKED_MESSAGE };
   }
 
-  if (room.members.length >= maxMembers) {
-    const reusable = room.members
+  // Team seats and coach seats are counted, and reused, separately.
+  const sameKind = room.members.filter((member) => (member.role === "coach") === coach);
+
+  if (sameKind.length >= maxSeats) {
+    const reusable = sameKind
       .filter(
         (member) =>
           !isConnected(room, member.name) &&
@@ -98,7 +119,9 @@ export function claimSeat(
       return {
         ok: false,
         code: "room_full",
-        error: `This room is full (${maxMembers} members).`,
+        error: coach
+          ? `This room has no free coach seat (${maxSeats} at most).`
+          : `This room is full (${maxSeats} members).`,
       };
     }
 
@@ -111,6 +134,7 @@ export function claimSeat(
     tokenHash: hashSessionToken(token),
     joinedAt: now.toISOString(),
     lastSeenAt: now.toISOString(),
+    ...(coach ? { role: "coach" as const } : {}),
   };
 
   room.members.push(member);
@@ -118,14 +142,15 @@ export function claimSeat(
 }
 
 /**
- * Free a seat after an explicit leave. When the last seat goes, the lock goes
- * with it: nobody would be left who could unlock the room. (A dropped
- * connection keeps its seat, so it does not count.)
+ * Free a seat after an explicit leave. When the last team member's seat
+ * goes, the lock goes with it: nobody would be left who could unlock the
+ * room, since coaches cannot. (A dropped connection keeps its seat, so it
+ * does not count.)
  */
 export function releaseSeat(room: Room, userName: string): void {
   room.members = room.members.filter((member) => member.name !== userName);
 
-  if (room.members.length === 0) {
+  if (!room.members.some((member) => member.role !== "coach")) {
     room.locked = false;
   }
 }
@@ -171,6 +196,8 @@ export function sanitizeMembers(value: unknown): RoomMember[] {
         typeof candidate.lastSeenAt === "string"
           ? candidate.lastSeenAt
           : fallbackTime,
+      // Rooms saved before roles existed have team members only.
+      ...(candidate.role === "coach" ? { role: "coach" as const } : {}),
     });
   }
 

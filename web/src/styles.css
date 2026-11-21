@@ -232,6 +232,19 @@ select {
   font-size: 13px;
 }
 
+/* A choice under a form, such as joining as a coach. */
+.form .checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 400;
+}
+
+.checkbox-row input {
+  margin: 0;
+  padding: 0;
+}
+
 .field-hint {
   color: var(--muted);
   font-size: 13px;
@@ -501,6 +514,16 @@ select {
   font-size: 11px;
   color: var(--muted);
   font-weight: 500;
+}
+
+/* A coach watches the team: marked on their pill. */
+.member .role-badge {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .member-name {

@@ -4,6 +4,7 @@ import { createServer, type Server } from "http";
 import type { AddressInfo } from "net";
 import fs from "fs";
 import path from "path";
+import { offeredCapabilities } from "./capabilities";
 import { ROOM_LIMITS } from "./limits";
 import {
   clearPersistedAuditEvents,
@@ -159,6 +160,7 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
     adminToken: options.adminToken,
     trustProxy: options.trustProxy,
     createRoomLimiter,
+    capabilities: offeredCapabilities(options.idleHandoverMs ?? ROOM_LIMITS.idleHandoverMs),
     describeExecutor: () => {
       try {
         const executor = getDefaultExecutor();

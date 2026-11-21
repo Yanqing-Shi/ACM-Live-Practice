@@ -12,9 +12,20 @@ export type RoomMenuItem = {
 export type RoomMenuViewer = {
   userName: string;
   isController: boolean;
+  /** A coach watches: they cannot ask for control or lock the room. */
+  isCoach?: boolean;
   /** Whether the server supports an optional feature. */
   can: (cap: Capability) => boolean;
 };
+
+/** Connected members other than `userName` who could be given control: not coaches. */
+export function teammatesWhoCanTakeControl(state: RoomStateMessage, userName: string): string[] {
+  const coaches = new Set(
+    state.memberStates.filter((member) => member.role === "coach").map((member) => member.name)
+  );
+
+  return state.members.filter((name) => name !== userName && !coaches.has(name));
+}
 
 export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): RoomMenuItem[] {
   const items: RoomMenuItem[] = [];
@@ -28,13 +39,14 @@ export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): Room
 
     if (me.can("handoff")) {
       // Teammates who are asking already have an entry of their own above.
-      for (const name of state.members) {
-        if (name !== me.userName && !state.controlRequests.includes(name)) {
+      // A coach never takes control.
+      for (const name of teammatesWhoCanTakeControl(state, me.userName)) {
+        if (!state.controlRequests.includes(name)) {
           items.push({ label: `$(key) Give control to ${name}`, run: `give:${name}` });
         }
       }
     }
-  } else if (!state.controlRequests.includes(me.userName)) {
+  } else if (!me.isCoach && !state.controlRequests.includes(me.userName)) {
     items.push({ label: "$(edit) Request control", run: "icpcLive.requestControl" });
   }
 
@@ -44,8 +56,8 @@ export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): Room
     { label: "$(link) Copy invite link", run: "icpcLive.copyInvite" }
   );
 
-  // Any member may lock the room or unlock it, like the clock.
-  if (me.can("lock")) {
+  // Any member of the team may lock the room or unlock it; a coach may not.
+  if (me.can("lock") && !me.isCoach) {
     items.push(
       state.locked
         ? { label: "$(unlock) Unlock room", description: "let new people join again", run: "icpcLive.unlockRoom" }

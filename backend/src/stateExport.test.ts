@@ -10,16 +10,29 @@ import {
 } from "./persistence";
 import { buildRoomStateMessage } from "./roomBroadcast";
 import {
+  addClientToRoom,
   createDefaultRoom,
   createFile,
   createFolder,
+  detachClient,
+  requestControl,
   updateActiveFileContent,
 } from "./roomActions";
+import { claimSeat } from "./session";
 import {
   buildRoomSnapshot,
   restoreRoomFromSnapshot,
 } from "./snapshot";
-import type { Room, RunRecord } from "./types";
+import type { ClientInfo, Room, RunRecord } from "./types";
+
+/** A connected member of `room` with a seat; a coach when `role` says so. */
+function seat(room: Room, userName: string, role?: "coach"): ClientInfo {
+  const client = { socket: { readyState: 1 } as ClientInfo["socket"], userName };
+
+  claimSeat(room, userName, undefined, { role });
+  addClientToRoom(room, client);
+  return client;
+}
 
 function createRunRecord(overrides: Partial<RunRecord> = {}): RunRecord {
   return {
@@ -210,6 +223,54 @@ test("a snapshot from before the lock leaves the room's lock as it is", () => {
 
   restoreRoomFromSnapshot(locked, { ...oldSnapshot, locked: false });
   assert.equal(locked.locked, false);
+});
+
+test("an import keeps who holds control and who asks; the file cannot hand it to a coach", () => {
+  const room = createDefaultRoom();
+
+  seat(room, "Alice");
+  seat(room, "Bob");
+  seat(room, "Coach", "coach");
+  requestControl(room, "Bob");
+
+  restoreRoomFromSnapshot(room, {
+    files: [{ path: "main.py", content: "print(1)\n" }],
+    folders: [],
+    currentController: "Coach",
+    controlRequests: ["Coach"],
+  });
+
+  assert.equal(room.currentController, "Alice");
+  assert.deepEqual(room.controlRequests, ["Bob"]);
+  assert.equal(room.files[0].path, "main.py");
+});
+
+test("an import replaces a controller who is gone, never with a coach", () => {
+  const room = createDefaultRoom();
+  const alice = seat(room, "Alice");
+
+  seat(room, "Coach", "coach");
+  detachClient(room, alice);
+
+  const snapshot = { files: [], folders: [], currentController: "Coach" };
+
+  restoreRoomFromSnapshot(room, snapshot);
+  assert.equal(room.currentController, null, "only a coach is left");
+
+  seat(room, "Bob");
+  assert.equal(room.currentController, "Bob", "the first of the team to arrive takes it");
+});
+
+test("room updates mark coaches' seats", () => {
+  const room = createDefaultRoom();
+
+  seat(room, "Alice");
+  seat(room, "Coach", "coach");
+
+  assert.deepEqual(buildRoomStateMessage("roles", room).memberStates, [
+    { name: "Alice", connected: true },
+    { name: "Coach", connected: true, role: "coach" },
+  ]);
 });
 
 test("persisted room saves and loads state without auditEvents", () => {

@@ -149,6 +149,10 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       if (!isOptionalClientDescription(value.client)) {
         return invalid("Invalid client");
       }
+      // A role this server does not know must not quietly become a team seat.
+      if (value.role !== undefined && value.role !== "coach") {
+        return invalid("Unknown role");
+      }
       break;
 
     case "leave_room":

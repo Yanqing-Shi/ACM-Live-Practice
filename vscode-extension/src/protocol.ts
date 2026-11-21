@@ -44,8 +44,20 @@ export type ContestState = {
  * - "idle": control passes by itself from a controller who stays idle while
  *   a teammate is asking for it (`control_countdown`). Listed only while the
  *   server has this hand-over turned on.
+ * - "roles": a seat can be a coach's, which watches, never holds control
+ *   and does not take one of the team's seats (`join_room.role`,
+ *   `session.role`, `MemberState.role`).
+ *
+ * `GET /health` lists the same features as `caps`, so a client can find out
+ * before joining, for example whether to offer joining as a coach.
  */
-export type Capability = "handoff" | "lock" | "idle";
+export type Capability = "handoff" | "lock" | "idle" | "roles";
+
+/**
+ * A seat's role, when it is not a team member's. A coach watches: never
+ * holds control, cannot ask for it, and has its own seats outside the team's.
+ */
+export type MemberRole = "coach";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -68,6 +80,13 @@ export type JoinRoomMessage = {
   caps?: Capability[];
   /** Older clients send none. */
   client?: ClientDescription;
+  /**
+   * The role of a new seat. A seat keeps its role for good: a returning
+   * member gets their own whatever this says. Send only to a server that
+   * lists "roles" (in `GET /health`): older servers ignore it and would give
+   * a team member's seat.
+   */
+  role?: MemberRole;
 };
 
 export type LeaveRoomMessage = {
@@ -274,6 +293,8 @@ export type ControlEvent = {
 export type MemberState = {
   name: string;
   connected: boolean;
+  /** Set for a coach's seat. Older servers send none. */
+  role?: MemberRole;
 };
 
 /** Sent once after a successful join. The client keeps the token to rejoin. */
@@ -284,6 +305,8 @@ export type SessionMessage = {
   sessionToken: string;
   /** Optional features this server supports. Older servers send none. */
   caps?: Capability[];
+  /** This seat's role, when it is not a team member's. */
+  role?: MemberRole;
 };
 
 export type RoomStateMessage = {

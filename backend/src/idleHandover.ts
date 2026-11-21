@@ -1,3 +1,4 @@
+import { isCoach } from "./session";
 import type { Room } from "./types";
 
 /**
@@ -54,7 +55,7 @@ export function idleCountdown(room: Room, idleMs: number, now: number): IdleCoun
 
   const connected = new Set(room.clients.map((client) => client.userName));
   const requester = room.controlRequests.find(
-    (name) => name !== controller && connected.has(name)
+    (name) => name !== controller && connected.has(name) && !isCoach(room, name)
   );
 
   if (requester === undefined) return null;

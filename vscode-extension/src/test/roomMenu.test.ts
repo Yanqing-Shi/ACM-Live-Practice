@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Capability, RoomStateMessage } from "../protocol";
-import { roomMenuItems, type RoomMenuItem, type RoomMenuViewer } from "../roomMenu";
+import {
+  roomMenuItems,
+  teammatesWhoCanTakeControl,
+  type RoomMenuItem,
+  type RoomMenuViewer,
+} from "../roomMenu";
 
 function state(overrides: Partial<RoomStateMessage> = {}): RoomStateMessage {
   return {
@@ -75,6 +80,33 @@ test("any member can lock the room from the menu, and unlock it once locked", ()
   assert.equal(lockEntry(roomMenuItems(state(), viewer("Grace"))), undefined);
   // Leaving stays the last entry.
   assert.equal(roomMenuItems(state(), viewer("Grace", ["lock"])).at(-1)?.run, "icpcLive.leaveRoom");
+});
+
+test("control is never offered to a coach", () => {
+  const withCoach = state({
+    members: ["Ada", "Grace", "Coach"],
+    memberStates: [
+      { name: "Ada", connected: true },
+      { name: "Grace", connected: true },
+      { name: "Coach", connected: true, role: "coach" },
+    ],
+  });
+
+  assert.deepEqual(teammatesWhoCanTakeControl(withCoach, "Ada"), ["Grace"]);
+  assert.deepEqual(
+    runs(roomMenuItems(withCoach, viewer("Ada", ["handoff"]))).filter((run) => run.startsWith("give:")),
+    ["give:Grace"]
+  );
+});
+
+test("a coach is offered neither control nor the lock", () => {
+  const coach: RoomMenuViewer = { ...viewer("Coach", ["handoff", "lock"]), isCoach: true };
+  const entries = runs(roomMenuItems(state(), coach));
+
+  assert.equal(entries.includes("icpcLive.requestControl"), false);
+  assert.equal(entries.some((run) => run.endsWith("lockRoom")), false);
+  assert.equal(entries.includes("icpcLive.clockMenu"), true, "the clock is for everyone");
+  assert.equal(entries.at(-1), "icpcLive.leaveRoom");
 });
 
 test("without the server feature, or without control, nothing can be given", () => {

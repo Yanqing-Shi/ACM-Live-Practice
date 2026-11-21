@@ -13,6 +13,7 @@ import {
   rejectControl,
   requestControl,
 } from "./roomActions";
+import { claimSeat } from "./session";
 import type { ClientInfo, ClientMessage } from "./types";
 
 function mockClient(userName: string): ClientInfo {
@@ -93,10 +94,10 @@ test("control request is observer-allowed, approval and rejection remain control
 
 test("every room message type has a rule, and refusals carry their reason", () => {
   for (const [type, rule] of Object.entries(MESSAGE_RULES)) {
-    assert.ok(rule.who === "member" || rule.who === "controller", type);
+    assert.ok(["member", "player", "controller"].includes(rule.who), type);
     assert.ok(rule.refusal === "error" || rule.refusal === "drop", type);
 
-    if (rule.who === "controller") {
+    if (rule.who !== "member") {
       assert.equal(typeof rule.error, "string", `${type} explains its refusal`);
     }
   }
@@ -116,4 +117,31 @@ test("every room message type has a rule, and refusals carry their reason", () =
     checkMessagePermission(room, "Alice", "made_up" as ClientMessage["type"]).ok,
     false
   );
+});
+
+test("a coach may send only what any member may: the clock, not the lock or control", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+  claimSeat(room, "Coach", undefined, { role: "coach" });
+  addClientToRoom(room, mockClient("Coach"));
+
+  for (const [type, rule] of Object.entries(MESSAGE_RULES)) {
+    const messageType = type as ClientMessage["type"];
+    const coach = checkMessagePermission(room, "Coach", messageType);
+    const observer = checkMessagePermission(room, "Bob", messageType);
+
+    assert.equal(coach.ok, rule.who === "member", `a coach sending ${type}`);
+    assert.equal(observer.ok, rule.who !== "controller", `a player without control sending ${type}`);
+    assert.deepEqual(checkMessagePermission(room, "Alice", messageType), { ok: true }, type);
+  }
+
+  assert.deepEqual(checkMessagePermission(room, "Coach", "request_control"), {
+    ok: false,
+    error: "Coaches watch the room; they cannot take control",
+    refusal: "error",
+  });
+  assert.equal(checkMessagePermission(room, "Coach", "contest_start").ok, true);
+  assert.equal(checkMessagePermission(room, "Coach", "set_room_lock").ok, false);
 });

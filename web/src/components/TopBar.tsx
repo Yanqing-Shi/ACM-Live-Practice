@@ -107,6 +107,7 @@ export function TopBar({
   canGiveControl,
   locked,
   canLock,
+  isCoach,
   send,
   onRequestControl,
   onGiveControl,
@@ -128,8 +129,10 @@ export function TopBar({
   canGiveControl: boolean;
   /** New names are refused; members with a seat can still come back. */
   locked: boolean;
-  /** The server can lock rooms. */
+  /** The server can lock rooms, and this member may (a coach may not). */
   canLock: boolean;
+  /** This member watches as a coach: they never take control. */
+  isCoach: boolean;
   send: (message: ClientMessage) => void;
   onRequestControl: () => void;
   onGiveControl: (userName: string) => void;
@@ -205,14 +208,17 @@ export function TopBar({
           {memberStates.map((member) => {
             const isController = member.name === currentController;
             const isMe = member.name === userName;
+            const coach = member.role === "coach";
             // The controller hands the keyboard over with one click. Nothing
-            // typed is lost (it is sent first), and it can be asked back.
-            const giveable = canGiveControl && member.connected && !isMe;
+            // typed is lost (it is sent first), and it can be asked back. A
+            // coach never takes it.
+            const giveable = canGiveControl && member.connected && !isMe && !coach;
             const content = (
               <>
                 {isController ? <KeyboardIcon /> : null}
                 <span className="member-name">{member.name}</span>
                 {isMe ? <span className="you">you</span> : null}
+                {coach ? <span className="role-badge">coach</span> : null}
               </>
             );
 
@@ -230,7 +236,7 @@ export function TopBar({
                 title={
                   giveable
                     ? undefined
-                    : `${member.name}${isMe ? " (you)" : ""}${
+                    : `${member.name}${isMe ? " (you)" : ""}${coach ? ", coach (watches only)" : ""}${
                         isController ? ", has control" : ""
                       }${member.connected ? "" : ", offline"}`
                 }
@@ -254,7 +260,7 @@ export function TopBar({
 
         {hasControl ? (
           <span className="control-state mine">You have control</span>
-        ) : (
+        ) : isCoach ? null : (
           <button
             type="button"
             className="button primary small"

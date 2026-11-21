@@ -23,7 +23,10 @@ export type RoomLimits = {
   maxWorkspaceSize: number;
   maxPathLength: number;
   maxConsoleInputSize: number;
+  /** The team's seats. Coaches have their own (`maxCoaches`). */
   maxMembers: number;
+  /** Coach seats per room, apart from the team's. */
+  maxCoaches: number;
   /** Characters of output kept per stream in each run-history record. */
   storedRunOutputSize: number;
   wsMaxPayloadBytes: number;
@@ -57,6 +60,7 @@ export function loadRoomLimits(): RoomLimits {
       4 * 1024 * 1024
     ),
     maxMembers: envInt("ICPC_MAX_ROOM_MEMBERS", 6, 1, 50),
+    maxCoaches: envInt("ICPC_MAX_ROOM_COACHES", 2, 0, 20),
     storedRunOutputSize: envInt(
       "ICPC_STORED_RUN_OUTPUT_SIZE",
       16 * 1024,

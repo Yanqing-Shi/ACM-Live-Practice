@@ -12,6 +12,7 @@ import type {
   Capability,
   ClientDescription,
   ClientMessage,
+  MemberRole,
   RoomStateMessage,
   RunRecord,
 } from "./protocol";
@@ -22,8 +23,9 @@ import {
   RoomFileSystemProvider,
   roomUri,
 } from "./roomFileSystemProvider";
-import { roomMenuItems } from "./roomMenu";
+import { roomMenuItems, teammatesWhoCanTakeControl } from "./roomMenu";
 import { findFile } from "./roomModel";
+import { fetchServerCapabilities } from "./serverFeatures";
 import {
   formatRoomCode,
   INPUT_SCHEME,
@@ -52,7 +54,7 @@ const TYPING_SYNC_DELAY_MS = 80;
 const SAVE_BEFORE_HANDOVER_MS = 2000;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CAPABILITIES: Capability[] = ["handoff", "lock", "idle"];
+const CAPABILITIES: Capability[] = ["handoff", "lock", "idle", "roles"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -155,6 +157,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("joined", state !== null);
     set("canEdit", client.canEdit);
     set("isController", client.isController);
+    // A coach watches: menus that ask for control or lock the room are hidden.
+    set("isCoach", state !== null && client.isCoach);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
     set("locked", state?.locked === true);
 
@@ -478,6 +482,14 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
     probe.disconnect();
   }
 
+  // Asked to coach but given a team seat: never without saying so. A name
+  // that already has a seat keeps its role.
+  if (identity.role === "coach" && joined.role !== "coach") {
+    void vscode.window.showWarningMessage(
+      `ICPC Live: you joined as a member of the team, not as a coach: the name "${joined.userName}" already has a team seat in this room, and a seat keeps its role.`
+    );
+  }
+
   registry.saveIdentity(joined);
   registry.setLastName(joined.userName);
 
@@ -493,6 +505,8 @@ async function joinRoom(previous?: RoomIdentity): Promise<void> {
   const serverUrl = await askServerUrl();
   if (!serverUrl) return;
 
+  // Asked while the code and name are typed.
+  const features = fetchServerCapabilities(serverUrl);
   const code = await vscode.window.showInputBox({
     title: "Team code",
     prompt: "The 6-character code your teammate shared, for example ABC-DEF",
@@ -505,7 +519,39 @@ async function joinRoom(previous?: RoomIdentity): Promise<void> {
   const userName = await askUserName(previous?.userName);
   if (!userName) return;
 
-  await enterRoom({ serverUrl, roomId: code.trim(), userName });
+  const role = await askRole(await features, previous?.role);
+  if (role === null) return;
+
+  await enterRoom({ serverUrl, roomId: code.trim(), userName, ...(role ? { role } : {}) });
+}
+
+/**
+ * Join as a member of the team or as a coach. Asked only when the server is
+ * known to have coach seats: an older one would quietly give a team seat.
+ * Undefined for the team, null when the question was dismissed.
+ */
+async function askRole(
+  serverCaps: string[],
+  previous: MemberRole | undefined
+): Promise<MemberRole | undefined | null> {
+  if (!serverCaps.includes("roles")) return undefined;
+
+  const team = {
+    label: "$(account) A member of the team",
+    description: "edit and run code while you hold control",
+    role: undefined,
+  };
+  const coach = {
+    label: "$(eye) A coach",
+    description: "watch the team, without taking one of its seats or ever holding control",
+    role: "coach" as const,
+  };
+  const choice = await vscode.window.showQuickPick(previous === "coach" ? [coach, team] : [team, coach], {
+    title: "Join as…",
+    ignoreFocusOut: true,
+  });
+
+  return choice ? choice.role : null;
 }
 
 async function createRoom(): Promise<void> {
@@ -588,6 +634,10 @@ function requestControl(): void {
     return;
   }
 
+  if (client.isCoach) {
+    throw new Error("Coaches watch the room; they cannot take control.");
+  }
+
   client.send({ type: "request_control" });
 }
 
@@ -634,7 +684,7 @@ async function giveControl(node?: MemberNode): Promise<void> {
     );
   }
 
-  const teammates = state.members.filter((name) => name !== client.userName);
+  const teammates = teammatesWhoCanTakeControl(state, client.userName);
 
   if (!node && teammates.length === 0) {
     void vscode.window.showInformationMessage("ICPC Live: no teammate is connected right now.");
@@ -751,6 +801,7 @@ async function showRoomMenu(): Promise<void> {
   const items = roomMenuItems(state, {
     userName: client.userName,
     isController: client.isController,
+    isCoach: client.isCoach,
     can: (cap) => client.can(cap),
   });
 
@@ -771,12 +822,16 @@ async function showRoomMenu(): Promise<void> {
 
 // --- room lock ------------------------------------------------------------------
 
-/** Keep new names out of the room, or let them in again. Any member may. */
+/** Keep new names out of the room, or let them in again. Any member of the team may. */
 function setRoomLock(locked: boolean): void {
   requireRoom();
 
   if (!client.can("lock")) {
     throw new Error("This room's server cannot lock rooms.");
+  }
+
+  if (client.isCoach) {
+    throw new Error("Only the team can lock or unlock the room, not a coach.");
   }
 
   client.send({ type: "set_room_lock", locked });

@@ -1,3 +1,5 @@
+import { readServerCaps } from "./capabilities";
+
 async function readError(response: Response): Promise<string> {
   try {
     const body = (await response.json()) as { message?: unknown };
@@ -12,6 +14,20 @@ async function readError(response: Response): Promise<string> {
 
 function authHeaders(token: string): Record<string, string> {
   return { Authorization: `Bearer ${token}` };
+}
+
+/**
+ * The optional features this server offers, from `GET /health`, known before
+ * joining. Empty for servers that do not say, or when it cannot be read.
+ */
+export async function fetchServerCaps(): Promise<string[]> {
+  try {
+    const response = await fetch("/health");
+
+    return response.ok ? readServerCaps(((await response.json()) as { caps?: unknown }).caps) : [];
+  } catch {
+    return [];
+  }
 }
 
 export async function createRoom(): Promise<string> {

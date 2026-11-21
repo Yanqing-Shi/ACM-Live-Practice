@@ -21,6 +21,7 @@ import {
   transferControlFromIdleController,
   updateActiveFileContent,
 } from "./roomActions";
+import { claimSeat } from "./session";
 
 function mockClient(userName: string): ClientInfo {
   return {
@@ -231,6 +232,35 @@ test("every change of controller, and every action of the controller, resets the
   room.controllerActiveAt = 0;
   giveControl(room, "Alice", "Bob");
   assert.ok((room.controllerActiveAt ?? 0) > 0, "the new controller starts active");
+});
+
+test("a coach never takes control: not by arriving first, being given it, or when it moves on", () => {
+  const room = createDefaultRoom();
+  const alice = mockClient("Alice");
+  const bob = mockClient("Bob");
+
+  claimSeat(room, "Coach", undefined, { role: "coach" });
+  addClientToRoom(room, mockClient("Coach"));
+  assert.equal(room.currentController, null, "with only a coach in, nobody has control");
+
+  addClientToRoom(room, alice);
+  assert.equal(room.currentController, "Alice", "the first member of the team gets it");
+  addClientToRoom(room, bob);
+
+  const events = room.controlTimeline.length;
+
+  assert.match(giveControl(room, "Alice", "Coach").error || "", /coach/);
+  assert.equal(room.currentController, "Alice");
+  assert.equal(room.controlTimeline.length, events, "a refusal records nothing");
+
+  // Alice's grace period ends: Bob, not the coach who has been there longer.
+  detachClient(room, alice);
+  assert.equal(transferControlFromAbsentController(room).newController, "Bob");
+
+  // The last member of the team leaves: nobody has control.
+  assert.equal(removeClientFromRoomState(room, bob).newController, null);
+  assert.equal(room.currentController, null);
+  assert.equal(pickNextController(room), null);
 });
 
 test("file creation adds parent folders and switches active file", () => {

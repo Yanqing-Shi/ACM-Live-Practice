@@ -2,6 +2,7 @@ import type { AuditEventAction, ClientInfo, ControlEventType, Room } from "./typ
 import { createDefaultContest } from "./contestActions";
 import { appendAuditEvent, appendControlEvent } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
+import { isCoach } from "./session";
 import {
   addParentFolders,
   chooseNextActiveFile,
@@ -54,7 +55,9 @@ export function addClientToRoom(room: Room, client: ClientInfo): ActionResult {
     actor: client.userName,
   });
 
-  if (room.currentController === null) {
+  // A coach never takes control: with only coaches in, nobody has it, and
+  // the first member of the team to arrive gets it.
+  if (room.currentController === null && !isCoach(room, client.userName)) {
     moveControl(room, client.userName, {
       type: "assigned",
       actor: "system",
@@ -227,11 +230,11 @@ function isConnected(room: Room, userName: string): boolean {
 /**
  * Who takes over when control has to move on without the controller
  * choosing: the teammate who asked first, or else whoever has been connected
- * longest. Null when nobody else is connected.
+ * longest. Never a coach. Null when no other member of the team is connected.
  */
 export function pickNextController(room: Room): string | null {
   const eligible = (name: string) =>
-    name !== room.currentController && isConnected(room, name);
+    name !== room.currentController && isConnected(room, name) && !isCoach(room, name);
 
   return (
     room.controlRequests.find(eligible) ??
@@ -259,9 +262,10 @@ const AUDIT_ACTIONS: Partial<Record<ControlEventType, AuditEventAction>> = {
 /**
  * Make `next` the controller, or nobody, and record why. Every change of
  * controller goes through here, so the same rules hold on every path:
- * control only goes to a connected member who does not hold it yet, their
- * own request is settled, and their idle time starts from now. The caller
- * has already checked that `change.actor` may move control.
+ * control only goes to a connected member of the team (never a coach) who
+ * does not hold it yet, their own request is settled, and their idle time
+ * starts from now. The caller has already checked that `change.actor` may
+ * move control.
  */
 function moveControl(room: Room, next: string | null, change: ControlChange): ActionResult {
   if (next !== null) {
@@ -271,6 +275,10 @@ function moveControl(room: Room, next: string | null, change: ControlChange): Ac
 
     if (!isConnected(room, next)) {
       return { ok: false, error: `Target user "${next}" is not in this room` };
+    }
+
+    if (isCoach(room, next)) {
+      return { ok: false, error: `${next} is a coach: coaches watch and never take control` };
     }
   }
 

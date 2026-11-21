@@ -33,7 +33,7 @@ function roomState(): RoomStateMessage {
 }
 
 /** A stand-in server that records the join and answers with `session`. */
-async function fakeServer(sessionCaps: unknown) {
+async function fakeServer(sessionCaps: unknown, sessionExtra: Record<string, unknown> = {}) {
   const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
   const received: ClientMessage[] = [];
 
@@ -50,6 +50,7 @@ async function fakeServer(sessionCaps: unknown) {
           roomId: "ABCDEF",
           userName: message.userName,
           sessionToken: "token",
+          ...sessionExtra,
         };
 
         if (sessionCaps !== undefined) session.caps = sessionCaps;
@@ -80,11 +81,54 @@ test("the client announces itself and its features when it joins", async () => {
     assert.ok(join && join.type === "join_room");
     assert.deepEqual(join.client, { app: "vscode", version: "1.2.3" });
     assert.deepEqual(join.caps, []);
+    assert.equal("role" in join, false, "a member of the team sends no role");
     // Only well-formed names are kept from the server's list.
     assert.deepEqual([...client.serverCapabilities], ["tests"]);
   } finally {
     client.disconnect();
     await server.close();
+  }
+});
+
+test("joining as a coach says so, and the client takes its role from the server", async () => {
+  const coachServer = await fakeServer(["roles"], { role: "coach" });
+  const coach = new RoomClient({ tokens, capabilities: ["roles"] });
+
+  try {
+    await coach.connect({
+      serverUrl: coachServer.serverUrl,
+      roomId: "ABCDEF",
+      userName: "Coach",
+      role: "coach",
+    });
+
+    const join = coachServer.received.find((message) => message.type === "join_room");
+
+    assert.ok(join && join.type === "join_room");
+    assert.equal(join.role, "coach");
+    assert.equal(coach.isCoach, true);
+    assert.equal(coach.identity?.role, "coach");
+  } finally {
+    coach.disconnect();
+    await coachServer.close();
+  }
+
+  // A member of the team sends no role; a server that grants none means none.
+  const plainServer = await fakeServer(["roles"]);
+  const member = new RoomClient({ tokens, capabilities: ["roles"] });
+
+  try {
+    await member.connect({ serverUrl: plainServer.serverUrl, roomId: "ABCDEF", userName: "Alice", role: "coach" });
+    assert.equal(member.isCoach, false, "the seat's role is the server's answer");
+    assert.equal(member.identity?.role, undefined);
+
+    const alice = plainServer.received.find((message) => message.type === "join_room");
+
+    assert.ok(alice && alice.type === "join_room");
+    assert.equal(alice.role, "coach", "asked for, but not granted");
+  } finally {
+    member.disconnect();
+    await plainServer.close();
   }
 });
 

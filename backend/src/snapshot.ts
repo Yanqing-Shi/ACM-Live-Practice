@@ -1,6 +1,7 @@
 import { sanitizeContest } from "./contestActions";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
 import { sanitizeRunExtras } from "./persistence";
+import { transferControlFromAbsentController } from "./roomActions";
 import type { FileItem, Room, RunRecord } from "./types";
 import {
   addParentFolders,
@@ -157,11 +158,6 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
       : "";
   const activeFileExists = files.some((file) => file.path === activeFilePath);
   const onlineUsers = new Set(room.clients.map((client) => client.userName));
-  const requestedController =
-    typeof snapshot.currentController === "string"
-      ? snapshot.currentController
-      : null;
-  const previousController = room.currentController;
 
   room.files = files;
   room.folders = folders;
@@ -182,16 +178,12 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
     ? (snapshot.controlTimeline.slice(-100) as Room["controlTimeline"])
     : room.controlTimeline;
 
-  if (requestedController && onlineUsers.has(requestedController)) {
-    room.currentController = requestedController;
-  } else if (previousController && onlineUsers.has(previousController)) {
-    room.currentController = previousController;
-  } else {
-    room.currentController =
-      room.clients.length > 0 ? room.clients[0].userName : null;
-  }
-
-  room.controlRequests = readStringArray(snapshot.controlRequests).filter(
+  // Who holds control, and who is asking for it, belong to the people in the
+  // room now, not to the file: an import keeps them (the file could name
+  // anyone, a coach included). Only a controller who is gone is replaced, as
+  // when their grace period ends, which never picks a coach.
+  room.controlRequests = room.controlRequests.filter(
     (name) => onlineUsers.has(name) && name !== room.currentController
   );
+  transferControlFromAbsentController(room, "Previous controller was gone when a snapshot was imported");
 }

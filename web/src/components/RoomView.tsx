@@ -122,6 +122,11 @@ export function RoomView({
   const controllerOnline = room.memberStates.some(
     (member) => member.name === room.currentController && member.connected
   );
+  // A coach watches: they never hold control or ask for it, and cannot lock
+  // the room. The server enforces that; this only shapes what is offered.
+  const isCoach = room.memberStates.some(
+    (member) => member.name === userName && member.role === "coach"
+  );
   // The hand-over countdown, while it still matches the room: its requester
   // is asking and someone else has control.
   const countdown =
@@ -166,7 +171,8 @@ export function RoomView({
         serverTimeOffsetMs={state.serverTimeOffsetMs}
         canGiveControl={canControl && connection.can("handoff")}
         locked={room.locked === true}
-        canLock={connection.can("lock")}
+        canLock={connection.can("lock") && !isCoach}
+        isCoach={isCoach}
         send={send}
         onRequestControl={() => send({ type: "request_control" })}
         // `send` delivers what was just typed before the hand-over.
@@ -249,6 +255,18 @@ export function RoomView({
 
               {canControl ? (
                 <span className="chip editing">You are editing</span>
+              ) : isCoach ? (
+                <span
+                  className="chip readonly"
+                  data-testid="readonly-chip"
+                  title={
+                    room.currentController
+                      ? `You watch as a coach. ${room.currentController} has control.`
+                      : "You watch as a coach. Nobody has control."
+                  }
+                >
+                  Coach · read-only
+                </span>
               ) : room.currentController === userName ? (
                 // Typing is paused while offline so nothing can be typed and
                 // then lost if control has moved on by the time we are back.

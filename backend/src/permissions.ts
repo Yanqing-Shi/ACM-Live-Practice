@@ -1,11 +1,16 @@
+import { isCoach } from "./session";
 import type { ClientMessage, Room } from "./types";
 
 /** Message types sent after joining; joining and leaving are handled apart. */
 export type RoomMessageType = Exclude<ClientMessage["type"], "join_room" | "leave_room">;
 
 export type MessageRule = {
-  /** Who may send it: any member, or only the member holding control. */
-  who: "member" | "controller";
+  /**
+   * Who may send it: any member, coaches included; any member of the team
+   * (a "player", not a coach); or only the member holding control, which a
+   * coach never is.
+   */
+  who: "member" | "player" | "controller";
   /**
    * What a refused sender hears: an error message, or nothing. Silence is for
    * frequent, disposable messages, which older clients would otherwise show
@@ -28,7 +33,12 @@ const MEMBER: MessageRule = { who: "member", refusal: "error" };
  * member by accident.
  */
 export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
-  request_control: MEMBER,
+  // A coach watches: they never hold control, so they cannot ask for it.
+  request_control: {
+    who: "player",
+    refusal: "error",
+    error: "Coaches watch the room; they cannot take control",
+  },
   approve_control: {
     who: "controller",
     refusal: "error",
@@ -53,14 +63,18 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
   delete_item: controllerOnly("delete files or folders"),
   update_console_input: controllerOnly("edit console input"),
   update_stdin_mode: controllerOnly("change input mode"),
-  // Any member may operate the contest clock.
+  // Any member may operate the contest clock, a coach too.
   contest_configure: MEMBER,
   contest_start: MEMBER,
   contest_end: MEMBER,
   contest_reset: MEMBER,
-  // Who may join concerns the whole team, like the clock: any member may
-  // lock the room or unlock it.
-  set_room_lock: MEMBER,
+  // Who may join concerns the whole team, like the clock: any member of the
+  // team may lock the room or unlock it. A coach may not.
+  set_room_lock: {
+    who: "player",
+    refusal: "error",
+    error: "Only the team can lock or unlock the room, not a coach",
+  },
 };
 
 export type PermissionResult =
@@ -88,6 +102,14 @@ export function checkMessagePermission(
     return {
       ok: false,
       error: rule.error || "Only controller can change room state",
+      refusal: rule.refusal,
+    };
+  }
+
+  if (rule.who === "player" && isCoach(room, userName)) {
+    return {
+      ok: false,
+      error: rule.error || "Coaches cannot do this",
       refusal: rule.refusal,
     };
   }

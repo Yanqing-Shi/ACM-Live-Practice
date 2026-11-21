@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { ContestClock as ClockState } from "../lib/contest";
 import { formatRoomCode, roomPath } from "../lib/validation";
 import type { ClientMessage, ContestState, MemberState } from "../protocol";
 import type { ConnectionPhase } from "../state/useRoomConnection";
@@ -10,12 +11,14 @@ function MenuButton({
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
+  onEditorSettings,
   onLeave,
 }: {
   canImport: boolean;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
+  onEditorSettings: () => void;
   onLeave: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -77,6 +80,8 @@ function MenuButton({
             title: canImport ? undefined : "Only the member with control can import",
           })}
           <hr />
+          {item("Editor settings…", onEditorSettings)}
+          <hr />
           {item("Leave room", onLeave, { danger: true })}
         </div>
       ) : null}
@@ -92,12 +97,13 @@ export function TopBar({
   currentController,
   controlRequests,
   contest,
-  serverTimeOffsetMs,
+  clock,
   send,
   onRequestControl,
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
+  onEditorSettings,
   onLeave,
 }: {
   roomId: string;
@@ -107,12 +113,14 @@ export function TopBar({
   currentController: string | null;
   controlRequests: string[];
   contest: ContestState;
-  serverTimeOffsetMs: number;
+  /** The room's contest clock at the current tick. */
+  clock: ClockState;
   send: (message: ClientMessage) => void;
   onRequestControl: () => void;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
+  onEditorSettings: () => void;
   onLeave: () => void;
 }) {
   const [copied, setCopied] = useState(false);
@@ -161,7 +169,7 @@ export function TopBar({
 
       <ContestClock
         contest={contest}
-        serverTimeOffsetMs={serverTimeOffsetMs}
+        clock={clock}
         disabled={phase !== "joined"}
         send={send}
       />
@@ -216,6 +224,7 @@ export function TopBar({
           onExportZip={onExportZip}
           onExportSnapshot={onExportSnapshot}
           onImportSnapshot={onImportSnapshot}
+          onEditorSettings={onEditorSettings}
           onLeave={onLeave}
         />
       </div>

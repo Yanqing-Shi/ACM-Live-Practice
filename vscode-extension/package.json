@@ -32,6 +32,20 @@
           "type": "boolean",
           "default": true,
           "description": "While you do not hold control, open the file the controller switches to."
+        },
+        "icpcLive.clockAlerts": {
+          "type": "array",
+          "items": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "default": [
+            60,
+            15,
+            5,
+            1
+          ],
+          "description": "Minutes before the end of a contest at which to show a warning. One is also shown when time is up. An empty list turns these warnings off."
         }
       }
     },

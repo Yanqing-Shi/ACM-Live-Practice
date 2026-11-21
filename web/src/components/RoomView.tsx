@@ -1,14 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { downloadSnapshot, downloadWorkspaceZip, importSnapshot } from "../lib/api";
+import { formatClock } from "../lib/contest";
 import { editorLanguageForPath, isRunnablePath } from "../lib/language";
 import {
   getActionAvailabilityState,
   getEditorDisplayState,
 } from "../lib/permissions";
+import { roomTitle } from "../lib/validation";
 import type { RoomStateMessage, RunRecord } from "../protocol";
+import { useClockAlerts, useContestClock } from "../state/useContestClock";
+import { useEditorPrefs } from "../state/useEditorPrefs";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
 import { ConfirmDialog } from "./Dialogs";
+import { EditorSettingsDialog } from "./EditorSettings";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
 import { PlayIcon } from "./icons";
 import { TopBar } from "./TopBar";
@@ -19,6 +24,7 @@ type Dialog =
   | { kind: "delete"; item: TreeItem }
   | { kind: "import"; file: File }
   | { kind: "leave" }
+  | { kind: "editorSettings" }
   | null;
 
 export function RoomView({
@@ -30,6 +36,7 @@ export function RoomView({
 }) {
   const { userName, roomId, sessionToken, send, state, phase, addNotice } = connection;
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [editorPrefs, setEditorPrefs] = useEditorPrefs();
   // An observer may look at a file of their own choice instead of following.
   const [localPath, setLocalPath] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -56,6 +63,29 @@ export function RoomView({
     // Taking control means working in the shared active file again.
     if (canControl) setLocalPath("");
   }, [canControl]);
+
+  // One tick for the clock in the top bar, the tab title and the alerts.
+  const { now, clock } = useContestClock(room.contest, state.serverTimeOffsetMs);
+  const contestRunning = clock.phase === "running";
+  const timeLeft = contestRunning ? formatClock(clock.remainingMs) : "";
+  const clockAlert = useCallback((text: string) => addNotice("warning", text), [addNotice]);
+
+  useClockAlerts(room.contest, now, clockAlert);
+
+  // While a contest runs the tab shows the time left, so it can be seen
+  // from another tab. App sets the plain title otherwise.
+  useEffect(() => {
+    if (timeLeft) document.title = `${timeLeft} · ${roomTitle(roomId)}`;
+  }, [timeLeft, roomId]);
+
+  useEffect(() => {
+    if (!contestRunning) return;
+
+    // When the contest stops running, or this view closes, the time goes.
+    return () => {
+      document.title = roomTitle(roomId);
+    };
+  }, [contestRunning, roomId]);
 
   const run = useCallback(() => {
     if (!canRun) return;
@@ -132,12 +162,13 @@ export function RoomView({
         currentController={room.currentController}
         controlRequests={room.controlRequests}
         contest={room.contest}
-        serverTimeOffsetMs={state.serverTimeOffsetMs}
+        clock={clock}
         send={send}
         onRequestControl={() => send({ type: "request_control" })}
         onExportZip={() => runExport(() => downloadWorkspaceZip(roomId, sessionToken))}
         onExportSnapshot={() => runExport(() => downloadSnapshot(roomId, sessionToken))}
         onImportSnapshot={() => fileInput.current?.click()}
+        onEditorSettings={() => setDialog({ kind: "editorSettings" })}
         onLeave={() => setDialog({ kind: "leave" })}
       />
 
@@ -184,10 +215,19 @@ export function RoomView({
           onOpenFile={openFile}
           onCreateFile={(path) => send({ type: "create_file", path })}
           onCreateFolder={(path) => send({ type: "create_folder", path })}
+          onAddEntries={(entries) => {
+            for (const path of entries.folders) send({ type: "create_folder", path });
+
+            // The room stays on the file it is on rather than jumping to each new one.
+            for (const file of entries.files) {
+              send({ type: "create_file", path: file.path, content: file.content, activate: false });
+            }
+          }}
           onRename={(item, newPath) =>
             send({ type: "rename_item", itemType: item.type, oldPath: item.path, newPath })
           }
           onDelete={(item) => setDialog({ kind: "delete", item })}
+          onNotice={addNotice}
         />
 
         <div className="center">
@@ -252,8 +292,10 @@ export function RoomView({
                     remoteRev={state.remoteRevs[display.path] || 0}
                     language={editorLanguageForPath(display.path)}
                     readOnly={!canEdit}
+                    prefs={editorPrefs}
                     onChange={connection.editFile}
                     onRun={run}
+                    onVimError={(message) => addNotice("error", message)}
                   />
                 </Suspense>
               ) : (
@@ -347,6 +389,14 @@ export function RoomView({
               addNotice("info", "Snapshot imported");
             });
           }}
+        />
+      ) : null}
+
+      {dialog?.kind === "editorSettings" ? (
+        <EditorSettingsDialog
+          prefs={editorPrefs}
+          onChange={setEditorPrefs}
+          onClose={() => setDialog(null)}
         />
       ) : null}
 

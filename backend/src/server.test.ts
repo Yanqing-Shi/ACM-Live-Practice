@@ -373,6 +373,30 @@ test("only the controller edits; edits reach the others but are not echoed back"
   });
 });
 
+test("files created with activate false do not move the room's active file", async () => {
+  await withServer({}, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const bob = await join(roomId, "Bob");
+
+    alice.client.send({ type: "create_file", path: "A/main.cpp", content: "int main(){}\n" });
+    await alice.client.state((state) => state.activeFilePath === "A/main.cpp");
+
+    alice.client.send({ type: "create_file", path: "A/1.in", content: "1 2\n", activate: false });
+
+    const state = await bob.client.state((next) =>
+      next.files.some((file) => file.path === "A/1.in")
+    );
+
+    assert.equal(state.activeFilePath, "A/main.cpp");
+    assert.equal(state.files.find((file) => file.path === "A/1.in")?.content, "1 2\n");
+
+    // It is still a controller action.
+    bob.client.send({ type: "create_file", path: "x.txt", content: "x", activate: false });
+    assert.equal((await bob.client.error()).code, "not_controller");
+  });
+});
+
 test("room updates tell each editor which of its edits they already include", async () => {
   await withServer({}, async ({ createRoom, join }) => {
     const roomId = await createRoom();

@@ -613,7 +613,9 @@ export function registerRoomWebSocket(
     },
 
     create_file(context, data) {
-      const result = createFile(context.room, data.path, data.content ?? "");
+      const result = createFile(context.room, data.path, data.content ?? "", {
+        activate: data.activate,
+      });
 
       if (finishAction(context, result, "Could not create file")) {
         appendAuditEvent(context.room, {

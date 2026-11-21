@@ -1,24 +1,84 @@
 import { useEffect, useRef, useState } from "react";
-import { formatClock, formatDuration, getContestClock, parseDuration } from "../lib/contest";
+import { notificationsUnavailable } from "../lib/clockNotify";
+import {
+  formatClock,
+  formatDuration,
+  parseDuration,
+  type ContestClock as ClockState,
+} from "../lib/contest";
 import type { ClientMessage, ContestState } from "../protocol";
+import { clockNotifyPref } from "../state/useContestClock";
 import { ConfirmDialog } from "./Dialogs";
 import { ChevronDown } from "./icons";
 
-/** Re-renders once a second while `active`, returning the current server time. */
-function useServerNow(offsetMs: number, active: boolean): number {
-  const [now, setNow] = useState(() => Date.now() + offsetMs);
+/**
+ * This member's switch for desktop notifications of the clock alerts.
+ * Permission is asked from the click itself, which browsers require.
+ */
+function NotifyToggle() {
+  const unavailable = notificationsUnavailable();
+  const [on, setOn] = useState(
+    () => !unavailable && clockNotifyPref.get() && Notification.permission === "granted"
+  );
+  const [problem, setProblem] = useState<string | null>(null);
 
-  useEffect(() => {
-    setNow(Date.now() + offsetMs);
+  async function change(enabled: boolean) {
+    setProblem(null);
 
-    if (!active) return;
+    if (!enabled) {
+      clockNotifyPref.set(false);
+      setOn(false);
+      return;
+    }
 
-    const timer = window.setInterval(() => setNow(Date.now() + offsetMs), 1000);
+    // Ticked at once while the browser asks; unticked again if it refuses.
+    setOn(true);
 
-    return () => window.clearInterval(timer);
-  }, [offsetMs, active]);
+    let permission = Notification.permission;
 
-  return now;
+    // A browser that already blocks notifications answers at once, without
+    // asking; one that has not decided asks the member now.
+    if (permission !== "granted") {
+      try {
+        permission = await Notification.requestPermission();
+      } catch {
+        permission = "denied";
+      }
+    }
+
+    clockNotifyPref.set(permission === "granted");
+    setOn(permission === "granted");
+
+    if (permission === "denied") {
+      setProblem("Notifications are blocked for this site. Allow them in the browser's site settings.");
+    } else if (permission !== "granted") {
+      setProblem("The browser did not allow notifications. Tick the box again to be asked again.");
+    }
+  }
+
+  return (
+    <div className="notify-toggle">
+      <label className="check-row">
+        <input
+          type="checkbox"
+          checked={on}
+          disabled={unavailable !== null}
+          onChange={(event) => void change(event.target.checked)}
+        />
+        Notify me
+      </label>
+      {problem ? (
+        <p className="field-error" role="alert">
+          {problem}
+        </p>
+      ) : (
+        <p className="field-hint">
+          {unavailable ??
+            "A desktop notification at 60, 15, 5 and 1 minutes left and when time is up, while this tab is in the background."}
+        </p>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -132,24 +192,22 @@ function LengthEditor({
 /**
  * The shared contest clock in the top bar. Clicking it opens the controls:
  * set the length and start, or end and reset. Any member may use them.
+ * `clock` is the room's clock at the current tick (see useContestClock).
  */
 export function ContestClock({
   contest,
-  serverTimeOffsetMs,
+  clock,
   disabled,
   send,
 }: {
   contest: ContestState;
-  serverTimeOffsetMs: number;
+  clock: ClockState;
   disabled: boolean;
   send: (message: ClientMessage) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState<"end" | "reset" | null>(null);
   const ref = useRef<HTMLDivElement>(null);
-  const running = contest.startedAt !== null && contest.endedAt === null;
-  const now = useServerNow(serverTimeOffsetMs, running);
-  const clock = getContestClock(contest, now);
 
   useEffect(() => {
     if (!open) return;
@@ -213,6 +271,7 @@ export function ContestClock({
                   setOpen(false);
                 }}
               />
+              <NotifyToggle />
             </>
           ) : null}
 
@@ -249,6 +308,7 @@ export function ContestClock({
                   Reset
                 </button>
               </div>
+              <NotifyToggle />
             </>
           ) : null}
 

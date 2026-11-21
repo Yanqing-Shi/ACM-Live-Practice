@@ -264,6 +264,11 @@ export function createStatusBar(client: RoomClient): vscode.Disposable {
           ? `$(watch) ${formatClock(now.remainingMs)} left`
           : `$(watch) ${now.timeUp ? "time is up" : "contest ended"}`;
     clock.tooltip = "ICPC Live contest clock. Click to set the length, start, end or reset.";
+    // The last five minutes stand out.
+    clock.backgroundColor =
+      now.phase === "running" && now.remainingMs <= 5 * 60_000
+        ? new vscode.ThemeColor("statusBarItem.warningBackground")
+        : undefined;
     clock.show();
   }
 

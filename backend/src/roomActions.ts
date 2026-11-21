@@ -413,7 +413,8 @@ export function createFolder(room: Room, rawPath: string): ActionResult {
 export function createFile(
   room: Room,
   rawPath: string,
-  content = ""
+  content = "",
+  options: { activate?: boolean } = {}
 ): ActionResult {
   const newPath = rawPath.trim();
 
@@ -475,7 +476,10 @@ export function createFile(
     content,
   });
 
-  room.activeFilePath = newPath;
+  // Uploads add files without moving everyone's editor to each of them.
+  if (options.activate !== false) {
+    room.activeFilePath = newPath;
+  }
 
   return { ok: true };
 }
@@ -535,6 +539,15 @@ export function renameItem(
   }
 
   const oldPrefix = oldPath + "/";
+
+  // Moving a folder under itself would tangle its contents into a copy of
+  // its own path. Clients refuse this too; the server does not rely on it.
+  if (newPath.startsWith(oldPrefix)) {
+    return {
+      ok: false,
+      error: "A folder cannot be moved into one of its own folders",
+    };
+  }
 
   room.folders = room.folders.map((folder) => {
     if (folder === oldPath) return newPath;

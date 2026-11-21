@@ -60,6 +60,11 @@ export function readRoomFromLocation(location: {
   return new URLSearchParams(location.search).get("room") || "";
 }
 
+/** The browser tab's title while in a room: "ABC-DEF · ICPC Live". */
+export function roomTitle(roomId: string): string {
+  return `${formatRoomCode(roomId)} · ICPC Live`;
+}
+
 export function roomPath(roomId: string): string {
   return `/r/${encodeURIComponent(roomId)}`;
 }

@@ -7,7 +7,23 @@ import {
   type LocalEditContext,
 } from "../state/roomReducer";
 import { readServerCaps, WEB_CLIENT } from "./capabilities";
-import { formatClock, formatDuration, getContestClock, parseDuration } from "./contest";
+import { createClockNotifyPref } from "./clockNotify";
+import {
+  CLOCK_ALERT_MINUTES,
+  clockAlertDecision,
+  crossedThresholds,
+  describeClockAlert,
+  formatClock,
+  formatDuration,
+  getContestClock,
+  parseDuration,
+  type ClockAlertMemory,
+} from "./contest";
+import {
+  createEditorPrefsStore,
+  DEFAULT_EDITOR_PREFS,
+  sanitizeEditorPrefs,
+} from "./editorPrefs";
 import { editorLanguageForPath, isRunnablePath } from "./language";
 import {
   getActionAvailabilityState,
@@ -17,6 +33,14 @@ import {
 import { createSessionStore } from "./sessionStore";
 import { applyTextEdit, minimalEdit } from "./textDiff";
 import {
+  decodeTextFile,
+  describeUpload,
+  MAX_UPLOAD_CHARS,
+  planUpload,
+  readUploadCandidate,
+  uploadTooLarge,
+} from "./upload";
+import {
   cleanRoomInput,
   formatRoomCode,
   isJoinableRoomInput,
@@ -25,14 +49,18 @@ import {
   normalizeRoomCode,
   readRoomFromLocation,
   roomPath,
+  roomTitle,
 } from "./validation";
 import {
   baseName,
   buildFileTree,
   creationParent,
+  duplicateTarget,
   getEmptyWorkspaceMessage,
   parentFolders,
   parentOf,
+  planDuplicate,
+  planMove,
   resolveNewEntry,
   shouldShowItemActions,
 } from "./workspaceTree";
@@ -180,6 +208,260 @@ describe("workspace tree", () => {
       ok: true,
       path: "A/solution.cpp",
     });
+  });
+});
+
+describe("drag to move", () => {
+  const existing = new Set(["A", "A/main.cpp", "A/sub", "A/sub/1.in", "AB", "B", "B/main.cpp", "notes.txt"]);
+  const file = (path: string) => ({ type: "file" as const, path });
+  const folder = (path: string) => ({ type: "folder" as const, path });
+
+  test("a row dropped on a folder moves into it", () => {
+    expect(planMove(file("notes.txt"), "A", existing)).toEqual({ kind: "move", path: "A/notes.txt" });
+    expect(planMove(file("A/sub/1.in"), "", existing)).toEqual({ kind: "move", path: "1.in" });
+    expect(planMove(folder("A/sub"), "B", existing)).toEqual({ kind: "move", path: "B/sub" });
+    // A folder whose name merely starts the same is not inside it.
+    expect(planMove(folder("A"), "AB", existing)).toEqual({ kind: "move", path: "AB/A" });
+  });
+
+  test("dropping where it already is does nothing", () => {
+    expect(planMove(file("A/main.cpp"), "A", existing)).toEqual({ kind: "none" });
+    expect(planMove(file("notes.txt"), "", existing)).toEqual({ kind: "none" });
+    expect(planMove(folder("A/sub"), "A", existing)).toEqual({ kind: "none" });
+    expect(planMove(folder("A"), "A", existing)).toEqual({ kind: "none" });
+  });
+
+  test("a folder cannot go into one of its own folders", () => {
+    expect(planMove(folder("A"), "A/sub", existing)).toEqual({
+      kind: "refused",
+      error: "A folder cannot be moved into one of its own folders.",
+    });
+  });
+
+  test("a name that is taken in the target is refused, never overwritten", () => {
+    expect(planMove(file("A/main.cpp"), "B", existing)).toEqual({
+      kind: "refused",
+      error: '"B" already has something named "main.cpp".',
+    });
+    expect(planMove(file("A/sub/1.in"), "", new Set([...existing, "1.in"]))).toEqual({
+      kind: "refused",
+      error: 'The top level already has something named "1.in".',
+    });
+  });
+
+  test("a move that would make a path too long is refused", () => {
+    const deep = "d".repeat(150);
+    const long = `${"x".repeat(60)}.txt`;
+    const names = new Set([deep, long]);
+
+    expect(planMove(file(long), deep, names)).toEqual({
+      kind: "refused",
+      error: "That path is too long.",
+    });
+  });
+});
+
+describe("duplicate", () => {
+  const file = (path: string) => ({ type: "file" as const, path });
+  const folder = (path: string) => ({ type: "folder" as const, path });
+  const target = (item: { type: "file" | "folder"; path: string }, names: string[]) => {
+    const resolved = duplicateTarget(item, new Set(names));
+    return resolved.ok ? resolved.path : resolved.error;
+  };
+
+  test("copies are named like an editor names them", () => {
+    expect(target(file("main.cpp"), ["main.cpp"])).toBe("main copy.cpp");
+    expect(target(file("main.cpp"), ["main.cpp", "main copy.cpp"])).toBe("main copy 2.cpp");
+    expect(
+      target(file("A/main.cpp"), ["A", "A/main.cpp", "A/main copy.cpp", "A/main copy 2.cpp"])
+    ).toBe("A/main copy 3.cpp");
+    // The extension is the last one; a leading dot is part of the name.
+    expect(target(file("in.tar.gz"), ["in.tar.gz"])).toBe("in.tar copy.gz");
+    expect(target(file(".gitignore"), [".gitignore"])).toBe(".gitignore copy");
+    expect(target(file("Makefile"), ["Makefile"])).toBe("Makefile copy");
+    // A folder name has no extension, even with a dot in it.
+    expect(target(folder("A"), ["A", "A/main.cpp"])).toBe("A copy");
+    expect(target(folder("v1.2"), ["v1.2"])).toBe("v1.2 copy");
+  });
+
+  test("copying a copy numbers on instead of adding copy again", () => {
+    const names = ["main.cpp", "main copy.cpp", "main copy 2.cpp"];
+
+    expect(target(file("main copy.cpp"), names)).toBe("main copy 3.cpp");
+    expect(target(file("main copy 2.cpp"), names)).toBe("main copy 3.cpp");
+    expect(target(folder("A copy"), ["A", "A copy"])).toBe("A copy 2");
+  });
+
+  test("a copy whose path would be too long is refused", () => {
+    const long = `${"x".repeat(195)}.cpp`;
+
+    expect(target(file(long), [long])).toMatch(/too long/);
+  });
+
+  test("a folder copy brings its subfolders and files along", () => {
+    const files = [
+      { path: "A/main.cpp", content: "int main(){}" },
+      { path: "A/tests/1.in", content: "1 2" },
+      { path: "AB/other.cpp", content: "no" },
+    ];
+    const folders = ["A", "A/tests", "A/empty", "AB"];
+
+    expect(planDuplicate(folder("A"), files, folders)).toEqual({
+      ok: true,
+      target: "A copy",
+      folders: ["A copy", "A copy/tests", "A copy/empty"],
+      files: [
+        { path: "A copy/main.cpp", content: "int main(){}" },
+        { path: "A copy/tests/1.in", content: "1 2" },
+      ],
+    });
+    expect(planDuplicate(file("A/main.cpp"), files, folders)).toEqual({
+      ok: true,
+      target: "A/main copy.cpp",
+      folders: [],
+      files: [{ path: "A/main copy.cpp", content: "int main(){}" }],
+    });
+    expect(planDuplicate(file("gone.cpp"), files, folders).ok).toBe(false);
+  });
+
+  test("a folder copy with a path inside that would be too long is refused", () => {
+    const deep = `A/${"d".repeat(190)}`;
+    const copy = planDuplicate(folder("A"), [{ path: `${deep}/x.txt`, content: "" }], ["A", deep]);
+
+    expect(copy.ok ? "" : copy.error).toMatch(/too long/);
+  });
+});
+
+describe("upload", () => {
+  const bytes = (text: string) => new TextEncoder().encode(text);
+
+  test("text files are read as UTF-8; binaries and other encodings are refused", () => {
+    expect(decodeTextFile(bytes("int main() {}\n"))).toEqual({ ok: true, text: "int main() {}\n" });
+    expect(decodeTextFile(bytes("héllo, 世界\r\n"))).toEqual({ ok: true, text: "héllo, 世界\r\n" });
+    // A byte-order mark is not part of the text.
+    expect(decodeTextFile(new Uint8Array([0xef, 0xbb, 0xbf, 0x61]))).toEqual({ ok: true, text: "a" });
+    expect(decodeTextFile(new Uint8Array())).toEqual({ ok: true, text: "" });
+    expect(decodeTextFile(new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 1]))).toEqual({
+      ok: false,
+      error: "is not a text file",
+    });
+    // Latin-1 "é" on its own is not valid UTF-8.
+    expect(decodeTextFile(new Uint8Array([0x63, 0x61, 0x66, 0xe9]))).toEqual({
+      ok: false,
+      error: "is not UTF-8 text",
+    });
+  });
+
+  test("the server's per-file limit is checked before sending", () => {
+    expect(decodeTextFile(bytes("x".repeat(MAX_UPLOAD_CHARS))).ok).toBe(true);
+    expect(decodeTextFile(bytes("x".repeat(MAX_UPLOAD_CHARS + 1)))).toEqual({
+      ok: false,
+      error: "is larger than 256 KiB, the most one room file can hold",
+    });
+    // Too big to be worth reading at all.
+    expect(uploadTooLarge(3 * MAX_UPLOAD_CHARS)).toBe(false);
+    expect(uploadTooLarge(3 * MAX_UPLOAD_CHARS + 1)).toBe(true);
+  });
+
+  test("reading a file turns it into a candidate or a reason", async () => {
+    const fakeFile = (name: string, content: Uint8Array) => ({
+      name,
+      size: content.length,
+      arrayBuffer: async () => content.slice().buffer,
+    });
+
+    expect(await readUploadCandidate(fakeFile("a.txt", bytes("hi")))).toEqual({
+      name: "a.txt",
+      text: "hi",
+    });
+    expect(await readUploadCandidate(fakeFile("a.out", new Uint8Array([0, 0])))).toEqual({
+      name: "a.out",
+      error: "is not a text file",
+    });
+    expect(
+      await readUploadCandidate({
+        name: "huge.in",
+        size: 10_000_000,
+        arrayBuffer: async () => {
+          throw new Error("must not be read");
+        },
+      })
+    ).toMatchObject({ name: "huge.in", error: expect.stringMatching(/256 KiB/) });
+    expect(
+      await readUploadCandidate({
+        name: "folder",
+        size: 0,
+        arrayBuffer: async () => {
+          throw new Error("NotFoundError");
+        },
+      })
+    ).toMatchObject({ error: expect.stringMatching(/folders cannot be uploaded/) });
+  });
+
+  test("names that are taken are skipped, never overwritten", () => {
+    const existing = new Set(["A", "A/main.cpp", "notes.txt"]);
+    const plan = planUpload(
+      [
+        { name: "main.cpp", text: "new" },
+        { name: "1.in", text: "1 2" },
+        { name: "data.bin", error: "is not a text file" },
+        { name: "a..b.txt", text: "x" },
+        { name: "1.in", text: "dropped twice" },
+      ],
+      "A",
+      existing
+    );
+
+    expect(plan.create).toEqual([{ path: "A/1.in", content: "1 2" }]);
+    expect(plan.skipped).toEqual(["main.cpp", "1.in"]);
+    expect(plan.refused).toEqual([
+      { name: "data.bin", error: "is not a text file" },
+      {
+        name: "a..b.txt",
+        error: "has a name that cannot be used (The name cannot contain two dots in a row.)",
+      },
+    ]);
+    expect(planUpload([{ name: "notes.txt", text: "x" }], "", existing).skipped).toEqual([
+      "notes.txt",
+    ]);
+    expect(planUpload([{ name: "notes.txt", text: "x" }], "A", existing).create).toEqual([
+      { path: "A/notes.txt", content: "x" },
+    ]);
+  });
+
+  test("the uploader hears about skipped and refused files only", () => {
+    const quiet = { create: [{ path: "a.txt", content: "" }], skipped: [], refused: [] };
+
+    expect(describeUpload(quiet, "")).toEqual([]);
+    expect(
+      describeUpload(
+        {
+          create: [],
+          skipped: ["main.cpp"],
+          refused: [{ name: "data.bin", error: "is not a text file" }],
+        },
+        "A"
+      )
+    ).toEqual([
+      {
+        kind: "info",
+        text: "Skipped main.cpp: that name is already taken in A. Nothing was overwritten.",
+      },
+      { kind: "error", text: "Not uploaded: data.bin is not a text file." },
+    ]);
+    expect(
+      describeUpload({ create: [], skipped: ["a", "b", "c", "d", "e"], refused: [] }, "")[0].text
+    ).toBe("Skipped a, b, c and 2 more: those names are already taken at the top level. Nothing was overwritten.");
+    expect(
+      describeUpload(
+        {
+          create: [],
+          skipped: [],
+          refused: ["1", "2", "3", "4", "5"].map((name) => ({ name, error: "is bad" })),
+        },
+        ""
+      )[0].text
+    ).toBe("Not uploaded: 1 is bad; 2 is bad; 3 is bad; and 2 more.");
   });
 });
 
@@ -588,6 +870,164 @@ describe("contest clock", () => {
   });
 });
 
+describe("clock alerts", () => {
+  const start = Date.parse("2026-11-01T10:00:00.000Z");
+  const minute = 60_000;
+  const running = (durationMinutes = 300) =>
+    contest({ durationMinutes, startedAt: "2026-11-01T10:00:00.000Z" });
+  /** Run the check at each time (minutes after the start); collect the alerts. */
+  function watch(steps: Array<{ at: number; contest: ContestState }>) {
+    let memory: ClockAlertMemory = null;
+    const alerts: number[] = [];
+
+    for (const step of steps) {
+      const decision = clockAlertDecision(
+        step.contest,
+        start + step.at * minute,
+        CLOCK_ALERT_MINUTES,
+        memory
+      );
+
+      memory = decision.memory;
+      if (decision.alert !== null) alerts.push(decision.alert);
+    }
+
+    return alerts;
+  }
+
+  test("a threshold counts when the time left passes it", () => {
+    expect(crossedThresholds(15 * minute + 1, 15 * minute, [60, 15, 5])).toBe(15);
+    expect(crossedThresholds(15 * minute + 1000, 15 * minute - 1000, [60, 15, 5])).toBe(15);
+    expect(crossedThresholds(15 * minute, 15 * minute - 1000, [60, 15, 5])).toBe(null);
+    expect(crossedThresholds(20 * minute, 16 * minute, [60, 15, 5])).toBe(null);
+    expect(crossedThresholds(1000, 0, [5, 0])).toBe(0);
+    expect(crossedThresholds(0, 0, [5, 0])).toBe(null);
+    expect(crossedThresholds(16 * minute, 14 * minute, [])).toBe(null);
+  });
+
+  test("several thresholds passed in one tick report only the smallest", () => {
+    // The laptop slept from 70 minutes left to 3 minutes left.
+    expect(crossedThresholds(70 * minute, 3 * minute, [60, 15, 5, 1, 0])).toBe(5);
+    expect(crossedThresholds(70 * minute, 0, [60, 15, 5, 1, 0])).toBe(0);
+    expect(watch([{ at: 230, contest: running() }, { at: 297, contest: running() }])).toEqual([5]);
+  });
+
+  test("each alert comes once, as the clock runs down to time up", () => {
+    const steps = [];
+
+    for (let at = 235; at <= 302; at += 0.5) steps.push({ at, contest: running() });
+
+    expect(watch(steps)).toEqual([60, 15, 5, 1, 0]);
+  });
+
+  test("joining late or reloading does not announce what already passed", () => {
+    // First seen with 10 minutes left: nothing about 60 or 15 minutes, but
+    // the next threshold still comes when it is reached.
+    expect(watch([{ at: 290, contest: running() }, { at: 290.5, contest: running() }])).toEqual([]);
+    expect(
+      watch([
+        { at: 290, contest: running() },
+        { at: 295.5, contest: running() },
+      ])
+    ).toEqual([5]);
+  });
+
+  test("a changed length starts afresh instead of replaying alerts", () => {
+    // 20 minutes left, then the length is cut so only 3 remain: no 15 or 5.
+    expect(
+      watch([
+        { at: 280, contest: running(300) },
+        { at: 280.5, contest: running(283) },
+        { at: 281, contest: running(283) },
+      ])
+    ).toEqual([]);
+    // Lengthened past an alert already given: it comes again when reached.
+    expect(
+      watch([
+        { at: 284, contest: running(300) },
+        { at: 286, contest: running(300) },
+        { at: 286.5, contest: running(320) },
+        { at: 305.5, contest: running(320) },
+      ])
+    ).toEqual([15, 15]);
+  });
+
+  test("a reset re-arms the alerts for the next contest", () => {
+    const again = contest({ durationMinutes: 300, startedAt: "2026-11-01T15:30:00.000Z" });
+
+    expect(
+      watch([
+        { at: 299, contest: running() },
+        { at: 300.5, contest: running() },
+        { at: 301, contest: contest() },
+        { at: 330, contest: again },
+        { at: 330 + 300.5, contest: again },
+      ])
+    ).toEqual([0, 0]);
+  });
+
+  test("a contest ended by hand, or not started, has nothing to announce", () => {
+    const ended = contest({
+      startedAt: "2026-11-01T10:00:00.000Z",
+      endedAt: "2026-11-01T14:50:00.000Z",
+    });
+
+    expect(watch([{ at: 280, contest: running() }, { at: 296, contest: ended }])).toEqual([]);
+    expect(watch([{ at: 0, contest: contest() }, { at: 400, contest: contest() }])).toEqual([]);
+    expect(clockAlertDecision(null, start, CLOCK_ALERT_MINUTES, null)).toEqual({
+      alert: null,
+      memory: null,
+    });
+  });
+
+  test("a clock correction that adds time back does not repeat an alert", () => {
+    expect(
+      watch([
+        { at: 284, contest: running() },
+        { at: 285.1, contest: running() },
+        { at: 284.9, contest: running() },
+        { at: 285.2, contest: running() },
+      ])
+    ).toEqual([15]);
+  });
+
+  test("alerts are worded for people", () => {
+    expect(describeClockAlert(60)).toBe("1 hour left in the contest.");
+    expect(describeClockAlert(120)).toBe("2 hours left in the contest.");
+    expect(describeClockAlert(15)).toBe("15 minutes left in the contest.");
+    expect(describeClockAlert(1)).toBe("1 minute left in the contest.");
+    expect(describeClockAlert(0)).toBe("Time is up. The contest is over.");
+    expect(roomTitle("ABCDEF")).toBe("ABC-DEF · ICPC Live");
+    expect(roomTitle("room-12ab34cd")).toBe("room-12ab34cd · ICPC Live");
+  });
+
+  test("the notification choice is remembered, and blocked storage means no", () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    };
+    const broken = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+
+    expect(createClockNotifyPref(storage).get()).toBe(false);
+    createClockNotifyPref(storage).set(true);
+    expect(createClockNotifyPref(storage).get()).toBe(true);
+    expect([...data.keys()]).toEqual(["icpc.clockNotify"]);
+    createClockNotifyPref(storage).set(false);
+    expect(createClockNotifyPref(storage).get()).toBe(false);
+    expect(createClockNotifyPref(broken).get()).toBe(false);
+    expect(() => createClockNotifyPref(broken).set(true)).not.toThrow();
+    expect(createClockNotifyPref(null).get()).toBe(false);
+  });
+});
+
 describe("session store", () => {
   function memoryStorage() {
     const data = new Map<string, string>();
@@ -639,6 +1079,92 @@ describe("session store", () => {
     expect(() => store.saveToken("ABCDEF", "Alice", "t")).not.toThrow();
     expect(store.getTabUser("ABCDEF")).toBe("");
     expect(store.getLastName()).toBe("");
+  });
+});
+
+describe("editor settings", () => {
+  function memoryStorage(initial: Record<string, string> = {}) {
+    const data = new Map(Object.entries(initial));
+
+    return {
+      data,
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    };
+  }
+
+  test("nothing stored gives the defaults", () => {
+    expect(DEFAULT_EDITOR_PREFS).toEqual({
+      fontSize: 14,
+      tabSize: 4,
+      wordWrap: false,
+      vimKeys: false,
+    });
+    expect(createEditorPrefsStore(memoryStorage()).load()).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(createEditorPrefsStore(null).load()).toEqual(DEFAULT_EDITOR_PREFS);
+  });
+
+  test("settings are saved under an icpc key and read back", () => {
+    const storage = memoryStorage();
+    const prefs = { fontSize: 18, tabSize: 2, wordWrap: true, vimKeys: true };
+
+    expect(createEditorPrefsStore(storage).save(prefs)).toEqual(prefs);
+    expect([...storage.data.keys()]).toEqual(["icpc.editorPrefs"]);
+    expect(createEditorPrefsStore(storage).load()).toEqual(prefs);
+  });
+
+  test("bad stored values fall back to the default, field by field", () => {
+    const load = (stored: string) =>
+      createEditorPrefsStore(memoryStorage({ "icpc.editorPrefs": stored })).load();
+
+    expect(load("not json")).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load("null")).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load("[18, 2]")).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load('"big"')).toEqual(DEFAULT_EDITOR_PREFS);
+    expect(load('{"fontSize": 18, "tabSize": 3, "wordWrap": "yes", "vimKeys": true}')).toEqual({
+      fontSize: 18,
+      tabSize: 4,
+      wordWrap: false,
+      vimKeys: true,
+    });
+
+    for (const fontSize of [9, 33, 14.5, "16", null, Number.NaN]) {
+      expect(sanitizeEditorPrefs({ fontSize }).fontSize).toBe(14);
+    }
+
+    expect(sanitizeEditorPrefs({ fontSize: 10 }).fontSize).toBe(10);
+    expect(sanitizeEditorPrefs({ fontSize: 32 }).fontSize).toBe(32);
+    expect(sanitizeEditorPrefs({ tabSize: 8 }).tabSize).toBe(8);
+  });
+
+  test("saving cleans the values first", () => {
+    const storage = memoryStorage();
+    const saved = createEditorPrefsStore(storage).save({
+      fontSize: 500,
+      tabSize: 4,
+      wordWrap: true,
+      vimKeys: false,
+    });
+
+    expect(saved.fontSize).toBe(14);
+    expect(JSON.parse(storage.data.get("icpc.editorPrefs") as string)).toEqual(saved);
+  });
+
+  test("blocked storage degrades to the defaults instead of throwing", () => {
+    const broken = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => {
+        throw new Error("blocked");
+      },
+    };
+    const store = createEditorPrefsStore(broken);
+    const prefs = { fontSize: 20, tabSize: 8, wordWrap: true, vimKeys: false };
+
+    expect(store.load()).toEqual(DEFAULT_EDITOR_PREFS);
+    // The choice still applies for this visit; it just is not remembered.
+    expect(store.save(prefs)).toEqual(prefs);
   });
 });
 

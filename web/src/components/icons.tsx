@@ -52,6 +52,22 @@ export const NewFolderIcon = () => (
     <path d="M12 10.5v4M10 12.5h4" />
   </Icon>
 );
+export const UploadIcon = () => (
+  <Icon>
+    <path d="M8 10.5V2.25M4.75 5.5 8 2.25l3.25 3.25M2.25 10.25v3.5h11.5v-3.5" />
+  </Icon>
+);
+export const DownloadIcon = () => (
+  <Icon size={14}>
+    <path d="M8 2.25v8.25M4.75 7.25 8 10.5l3.25-3.25M2.25 10.25v3.5h11.5v-3.5" />
+  </Icon>
+);
+export const DuplicateIcon = () => (
+  <Icon size={14}>
+    <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5" />
+    <path d="M10.75 5.25v-1.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h1.5M9.5 7.75v3.5M7.75 9.5h3.5" />
+  </Icon>
+);
 export const PlayIcon = () => (
   <Icon>
     <path d="M4.5 2.75v10.5l8.5-5.25z" fill="currentColor" />

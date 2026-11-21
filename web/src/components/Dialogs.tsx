@@ -5,10 +5,16 @@ export function Modal({
   title,
   onClose,
   children,
+  wide = false,
+  actions,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
+  /** For content laid out across the screen, such as the review. */
+  wide?: boolean;
+  /** Extra buttons in the header, before Close. */
+  actions?: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -27,7 +33,7 @@ export function Modal({
   return (
     <dialog
       ref={ref}
-      className="modal"
+      className={wide ? "modal wide" : "modal"}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
@@ -40,9 +46,12 @@ export function Modal({
       <div className="modal-body">
         <header className="modal-header">
           <h2 id={titleId}>{title}</h2>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-            <CloseIcon />
-          </button>
+          <span className="modal-header-actions">
+            {actions}
+            <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+              <CloseIcon />
+            </button>
+          </span>
         </header>
         {children}
       </div>

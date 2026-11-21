@@ -1,4 +1,4 @@
-import type { RunDetails } from "../lib/runs";
+import type { RunDetailsState } from "../lib/runs";
 import type {
   RoomStateMessage,
   RunResultMessage,
@@ -219,7 +219,7 @@ export function showOutput(
 export function displayedOutput(
   output: RunOutput | null,
   lastRun: RunSummary | undefined,
-  details: (runId: string) => RunDetails | undefined
+  details: (runId: string) => RunDetailsState | undefined
 ): RunOutput | null {
   const shown: RunOutput | null =
     output ??

@@ -1,7 +1,7 @@
 import type { Capability, ClientDescription } from "../protocol";
 
 /** Optional protocol features this web app understands (see `Capability`). */
-export const CLIENT_CAPABILITIES: Capability[] = ["runs"];
+export const CLIENT_CAPABILITIES: Capability[] = ["runs", "restore", "review"];
 
 /** How this app introduces itself in `join_room`. */
 export const WEB_CLIENT: ClientDescription = { app: "web", version: __APP_VERSION__ };

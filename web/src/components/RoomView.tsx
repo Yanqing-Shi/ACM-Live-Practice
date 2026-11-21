@@ -5,7 +5,7 @@ import {
   getActionAvailabilityState,
   getEditorDisplayState,
 } from "../lib/permissions";
-import { errorText, inlineRunRecord, listRuns, type RunDetails } from "../lib/runs";
+import { errorText, inlineRunRecord, listRuns, type RunDetailsState } from "../lib/runs";
 import type { RoomStateMessage, RunSummary } from "../protocol";
 import { displayedOutput, NO_SAVED_OUTPUT } from "../state/roomReducer";
 import type { RoomConnection } from "../state/useRoomConnection";
@@ -17,6 +17,7 @@ import { PlayIcon } from "./icons";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
+const ReviewPanel = lazy(() => import("./ReviewPanel"));
 
 type Dialog =
   | { kind: "delete"; item: TreeItem }
@@ -33,6 +34,7 @@ export function RoomView({
 }) {
   const { userName, roomId, sessionToken, send, state, phase, addNotice } = connection;
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
   // An observer may look at a file of their own choice instead of following.
   const [localPath, setLocalPath] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
@@ -107,7 +109,7 @@ export function RoomView({
     }
   }
 
-  function runDetailsOf(runId: string): RunDetails | undefined {
+  function runDetailsOf(runId: string): RunDetailsState | undefined {
     const inline = inlineRunRecord(room, runId);
 
     return inline ? { state: "ready", record: inline } : runDetails.get(runId);
@@ -177,6 +179,8 @@ export function RoomView({
         contest={room.contest}
         serverTimeOffsetMs={state.serverTimeOffsetMs}
         send={send}
+        canReview={connection.can("review")}
+        onOpenReview={() => setReviewOpen(true)}
         onRequestControl={() => send({ type: "request_control" })}
         onExportZip={() => runExport(() => downloadWorkspaceZip(roomId, sessionToken))}
         onExportSnapshot={() => runExport(() => downloadSnapshot(roomId, sessionToken))}
@@ -354,6 +358,28 @@ export function RoomView({
           if (file) setDialog({ kind: "import", file });
         }}
       />
+
+      {reviewOpen ? (
+        <Suspense fallback={null}>
+          <ReviewPanel
+            roomId={roomId}
+            sessionToken={sessionToken}
+            runDetails={runDetails}
+            canRestore={canControl && connection.can("restore")}
+            restoreHint={
+              connection.can("restore")
+                ? "Only the member with control can restore a file."
+                : "This server cannot restore files."
+            }
+            onRestore={(run, asCopy) => {
+              // Close the review, so the restored file is what you see.
+              setReviewOpen(false);
+              send({ type: "restore_run_file", runId: run.id, asCopy });
+            }}
+            onClose={() => setReviewOpen(false)}
+          />
+        </Suspense>
+      ) : null}
 
       {dialog?.kind === "delete" ? (
         <ConfirmDialog

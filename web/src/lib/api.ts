@@ -1,4 +1,4 @@
-import type { RunRecord } from "../protocol";
+import type { RoomReview, RunDetails } from "../protocol";
 
 async function readError(response: Response): Promise<string> {
   try {
@@ -52,12 +52,12 @@ export async function downloadWorkspaceZip(roomId: string, token: string): Promi
   saveBlob(await response.blob(), `icpc-${roomId}-workspace.zip`);
 }
 
-/** One run with its output and input, which room updates leave out. */
+/** One run with its output, input and source, which room updates leave out. */
 export async function fetchRunDetails(
   roomId: string,
   token: string,
   runId: string
-): Promise<RunRecord> {
+): Promise<RunDetails> {
   const response = await fetch(
     `/rooms/${encodeURIComponent(roomId)}/runs/${encodeURIComponent(runId)}`,
     { headers: authHeaders(token) }
@@ -65,13 +65,30 @@ export async function fetchRunDetails(
 
   if (!response.ok) throw new Error(await readError(response));
 
-  const record = (await response.json()) as Partial<RunRecord> | null;
+  const record = (await response.json()) as Partial<RunDetails> | null;
 
   if (!record || typeof record.id !== "string" || typeof record.output !== "string") {
     throw new Error("The server sent a run that could not be read");
   }
 
-  return record as RunRecord;
+  return record as RunDetails;
+}
+
+/** Who had the keyboard and the runs over time (the server must list "review"). */
+export async function fetchReview(roomId: string, token: string): Promise<RoomReview> {
+  const response = await fetch(`/rooms/${encodeURIComponent(roomId)}/review`, {
+    headers: authHeaders(token),
+  });
+
+  if (!response.ok) throw new Error(await readError(response));
+
+  const review = (await response.json()) as Partial<RoomReview> | null;
+
+  if (!review || !Array.isArray(review.members) || !Array.isArray(review.runs)) {
+    throw new Error("The server sent a review that could not be read");
+  }
+
+  return review as RoomReview;
 }
 
 export async function downloadSnapshot(roomId: string, token: string): Promise<void> {

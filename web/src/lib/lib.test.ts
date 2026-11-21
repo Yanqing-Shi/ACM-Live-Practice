@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { ContestState, RoomStateMessage, RunRecord, RunSummary } from "../protocol";
+import type {
+  ContestState,
+  RoomReview,
+  RoomStateMessage,
+  RunRecord,
+  RunSummary,
+} from "../protocol";
 import {
   applyLocalFileEdit,
   applyServerMessage,
@@ -9,7 +15,7 @@ import {
   type LocalEditContext,
   type RunOutput,
 } from "../state/roomReducer";
-import { fetchRunDetails } from "./api";
+import { fetchReview, fetchRunDetails } from "./api";
 import { CLIENT_CAPABILITIES, readServerCaps, WEB_CLIENT } from "./capabilities";
 import { formatClock, formatDuration, getContestClock, parseDuration } from "./contest";
 import { editorLanguageForPath, isRunnablePath } from "./language";
@@ -18,6 +24,13 @@ import {
   getEditorDisplayState,
   getEditorPermissionState,
 } from "./permissions";
+import {
+  axisPercent,
+  formatSpan,
+  reviewSpan,
+  runLanes,
+  verdictGroup,
+} from "./review";
 import { inlineRunRecord, listRuns, RunDetailsCache } from "./runs";
 import { createSessionStore } from "./sessionStore";
 import { applyTextEdit, minimalEdit } from "./textDiff";
@@ -893,5 +906,94 @@ describe("run details over HTTP", () => {
 
     vi.stubGlobal("fetch", async () => new Response("null", { status: 200 }));
     await expect(fetchRunDetails("ABCDEF", "t", "run-1")).rejects.toThrow(/could not be read/);
+  });
+});
+
+describe("review", () => {
+  function review(overrides: Partial<RoomReview> = {}): RoomReview {
+    return {
+      generatedAt: "2026-11-21T12:00:00.000Z",
+      window: { start: "2026-11-21T10:00:00.000Z", end: "2026-11-21T12:00:00.000Z", contest: true },
+      members: [],
+      runs: [],
+      ...overrides,
+    };
+  }
+
+  test("moments are placed along the window, kept inside its ends", () => {
+    const span = reviewSpan(review());
+
+    expect(span).not.toBe(null);
+    expect(axisPercent("2026-11-21T10:00:00.000Z", span!)).toBe(0);
+    expect(axisPercent("2026-11-21T10:30:00.000Z", span!)).toBe(25);
+    expect(axisPercent("2026-11-21T12:00:00.000Z", span!)).toBe(100);
+    expect(axisPercent("2026-11-21T09:00:00.000Z", span!)).toBe(0);
+    expect(axisPercent("2026-11-21T13:00:00.000Z", span!)).toBe(100);
+    expect(axisPercent("not a time", span!)).toBe(0);
+    expect(reviewSpan(review({ window: null }))).toBe(null);
+    // A window of no length still has a usable axis.
+    const instant = reviewSpan(
+      review({ window: { start: "2026-11-21T10:00:00.000Z", end: "2026-11-21T10:00:00.000Z", contest: false } })
+    );
+
+    expect(instant!.end - instant!.start).toBe(1);
+  });
+
+  test("keyboard time reads in hours, minutes or seconds", () => {
+    expect(formatSpan(0)).toBe("0 s");
+    expect(formatSpan(40_000)).toBe("40 s");
+    expect(formatSpan(12 * 60_000)).toBe("12 min");
+    expect(formatSpan(125 * 60_000)).toBe("2 h 5 min");
+    expect(formatSpan(5 * 3_600_000)).toBe("5 h 0 min");
+  });
+
+  test("runs get one lane per file, in the order the files were first run", () => {
+    const lanes = runLanes([
+      runSummary({ id: "1", filePath: "B/main.py" }),
+      runSummary({ id: "2", filePath: "A/main.cpp" }),
+      runSummary({ id: "3", filePath: "B/main.py" }),
+    ]);
+
+    expect(lanes.map((lane) => [lane.filePath, lane.runs.map((run) => run.id)])).toEqual([
+      ["B/main.py", ["1", "3"]],
+      ["A/main.cpp", ["2"]],
+    ]);
+  });
+
+  test("verdicts are grouped for colour", () => {
+    expect(verdictGroup("ok")).toBe("ok");
+    expect(verdictGroup("compile_error")).toBe("compile");
+    expect(verdictGroup("time_limit")).toBe("time");
+    expect(verdictGroup("runtime_error")).toBe("error");
+    expect(verdictGroup("memory_limit")).toBe("error");
+    expect(verdictGroup("rejected")).toBe("other");
+  });
+});
+
+describe("review over HTTP", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test("the review is fetched with the seat's token; refusals are explained", async () => {
+    const calls: unknown[][] = [];
+    const body: RoomReview = { generatedAt: "", window: null, members: [], runs: [] };
+
+    vi.stubGlobal("fetch", async (...args: unknown[]) => {
+      calls.push(args);
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+
+    expect(await fetchReview("ABCDEF", "seat-token")).toEqual(body);
+    expect(calls).toEqual([["/rooms/ABCDEF/review", { headers: { Authorization: "Bearer seat-token" } }]]);
+
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(JSON.stringify({ message: "You are not a member of this room" }), { status: 403 })
+    );
+    await expect(fetchReview("ABCDEF", "t")).rejects.toThrow("You are not a member of this room");
+
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 200 }));
+    await expect(fetchReview("ABCDEF", "t")).rejects.toThrow(/could not be read/);
   });
 });

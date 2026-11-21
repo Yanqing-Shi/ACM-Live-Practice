@@ -1,4 +1,4 @@
-import type { RoomStateMessage, RunRecord, RunStatus, RunSummary } from "../protocol";
+import type { RoomStateMessage, RunDetails, RunRecord, RunStatus, RunSummary } from "../protocol";
 
 /** A run's verdict; runs recorded before verdicts existed have none. */
 export function recordStatus(record: RunRecord): RunStatus {
@@ -26,9 +26,9 @@ export function errorText(error: unknown): string {
 }
 
 /** What is known about one run's full record. */
-export type RunDetails =
+export type RunDetailsState =
   | { state: "loading" }
-  | { state: "ready"; record: RunRecord }
+  | { state: "ready"; record: RunDetails }
   | { state: "failed"; error: string };
 
 /**
@@ -38,14 +38,14 @@ export type RunDetails =
  * re-render through `useSyncExternalStore` with `version` as the snapshot.
  */
 export class RunDetailsCache {
-  private readonly entries = new Map<string, RunDetails>();
-  private readonly requests = new Map<string, Promise<RunRecord>>();
+  private readonly entries = new Map<string, RunDetailsState>();
+  private readonly requests = new Map<string, Promise<RunDetails>>();
   private readonly listeners = new Set<() => void>();
-  private readonly fetchRecord: (runId: string) => Promise<RunRecord>;
+  private readonly fetchRecord: (runId: string) => Promise<RunDetails>;
   private readonly limit: number;
   private changes = 0;
 
-  constructor(fetchRecord: (runId: string) => Promise<RunRecord>, limit = 50) {
+  constructor(fetchRecord: (runId: string) => Promise<RunDetails>, limit = 50) {
     this.fetchRecord = fetchRecord;
     this.limit = limit;
   }
@@ -54,12 +54,12 @@ export class RunDetailsCache {
     return this.changes;
   }
 
-  get(runId: string): RunDetails | undefined {
+  get(runId: string): RunDetailsState | undefined {
     return this.entries.get(runId);
   }
 
   /** The run's full record, fetched once. A failed fetch is tried again. */
-  load(runId: string): Promise<RunRecord> {
+  load(runId: string): Promise<RunDetails> {
     const entry = this.entries.get(runId);
 
     if (entry?.state === "ready") {
@@ -99,7 +99,7 @@ export class RunDetailsCache {
     };
   };
 
-  private set(runId: string, entry: RunDetails): void {
+  private set(runId: string, entry: RunDetailsState): void {
     // Inserting again moves the run to the end, as the most recently used.
     this.entries.delete(runId);
     this.entries.set(runId, entry);

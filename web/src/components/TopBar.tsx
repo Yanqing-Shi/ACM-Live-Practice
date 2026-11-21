@@ -7,12 +7,16 @@ import { CheckIcon, CopyIcon, KeyboardIcon, MoreIcon } from "./icons";
 
 function MenuButton({
   canImport,
+  canReview,
+  onOpenReview,
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
   onLeave,
 }: {
   canImport: boolean;
+  canReview: boolean;
+  onOpenReview: () => void;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
@@ -70,6 +74,13 @@ function MenuButton({
       </button>
       {open ? (
         <div className="menu-list" role="menu">
+          {item("Review…", onOpenReview, {
+            disabled: !canReview,
+            title: canReview
+              ? "Who had the keyboard, and every run over time"
+              : "This server does not offer a review yet",
+          })}
+          <hr />
           {item("Download workspace (.zip)", onExportZip)}
           {item("Download snapshot (.json)", onExportSnapshot)}
           {item("Import snapshot…", onImportSnapshot, {
@@ -94,6 +105,8 @@ export function TopBar({
   contest,
   serverTimeOffsetMs,
   send,
+  canReview,
+  onOpenReview,
   onRequestControl,
   onExportZip,
   onExportSnapshot,
@@ -109,6 +122,9 @@ export function TopBar({
   contest: ContestState;
   serverTimeOffsetMs: number;
   send: (message: ClientMessage) => void;
+  /** Whether the server offers the review. */
+  canReview: boolean;
+  onOpenReview: () => void;
   onRequestControl: () => void;
   onExportZip: () => void;
   onExportSnapshot: () => void;
@@ -213,6 +229,8 @@ export function TopBar({
 
         <MenuButton
           canImport={hasControl}
+          canReview={canReview}
+          onOpenReview={onOpenReview}
           onExportZip={onExportZip}
           onExportSnapshot={onExportSnapshot}
           onImportSnapshot={onImportSnapshot}

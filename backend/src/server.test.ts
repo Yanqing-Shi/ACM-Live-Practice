@@ -11,6 +11,7 @@ import type {
   ClientMessage,
   ErrorMessage,
   FileUpdatedMessage,
+  RoomReview,
   RoomStateMessage,
   RunRecord,
   ServerMessage,
@@ -872,6 +873,44 @@ test("a run's file can be restored by the controller, over the file or as a copy
 
     alice.client.send({ type: "restore_run_file", runId: "" });
     assert.equal((await alice.client.error()).code, "invalid_message");
+  });
+});
+
+test("the review needs a member token and works for a room nobody is in", async () => {
+  await withServer({}, async ({ icpc, baseUrl, createRoom, join }) => {
+    const roomId = await createRoom();
+    const otherRoomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const outsider = await join(otherRoomId, "Mallory");
+    const reviewUrl = `${baseUrl}/rooms/${roomId}/review`;
+    const auth = (token: string) => ({ Authorization: `Bearer ${token}` });
+
+    assert.equal((await fetch(reviewUrl)).status, 401);
+    assert.equal((await fetch(reviewUrl, { headers: auth(outsider.token) })).status, 403);
+
+    const live = (await (await fetch(reviewUrl, { headers: auth(alice.token) })).json()) as RoomReview;
+
+    // Alice holds control: her time runs up to now.
+    assert.equal(live.window?.contest, false);
+    assert.equal(live.window?.end, live.generatedAt);
+
+    alice.client.socket.terminate();
+
+    for (let attempt = 0; attempt < 200 && icpc.rooms[roomId]; attempt++) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    const response = await fetch(reviewUrl, { headers: auth(alice.token) });
+
+    assert.equal(response.status, 200);
+
+    const review = (await response.json()) as RoomReview;
+
+    assert.deepEqual(review.members.map((member) => member.name), ["Alice"]);
+    assert.equal(review.members[0].intervals.length, 1);
+    // Her time ended when the room closed, not when the review was asked for.
+    assert.equal(review.members[0].intervals[0].end, review.window?.end);
+    assert.notEqual(review.window?.end, review.generatedAt);
   });
 });
 

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ControlEvent, RunStatus, RunSummary, StdinMode } from "../protocol";
 import type { RunOutput } from "../state/roomReducer";
 
-const STATUS_LABELS: Record<RunStatus, string> = {
+export const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "Queued",
   running: "Running",
   ok: "Finished",

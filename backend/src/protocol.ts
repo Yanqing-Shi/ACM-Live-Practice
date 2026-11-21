@@ -39,8 +39,9 @@ export type ContestState = {
  *   of full records; a run's output and input come from
  *   `GET /rooms/:roomId/runs/:runId`.
  * - "restore": the server accepts `restore_run_file`.
+ * - "review": the server answers `GET /rooms/:roomId/review` (`RoomReview`).
  */
-export type Capability = "runs" | "restore";
+export type Capability = "runs" | "restore" | "review";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -279,6 +280,37 @@ export type MemberState = {
   connected: boolean;
 };
 
+// ---------------------------------------------------------------------------
+// Review (GET /rooms/:roomId/review, member token required)
+// ---------------------------------------------------------------------------
+
+/** A stretch of time during which one member held control. */
+export type KeyboardInterval = {
+  start: string;
+  end: string;
+};
+
+export type MemberKeyboardTime = {
+  name: string;
+  /** Time holding control inside the review's window, in milliseconds. */
+  keyboardMs: number;
+  intervals: KeyboardInterval[];
+};
+
+/** Who had the keyboard and for how long, and the runs over time. */
+export type RoomReview = {
+  generatedAt: string;
+  /**
+   * The span covered: the contest once it has started, otherwise everything
+   * on record. Null when there is nothing to review yet.
+   */
+  window: { start: string; end: string; contest: boolean } | null;
+  /** Every seat, most keyboard time first. */
+  members: MemberKeyboardTime[];
+  /** Runs started inside the window, oldest first. */
+  runs: RunSummary[];
+};
+
 /** Sent once after a successful join. The client keeps the token to rejoin. */
 export type SessionMessage = {
   type: "session";
@@ -310,8 +342,9 @@ export type RoomStateMessage = {
   runHistory: RunRecord[];
   /**
    * The latest 50 runs, oldest first, without output and input. Sent only
-   * to connections that announced "runs". The room keeps more runs than it
-   * sends; each one comes from `GET /rooms/:roomId/runs/:runId`.
+   * to connections that announced "runs". The room keeps more runs, which
+   * the review lists (`GET /rooms/:roomId/review`); each one comes from
+   * `GET /rooms/:roomId/runs/:runId`.
    */
   runs?: RunSummary[];
   controlTimeline: ControlEvent[];

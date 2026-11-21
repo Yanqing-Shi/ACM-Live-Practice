@@ -9,6 +9,7 @@ import {
   saveRoomToDisk,
 } from "./persistence";
 import { clientAddress, createRateLimiter, type RateLimiter } from "./rateLimit";
+import { buildReview } from "./review";
 import { findRun, findRunDetails } from "./runDetails";
 import { findMemberByToken, safeEqual } from "./session";
 import {
@@ -297,6 +298,15 @@ export function registerRoomHttpRoutes({
     // A finished run never changes, so the browser may keep its copy.
     res.setHeader("Cache-Control", "private, max-age=3600");
     res.json(record);
+  });
+
+  // Who had the keyboard and the runs over time. A saved room is read from
+  // disk, so the team can look back after everyone has left.
+  app.get("/rooms/:roomId/review", (req, res) => {
+    const access = authorizeMember(req, res);
+    if (!access) return;
+
+    res.json(buildReview(access.room, new Date()));
   });
 
   app.get("/rooms/:roomId/workspace.zip", (req, res) => {

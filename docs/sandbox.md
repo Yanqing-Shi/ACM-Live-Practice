@@ -23,6 +23,8 @@ Verdicts (`time_limit`, `memory_limit`, `output_limit`, `runtime_error`) are der
 
 The server process runs as the unprivileged `node` user. The container entrypoint (`backend/sandbox/entrypoint.sh`) runs as root only to delegate a cgroup subtree to that user, then drops all privileges.
 
+The compilers and interpreters come from the image, which is based on Debian trixie (`node:22-trixie-slim`): GCC 14, Python 3.13 and OpenJDK 21, plus Kotlin when it is built in.
+
 Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts`, `limits.ts`, `runQueue.ts`.
 
 ## What is and is not verified

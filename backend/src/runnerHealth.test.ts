@@ -187,9 +187,9 @@ test("deployment files keep the sandbox, health check and persistent data wired 
   assert.match(compose, /"127\.0\.0\.1:3001:3001"/);
   assert.match(caddyfile, /reverse_proxy app:3001/);
 
-  assert.match(dockerfile, /FROM node:22-bookworm-slim AS build/);
+  assert.match(dockerfile, /FROM node:22-trixie-slim AS build/);
   assert.match(dockerfile, /build-essential/);
-  assert.match(dockerfile, /openjdk-17-jdk-headless/);
+  assert.match(dockerfile, /openjdk-21-jdk-headless/);
   assert.match(dockerfile, /python3/);
   assert.match(dockerfile, /github\.com\/google\/nsjail/);
   assert.match(dockerfile, /COPY --from=nsjail \/nsjail\/nsjail \/usr\/local\/bin\/nsjail/);
@@ -209,6 +209,15 @@ test("deployment files keep the sandbox, health check and persistent data wired 
   assert.match(nsjailConfig, /clone_newnet:\s+true/);
   assert.doesNotMatch(nsjailConfig, /"\/app/);
   assert.doesNotMatch(nsjailConfig, /^chroot/m);
+
+  // The JVM reads its configuration from /etc/java-<version>-openjdk. The
+  // mount is optional, so a JDK upgrade that forgets it would only fail inside
+  // the container.
+  const jdkVersion = /openjdk-(\d+)-jdk-headless/.exec(dockerfile)?.[1];
+
+  assert.ok(jdkVersion, "the image installs an OpenJDK");
+  assert.match(nsjailConfig, new RegExp(`src: "/etc/java-${jdkVersion}-openjdk"`));
+  assert.match(nsjailConfig, new RegExp(`dst: "/etc/java-${jdkVersion}-openjdk"`));
 
   assert.match(dockerignore, /\*\*\/node_modules/);
   assert.match(dockerignore, /\*\*\/dist/);

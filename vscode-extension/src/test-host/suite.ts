@@ -318,6 +318,65 @@ export async function run(): Promise<void> {
     await until("the run to appear in the history", () => client.state?.runHistory.length === 1);
     step("Run executes the open file with the typed input; everyone gets the result");
 
+    // --- Sample tests --------------------------------------------------------------------------
+    await fs.writeFile(at("T/sol.py"), text("print(sum(map(int, input().split())))\n"));
+    await fs.writeFile(at("T/1.in"), text("1 2\n"));
+    await fs.writeFile(at("T/1.ans"), text("3\n"));
+    await fs.writeFile(at("T/2.in"), text("2 2\n"));
+    // Wrong on purpose: the solution prints 4.
+    await fs.writeFile(at("T/2.ans"), text("5\n"));
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("T/sol.py")));
+    await until("the room to switch to the solution", () => client.state?.activeFilePath === "T/sol.py");
+    assert.equal(client.can("tests"), true, "the server runs tests");
+    await vscode.commands.executeCommand("icpcLive.runTests");
+
+    const items = await until(
+      "the Tests view to show the results",
+      () => {
+        const view = api.testViewItems();
+
+        return view[0]?.label === "1 of 2 passed" ? view : undefined;
+      },
+      30_000
+    );
+
+    assert.deepEqual(
+      items.map((item) => [item.label, item.description.split(" · ")[0]]),
+      [
+        ["1 of 2 passed", "T/sol.py"],
+        ["Test 1", "accepted"],
+        ["Test 2", "wrong answer"],
+      ]
+    );
+
+    // Bob's client predates tests: it gets the summary, not each test.
+    const summary = await until("the teammate to get the summary", () =>
+      bob.messages.find(
+        (message): message is RunResultMessage =>
+          message.type === "run_result" && message.kind === "tests" && message.status === "ok"
+      )
+    );
+
+    assert.match(summary.output, /1 of 2 passed/);
+    assert.equal(bob.messages.some((message) => message.type === "test_case_result"), false);
+
+    // Clicking the failing test compares the expected and the actual output.
+    const failing = items[2];
+
+    assert.ok(failing.kind === "test");
+    await vscode.commands.executeCommand("icpcLive.showTestResult", failing.runId, failing.index);
+
+    const diff = await until("the comparison to open", () => {
+      const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+
+      return input instanceof vscode.TabInputTextDiff ? input : undefined;
+    });
+
+    assert.equal(diff.original.toString(), at("T/2.ans").toString());
+    assert.equal(diff.modified.scheme, "icpc-test-output");
+    assert.equal((await vscode.workspace.openTextDocument(diff.modified)).getText(), "4\n");
+    step("Run Tests runs every sample test; the Tests view shows each verdict and opens a comparison");
+
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {
     console.error(`\n  ✗ failed after ${steps.length} step(s):`, error);

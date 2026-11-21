@@ -7,7 +7,7 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { ClientDescription, RunRecord } from "./protocol";
+import type { Capability, ClientDescription, RunRecord } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -30,17 +30,31 @@ import {
   type RoomIdentity,
   type SessionRegistry,
 } from "./sessionRegistry";
+import { TestOutputProvider, testOutputUri } from "./testOutputProvider";
+import {
+  describeTest,
+  hasSampleTests,
+  programFailed,
+  TEST_NAMING_HINT,
+  TEST_OUTPUT_SCHEME,
+  testResultText,
+  testViewItems,
+  type TestViewItem,
+} from "./testResults";
 import {
   ControlViewProvider,
   createStatusBar,
   MembersViewProvider,
   RoomViewProvider,
   RunHistoryViewProvider,
+  TestsViewProvider,
   type MemberNode,
 } from "./views";
 
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
+/** Optional protocol features this extension understands (see `Capability`). */
+const CLIENT_CAPABILITIES: Capability[] = ["tests"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -110,12 +124,18 @@ export type ExtensionApi = {
   flushTyping: () => void;
   /** What Join Room does once the server, code and name have been typed. */
   enterRoom: (identity: RoomIdentity) => Promise<void>;
+  /** The lines of the Tests view, as it shows them now. */
+  testViewItems: () => TestViewItem[];
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
   registry = createSessionRegistry(context.globalState);
   clientDescription = { app: "vscode", version: String(context.extension.packageJSON.version) };
-  client = new RoomClient({ tokens: registry, client: clientDescription });
+  client = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CLIENT_CAPABILITIES,
+  });
   output = vscode.window.createOutputChannel("ICPC Live");
 
   roomProvider = new RoomFileSystemProvider(client);
@@ -124,6 +144,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
 
   const roomView = new RoomViewProvider(client);
   const membersView = new MembersViewProvider(client);
+  const testsView = new TestsViewProvider(client);
   const runHistoryView = new RunHistoryViewProvider(client);
   const controlProvider = new ControlViewProvider(client);
   const controlView = vscode.window.createTreeView("icpcLive.control", {
@@ -140,6 +161,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("canEdit", client.canEdit);
     set("isController", client.isController);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
+    set("testsSupported", client.can("tests"));
     controlView.description = controlProvider.describe();
   }
 
@@ -151,8 +173,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       new InputFileSystemProvider(client),
       { isCaseSensitive: true }
     ),
+    vscode.workspace.registerTextDocumentContentProvider(
+      TEST_OUTPUT_SCHEME,
+      new TestOutputProvider(client)
+    ),
     vscode.window.registerTreeDataProvider("icpcLive.room", roomView),
     vscode.window.registerTreeDataProvider("icpcLive.members", membersView),
+    vscode.window.registerTreeDataProvider("icpcLive.tests", testsView),
     vscode.window.registerTreeDataProvider("icpcLive.runHistory", runHistoryView),
     controlView,
     client.onDidChangeStatus(updateContext),
@@ -172,6 +199,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.approveControl", (node?: MemberNode) => answerControlRequest(true, node)),
     command("icpcLive.rejectControl", (node?: MemberNode) => answerControlRequest(false, node)),
     command("icpcLive.runCode", runCode),
+    command("icpcLive.runTests", runTests),
+    command("icpcLive.showTestResult", showTestResult),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
     command("icpcLive.clockMenu", clockMenu),
@@ -214,6 +243,24 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     }
   });
 
+  // Everyone watches a test run that starts, in the Tests view.
+  let shownTestRunId = "";
+
+  client.onDidChangeTestRun((run) => {
+    if (!run || run.id === shownTestRunId) return;
+
+    const firstSeen = shownTestRunId === "" && run.state !== "running";
+
+    shownTestRunId = run.id;
+
+    // A run that was already over when this window joined is not news.
+    if (firstSeen) return;
+
+    void vscode.commands
+      .executeCommand("icpcLive.tests.focus", { preserveFocus: true })
+      .then(undefined, () => undefined);
+  });
+
   client.onDidReceiveError(({ message }) => {
     void vscode.window.showErrorMessage(`ICPC Live: ${message}`);
   });
@@ -243,7 +290,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   updateContext();
   void connectToOpenRoomFolder();
 
-  return { client, flushTyping, enterRoom };
+  return { client, flushTyping, enterRoom, testViewItems: () => testViewItems(client.testRun) };
 }
 
 export function deactivate(): void {
@@ -405,7 +452,11 @@ async function enterRoom(identity: RoomIdentity): Promise<void> {
     return;
   }
 
-  const probe = new RoomClient({ tokens: registry, client: clientDescription });
+  const probe = new RoomClient({
+    tokens: registry,
+    client: clientDescription,
+    capabilities: CLIENT_CAPABILITIES,
+  });
   let joined: RoomIdentity;
 
   try {
@@ -591,6 +642,14 @@ async function showRoomMenu(): Promise<void> {
   if (client.isController) {
     items.push({ label: "$(play) Run the open file", description: "Ctrl+Enter", run: "icpcLive.runCode" });
 
+    if (client.can("tests")) {
+      items.push({
+        label: "$(beaker) Run the tests next to the open file",
+        description: "Ctrl+Shift+Enter",
+        run: "icpcLive.runTests",
+      });
+    }
+
     for (const name of state.controlRequests) {
       items.push({ label: `$(check) Give control to ${name}`, run: `approve:${name}` });
     }
@@ -646,8 +705,7 @@ function runCode(): void {
     );
   }
 
-  const open = roomPathOf(vscode.window.activeTextEditor?.document.uri);
-  const target = open && RUNNABLE.test(open) ? open : state.activeFilePath;
+  const target = runTarget(state);
 
   if (!target || !findFile(state, target)) {
     throw new Error("Open a file to run it.");
@@ -663,6 +721,84 @@ function runCode(): void {
   output.clear();
   output.appendLine(`Running ${target}…`);
   output.show(true);
+}
+
+/** The file to run or test: the open room file when it is a program, else the active file. */
+function runTarget(state: NonNullable<RoomClient["state"]>): string {
+  const open = roomPathOf(vscode.window.activeTextEditor?.document.uri);
+
+  return open && RUNNABLE.test(open) ? open : state.activeFilePath;
+}
+
+function runTests(): void {
+  const state = requireRoom();
+
+  if (!client.can("tests")) {
+    throw new Error("This ICPC Live server cannot run tests. It needs a newer server.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Running resumes when the connection is back."
+        : "Only the member with control can run tests."
+    );
+  }
+
+  const target = runTarget(state);
+
+  if (!target || !findFile(state, target) || !RUNNABLE.test(target)) {
+    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to run the tests next to it.");
+  }
+
+  if (!hasSampleTests(state.files, target)) {
+    void vscode.window.showInformationMessage(
+      `ICPC Live: no tests next to ${target} yet. ${TEST_NAMING_HINT}`
+    );
+    return;
+  }
+
+  // The server runs what it has, so what was just typed goes first.
+  flushTyping();
+  client.send({ type: "run_tests", activeFilePath: target });
+}
+
+/** Compare a test's expected and actual output, or show what it printed. */
+async function showTestResult(runId?: string, index?: number): Promise<void> {
+  const run = client.testRun;
+  const seat = client.identity;
+  const testCase = run && run.id === runId && index !== undefined ? run.cases[index] : undefined;
+
+  if (!run || !seat || !testCase || index === undefined) {
+    void vscode.window.showInformationMessage("ICPC Live: that test run has been replaced by a newer one.");
+    return;
+  }
+
+  if (testCase.verdict === "not_run") {
+    void vscode.window.showInformationMessage(`ICPC Live: test ${testCase.name} did not run.`);
+    return;
+  }
+
+  const hasAnswer = Boolean(testCase.answerPath && findFile(client.state, testCase.answerPath));
+
+  // Without an answer to compare with, or when the program crashed, the
+  // test's output and error output are shown in full.
+  if (!hasAnswer || programFailed(testCase.verdict) || testCase.stderr) {
+    output.clear();
+    output.append(testResultText(testCase));
+    output.show(true);
+  }
+
+  if (hasAnswer && testCase.answerPath) {
+    await vscode.commands.executeCommand(
+      "vscode.diff",
+      roomUri(seat, testCase.answerPath),
+      testOutputUri(run.id, index, testCase.name),
+      `Test ${testCase.name}: expected ↔ output`,
+      { preview: true }
+    );
+    vscode.window.setStatusBarMessage(`Test ${testCase.name}: ${describeTest(testCase)}`, 10_000);
+  }
 }
 
 async function editInput(): Promise<void> {

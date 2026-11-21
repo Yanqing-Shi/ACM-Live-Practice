@@ -46,6 +46,18 @@ test("run_result messages emit output", () => {
   assert.equal(effect.kind === "run" ? effect.result.output : "", "accepted");
 });
 
+test("test_case_result messages carry one finished test", () => {
+  const message = {
+    type: "test_case_result",
+    runId: "tests_1",
+    index: 0,
+    total: 2,
+    case: { name: "1", inputPath: "1.in", verdict: "accepted", exitCode: 0, stdout: "3\n", stderr: "" },
+  };
+
+  assert.deepEqual(parseServerMessage(JSON.stringify(message)), { kind: "test_case", message });
+});
+
 test("error and invalid messages become displayable errors", () => {
   assert.deepEqual(parseServerMessage(JSON.stringify({ type: "error", message: "nope" })), {
     kind: "error",

@@ -4,6 +4,7 @@
 
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
 - With a server that has the compile cache, running unchanged code again skips the compiler, and the run's output says so.
+- **Run Tests** (`Ctrl+Shift+Enter`, or the Run menu in the editor title) runs every sample test next to the open solution: `1.in` with the input and `1.ans` with the expected output, and so on. The new **Tests** view shows everyone in the room a verdict per test; click a test to compare the expected and the actual output side by side. Needs a server with sample tests.
 
 ## 0.2.3
 

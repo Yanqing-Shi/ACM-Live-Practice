@@ -94,6 +94,12 @@
         "icon": "$(play)"
       },
       {
+        "command": "icpcLive.runTests",
+        "title": "Run Tests",
+        "category": "ICPC Live",
+        "icon": "$(beaker)"
+      },
+      {
         "command": "icpcLive.editInput",
         "title": "Edit Program Input",
         "category": "ICPC Live",
@@ -114,6 +120,11 @@
         "command": "icpcLive.openRunOutput",
         "title": "Show Run Output",
         "category": "ICPC Live"
+      },
+      {
+        "command": "icpcLive.showTestResult",
+        "title": "Show Test Result",
+        "category": "ICPC Live"
       }
     ],
     "keybindings": [
@@ -122,6 +133,12 @@
         "key": "ctrl+enter",
         "mac": "cmd+enter",
         "when": "editorTextFocus && resourceScheme == icpc-room"
+      },
+      {
+        "command": "icpcLive.runTests",
+        "key": "ctrl+shift+enter",
+        "mac": "cmd+shift+enter",
+        "when": "editorTextFocus && resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.testsSupported"
       }
     ],
     "viewsContainers": {
@@ -142,6 +159,11 @@
         {
           "id": "icpcLive.members",
           "name": "Members",
+          "when": "icpcLive.joined"
+        },
+        {
+          "id": "icpcLive.tests",
+          "name": "Tests",
           "when": "icpcLive.joined"
         },
         {
@@ -185,6 +207,16 @@
         "view": "icpcLive.control",
         "when": "icpcLive.joined && icpcLive.isController && !icpcLive.canEdit",
         "contents": "Connection lost. Editing is paused until you are back online; your seat is kept."
+      },
+      {
+        "view": "icpcLive.tests",
+        "when": "icpcLive.joined && icpcLive.testsSupported",
+        "contents": "No tests have run yet. Tests are files next to the solution: 1.in with the input and 1.ans with the expected output (2.in and 2.ans, and so on).\n[Run Tests](command:icpcLive.runTests)\nThe member with control runs them with Ctrl+Shift+Enter; everyone sees the results here."
+      },
+      {
+        "view": "icpcLive.tests",
+        "when": "icpcLive.joined && !icpcLive.testsSupported",
+        "contents": "This ICPC Live server cannot run tests. It needs a newer server."
       }
     ],
     "menus": {
@@ -222,6 +254,10 @@
           "when": "icpcLive.joined"
         },
         {
+          "command": "icpcLive.runTests",
+          "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.testsSupported"
+        },
+        {
           "command": "icpcLive.editInput",
           "when": "icpcLive.joined"
         },
@@ -236,6 +272,10 @@
         {
           "command": "icpcLive.requestControlButton",
           "when": "false"
+        },
+        {
+          "command": "icpcLive.showTestResult",
+          "when": "false"
         }
       ],
       "editor/title/run": [
@@ -243,6 +283,11 @@
           "command": "icpcLive.runCode",
           "when": "resourceScheme == icpc-room && icpcLive.canEdit",
           "group": "navigation"
+        },
+        {
+          "command": "icpcLive.runTests",
+          "when": "resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.testsSupported",
+          "group": "navigation@1"
         }
       ],
       "view/title": [

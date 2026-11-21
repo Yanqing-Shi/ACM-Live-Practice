@@ -3,6 +3,7 @@ import { formatClock, formatDuration, getContestClock } from "./contestClock";
 import type { RunRecord, RunStatus } from "./protocol";
 import type { RoomClient } from "./roomClient";
 import { formatRoomCode } from "./roomUris";
+import { testViewItems, type TestViewItem } from "./testResults";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "queued",
@@ -235,6 +236,39 @@ export class RunHistoryViewProvider extends RoomTree<RunRecord> {
 
   getChildren(): RunRecord[] {
     return (this.client.state?.runHistory || []).slice().reverse();
+  }
+}
+
+/**
+ * The latest test run: a summary, then each test with its verdict. Clicking
+ * a test compares its expected and actual output. Empty before the first
+ * run, so the welcome text in package.json explains how to add tests.
+ */
+export class TestsViewProvider extends RoomTree<TestViewItem> {
+  constructor(client: RoomClient) {
+    super(client);
+    client.onDidChangeTestRun(() => this.refresh());
+  }
+
+  getTreeItem(element: TestViewItem): vscode.TreeItem {
+    const treeItem = item(element.label, {
+      description: element.description,
+      tooltip: element.tooltip,
+      ...(element.kind === "test"
+        ? { command: "icpcLive.showTestResult", args: [element.runId, element.index] }
+        : {}),
+    });
+
+    treeItem.iconPath = new vscode.ThemeIcon(
+      element.icon,
+      element.color ? new vscode.ThemeColor(element.color) : undefined
+    );
+
+    return treeItem;
+  }
+
+  getChildren(): TestViewItem[] {
+    return this.client.state ? testViewItems(this.client.testRun) : [];
   }
 }
 

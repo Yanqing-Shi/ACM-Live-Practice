@@ -4,6 +4,7 @@ import type {
   RunResultMessage,
   ServerMessage,
   SessionMessage,
+  TestCaseResultMessage,
 } from "./protocol";
 
 export type ServerMessageEffect =
@@ -12,6 +13,7 @@ export type ServerMessageEffect =
   | { kind: "file_updated"; path: string; content: string }
   | { kind: "console_input"; consoleInput: string }
   | { kind: "run"; result: RunResultMessage }
+  | { kind: "test_case"; message: TestCaseResultMessage }
   | { kind: "error"; message: string; code?: string }
   | { kind: "invalid"; message: string }
   | { kind: "ignored" };
@@ -55,6 +57,10 @@ export function parseServerMessage(raw: string): ServerMessageEffect {
 
   if (message.type === "run_result") {
     return { kind: "run", result: message };
+  }
+
+  if (message.type === "test_case_result") {
+    return { kind: "test_case", message };
   }
 
   if (message.type === "error") {

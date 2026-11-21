@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import type { FileItem } from "../protocol";
+import type { FileItem, RunConfig } from "../protocol";
 import { readRegularFile } from "../workspace";
 import {
   hashContent,
@@ -11,7 +11,7 @@ import {
 import type { ExecResult, Executor, ExecutorPaths } from "./executor";
 import {
   compileCommand,
-  CPP_PROFILE,
+  cppProfile,
   DEPENDENCY_FILE,
   findPrecompiledHeader,
   pchRoot,
@@ -36,6 +36,8 @@ export type BuildRequest = {
   jobDir: string;
   /** Keep the build for this room and reuse it while nothing it depends on changes. */
   cache?: { store: BuildCache; room: object };
+  /** The room's run settings; the defaults when omitted. */
+  config?: RunConfig;
 };
 
 export type BuiltProgram = {
@@ -277,14 +279,17 @@ function languageContext(
     platform: process.platform,
     runMemoryMb: request.limits.run.memoryMb,
     // The same path inside the jail, which sees it through its /usr mount.
-    pchDir: request.language === "cpp" ? findPrecompiledHeader(CPP_PROFILE) : null,
+    pchDir:
+      request.language === "cpp" ? findPrecompiledHeader(cppProfile(request.config)) : null,
+    config: request.config,
   };
 }
 
 /**
  * Identifies a build apart from where it happens: the language, the source
  * file and the exact compiler command, with the job's directories replaced by
- * placeholders. Null when the language has no compile step.
+ * placeholders. Null when the language has no compile step. The command
+ * holds the flags of the run settings, so other settings are another build.
  */
 function buildKey(request: BuildRequest): string | null {
   const placeholder = languageContext(request, { ws: "<workspace>", build: "<build>" });

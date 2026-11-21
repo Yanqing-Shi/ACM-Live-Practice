@@ -857,6 +857,53 @@ select {
   flex: 1;
 }
 
+/* The room's run settings, beside Run. */
+.run-settings {
+  position: relative;
+}
+
+.run-settings-button {
+  gap: 4px;
+  font-family: var(--mono);
+}
+
+.run-settings-button svg {
+  color: var(--muted);
+}
+
+.run-settings-popover {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  width: min(320px, calc(100vw - 24px));
+  padding: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.run-settings-popover h2 {
+  font-size: 15px;
+}
+
+.run-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.run-setting-label {
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .editor-body {
   flex: 1;
   min-height: 0;

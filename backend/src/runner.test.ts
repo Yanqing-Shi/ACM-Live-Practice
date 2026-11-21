@@ -148,6 +148,52 @@ test("editing an included header compiles again", { skip: !commandExists("g++") 
   assert.equal(again.result.stdout.trim(), "2");
 });
 
+test("the room's C++ standard reaches the real compiler: C++20 and C++23 code", { skip: !commandExists("g++") }, async () => {
+  const cpp20 = [
+    "#include <algorithm>",
+    "#include <iostream>",
+    "#include <vector>",
+    "consteval int answer() { return 42; }",
+    "int main() { std::vector<int> v{3, 1, 2}; std::ranges::sort(v); std::cout << answer() << ' ' << v[0] << '\\n'; }",
+    "",
+  ].join("\n");
+  const cpp23 = [
+    "#include <cstddef>",
+    "#include <iostream>",
+    'static_assert(__cplusplus > 202002L, "needs C++23");',
+    "int main() { std::size_t n = 5uz; std::cout << n * 2 << '\\n'; }",
+    "",
+  ].join("\n");
+  const room = createRoom([{ path: "main.cpp", content: cpp20 }], "main.cpp");
+
+  // The default is C++17, which has neither consteval nor ranges.
+  const before = await runRoom(room);
+
+  assert.equal(before.result.status, "compile_error", before.result.output);
+  assert.match(before.result.output, /\n\[C\+\+17\]\n$/);
+
+  room.runConfig.cppStandard = "20";
+
+  const twenty = await runRoom(room);
+
+  assert.equal(twenty.result.status, "ok", twenty.result.output);
+  assert.equal(twenty.result.stdout, "42 1\n");
+  assert.equal(twenty.result.profile, "C++20");
+  assert.match(twenty.result.output, /\n\[C\+\+20\]\n/);
+
+  room.files = [{ path: "main.cpp", content: cpp23 }];
+  room.runConfig.cppStandard = "23";
+
+  const twentyThree = await runRoom(room);
+
+  assert.equal(twentyThree.result.status, "ok", twentyThree.result.output);
+  assert.equal(twentyThree.result.stdout, "10\n");
+  assert.deepEqual(
+    room.runHistory.map((record) => record.profile),
+    ["C++17", "C++20", "C++23"]
+  );
+});
+
 test("sample tests run a real compiled solution: one passes, one fails", { skip: !commandExists("g++") }, async () => {
   const room = createRoom(
     [

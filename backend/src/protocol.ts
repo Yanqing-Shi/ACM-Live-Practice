@@ -36,14 +36,39 @@ export type ContestState = {
  *
  * - `tests`: sample tests as files (`run_tests`, `test_case_result`,
  *   `room_state.testRun`).
+ * - `run_config`: run settings per room (`update_run_config`,
+ *   `room_state.runConfig`, `session.runOptions`).
  */
-export type Capability = "tests";
+export type Capability = "tests" | "run_config";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
   /** For example "web" or "vscode". */
   app: string;
   version: string;
+};
+
+// ---------------------------------------------------------------------------
+// Run settings (capability `run_config`)
+// ---------------------------------------------------------------------------
+
+export type CppStandard = "17" | "20" | "23";
+
+/**
+ * How the room's code is built and run. Every run and test run uses the
+ * room's settings, whichever client asked for it. The defaults are what a
+ * server without run settings does. A setting added later may be missing
+ * from an older server's message: read it with its default.
+ */
+export type RunConfig = {
+  /** The `-std=c++NN` of C++ compiles. Default "17". */
+  cppStandard: CppStandard;
+};
+
+/** The run settings this server lets a room choose. */
+export type RunOptions = {
+  /** The C++ standards its compiler is used with, oldest first. */
+  cppStandards: CppStandard[];
 };
 
 // ---------------------------------------------------------------------------
@@ -170,6 +195,16 @@ export type ContestResetMessage = {
   type: "contest_reset";
 };
 
+/**
+ * Change some of the room's run settings; the others stay as they are.
+ * Refused unless every value is one `session.runOptions` offers.
+ * Capability `run_config`.
+ */
+export type UpdateRunConfigMessage = {
+  type: "update_run_config";
+  config: Partial<RunConfig>;
+};
+
 export type ClientMessage =
   | JoinRoomMessage
   | LeaveRoomMessage
@@ -189,7 +224,8 @@ export type ClientMessage =
   | ContestConfigureMessage
   | ContestStartMessage
   | ContestEndMessage
-  | ContestResetMessage;
+  | ContestResetMessage
+  | UpdateRunConfigMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> client
@@ -236,6 +272,11 @@ export type RunRecord = {
   kind?: "tests";
   /** For a test run, how many tests passed, such as "3/4 passed". */
   summary?: string;
+  /**
+   * The language and run settings the program was built and run with, as
+   * the output shows them, such as "C++20". Absent from older servers.
+   */
+  profile?: string;
 };
 
 // ---------------------------------------------------------------------------
@@ -367,6 +408,11 @@ export type SessionMessage = {
   sessionToken: string;
   /** Optional features this server supports. Older servers send none. */
   caps?: Capability[];
+  /**
+   * The run settings this server allows. Capability `run_config`: sent only
+   * to connections that announced it.
+   */
+  runOptions?: RunOptions;
 };
 
 export type RoomStateMessage = {
@@ -396,6 +442,8 @@ export type RoomStateMessage = {
   ackSeq?: number;
   /** The latest test run since the room was loaded. Capability `tests`. */
   testRun?: TestRun;
+  /** The room's run settings. Capability `run_config`. */
+  runConfig?: RunConfig;
 };
 
 /** Sent to everyone except the editor after an `update_file`. */
@@ -451,6 +499,8 @@ export type RunResultMessage = {
    * `output` then summarises all tests for clients without the feature.
    */
   kind?: "tests";
+  /** As in `RunRecord`. Absent from "queued", "running" and "rejected" results. */
+  profile?: string;
 };
 
 /**

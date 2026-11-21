@@ -49,6 +49,7 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
   delete_item: controllerOnly("delete files or folders"),
   update_console_input: controllerOnly("edit console input"),
   update_stdin_mode: controllerOnly("change input mode"),
+  update_run_config: controllerOnly("change the run settings"),
   // Any member may operate the contest clock.
   contest_configure: MEMBER,
   contest_start: MEMBER,

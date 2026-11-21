@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createRoom } from "../lib/api";
 import { CLIENT_CAPABILITIES, readServerCaps, WEB_CLIENT } from "../lib/capabilities";
+import { readRunOptions } from "../lib/runConfig";
 import { createSessionStore } from "../lib/sessionStore";
-import type { Capability, ClientMessage, ErrorCode, ServerMessage } from "../protocol";
+import type { Capability, ClientMessage, ErrorCode, RunOptions, ServerMessage } from "../protocol";
 import {
   applyLocalConsoleInput,
   applyLocalFileEdit,
@@ -80,6 +81,8 @@ export function useRoomConnection() {
   const [notices, setNotices] = useState<Notice[]>([]);
   // Optional features the server listed in its session message.
   const [serverCaps, setServerCaps] = useState<string[]>([]);
+  // The run settings the server allows (capability "run_config").
+  const [runOptions, setRunOptions] = useState<RunOptions | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const phaseRef = useRef<ConnectionPhase>("idle");
@@ -284,6 +287,7 @@ export function useRoomConnection() {
         sessionStore.setLastName(message.userName);
         setIdentity({ roomId: message.roomId, userName: message.userName });
         setServerCaps(readServerCaps(message.caps));
+        setRunOptions(readRunOptions(message.runOptions));
         return;
       }
 
@@ -496,6 +500,7 @@ export function useRoomConnection() {
     flushEdits,
     showRunOutput,
     can,
+    runOptions,
   };
 }
 

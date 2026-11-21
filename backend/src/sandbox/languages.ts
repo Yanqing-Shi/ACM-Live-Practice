@@ -1,7 +1,14 @@
 import fs from "fs";
 import path from "path";
+import type { CppStandard, RunConfig } from "../protocol";
 
 export type SupportedLanguage = "cpp" | "c" | "python" | "java" | "kotlin";
+
+/** The C++ standards a room can choose, oldest first. GCC 11 and newer know them all. */
+export const CPP_STANDARDS: readonly CppStandard[] = ["17", "20", "23"];
+
+/** What a room's run settings are until someone changes them: how runs worked before there were any. */
+export const DEFAULT_RUN_CONFIG: Readonly<RunConfig> = Object.freeze({ cppStandard: "17" });
 
 export function getLanguageFromPath(
   filePath: string
@@ -37,6 +44,8 @@ export type LanguageContext = {
    * as the compiler sees it (see `findPrecompiledHeader`). Null when none.
    */
   pchDir?: string | null;
+  /** The room's run settings; the defaults when omitted. */
+  config?: RunConfig;
 };
 
 /**
@@ -50,10 +59,43 @@ export type CppProfile = {
   flags: readonly string[];
 };
 
-export const CPP_PROFILE: CppProfile = {
-  name: "cpp17-release",
-  flags: ["-std=c++17", "-O2", "-Wall"],
+/**
+ * The C++ flags for a room's run settings. Each combination has a name of
+ * its own, so precompiled headers of different settings live side by side.
+ */
+export function cppProfile(config: RunConfig = DEFAULT_RUN_CONFIG): CppProfile {
+  return {
+    name: `cpp${config.cppStandard}-release`,
+    flags: [`-std=c++${config.cppStandard}`, "-O2", "-Wall"],
+  };
+}
+
+/** The profile of the default settings, which the Docker image precompiles a header for. */
+export const CPP_PROFILE: CppProfile = cppProfile();
+
+/** Every C++ profile a room can choose, the default first. */
+export function allCppProfiles(): CppProfile[] {
+  return CPP_STANDARDS.map((cppStandard) => cppProfile({ ...DEFAULT_RUN_CONFIG, cppStandard }));
+}
+
+const LANGUAGE_NAMES: Record<SupportedLanguage, string> = {
+  cpp: "C++",
+  c: "C",
+  python: "Python",
+  java: "Java",
+  kotlin: "Kotlin",
 };
+
+/**
+ * How the output names what a program ran as: the language and the run
+ * settings that apply to it, such as "C++20".
+ */
+export function describeProfile(
+  language: SupportedLanguage,
+  config: RunConfig = DEFAULT_RUN_CONFIG
+): string {
+  return language === "cpp" ? `C++${config.cppStandard}` : LANGUAGE_NAMES[language];
+}
 
 /** Where the image keeps precompiled headers: under /usr, which the jail mounts. */
 export const DEFAULT_PCH_DIR = "/usr/local/lib/icpc-pch";
@@ -135,7 +177,7 @@ export function compileCommand(context: LanguageContext): Command | null {
       argv: [
         tool(context, "g++"),
         sourcePath,
-        ...CPP_PROFILE.flags,
+        ...cppProfile(context.config).flags,
         ...precompiledHeaderArgs(context),
         "-o",
         programPath(context),

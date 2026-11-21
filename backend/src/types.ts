@@ -4,6 +4,7 @@ import type {
   ContestState,
   ControlEvent,
   FileItem,
+  RunConfig,
   RunRecord,
   StdinMode,
   TestRun,
@@ -26,6 +27,7 @@ export type AuditEventAction =
   | "item_deleted"
   | "console_input_updated"
   | "stdin_mode_updated"
+  | "run_config_updated"
   | "run_started"
   | "run_finished"
   | "snapshot_restored";
@@ -70,6 +72,8 @@ export type Room = {
   controlTimeline: ControlEvent[];
   auditEvents: AuditEvent[];
   contest: ContestState;
+  /** How every run of the room is built and run (see `runConfig.ts`). */
+  runConfig: RunConfig;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;
   /** Runtime only: the latest test run, for members who join after it. */

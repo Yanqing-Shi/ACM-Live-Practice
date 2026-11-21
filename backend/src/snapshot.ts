@@ -1,6 +1,7 @@
 import { sanitizeContest } from "./contestActions";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
 import { sanitizeRunExtras } from "./persistence";
+import { sanitizeRunConfig } from "./runConfig";
 import type { FileItem, Room, RunRecord } from "./types";
 import {
   addParentFolders,
@@ -24,6 +25,7 @@ export function buildRoomSnapshot(roomId: string, room: Room) {
     runHistory: room.runHistory,
     controlTimeline: room.controlTimeline,
     contest: room.contest,
+    runConfig: room.runConfig,
   };
 }
 
@@ -170,6 +172,10 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
   room.stdinMode = snapshot.stdinMode === "file" ? "file" : "console";
   if (snapshot.contest !== undefined) {
     room.contest = sanitizeContest(snapshot.contest);
+  }
+  // As with the clock, a snapshot from before run settings leaves them alone.
+  if (snapshot.runConfig !== undefined) {
+    room.runConfig = sanitizeRunConfig(snapshot.runConfig);
   }
   room.runHistory = sanitizeRunHistory(snapshot.runHistory);
   room.controlTimeline = Array.isArray(snapshot.controlTimeline)

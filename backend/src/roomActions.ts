@@ -2,6 +2,7 @@ import type { ClientInfo, Room } from "./types";
 import { createDefaultContest } from "./contestActions";
 import { appendAuditEvent, appendControlEvent } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
+import { defaultRunConfig } from "./runConfig";
 import {
   addParentFolders,
   chooseNextActiveFile,
@@ -32,6 +33,7 @@ export function createDefaultRoom(): Room {
     controlTimeline: [],
     auditEvents: [],
     contest: createDefaultContest(),
+    runConfig: defaultRunConfig(),
   };
 }
 

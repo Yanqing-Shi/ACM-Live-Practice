@@ -100,6 +100,12 @@
         "icon": "$(beaker)"
       },
       {
+        "command": "icpcLive.runSettings",
+        "title": "Run Settings…",
+        "category": "ICPC Live",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "icpcLive.editInput",
         "title": "Edit Program Input",
         "category": "ICPC Live",
@@ -256,6 +262,10 @@
         {
           "command": "icpcLive.runTests",
           "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.testsSupported"
+        },
+        {
+          "command": "icpcLive.runSettings",
+          "when": "icpcLive.joined && icpcLive.runConfigSupported"
         },
         {
           "command": "icpcLive.editInput",

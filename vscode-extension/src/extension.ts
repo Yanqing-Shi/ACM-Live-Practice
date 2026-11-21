@@ -7,7 +7,7 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { Capability, ClientDescription, RunRecord } from "./protocol";
+import type { Capability, ClientDescription, RunConfig, RunOptions, RunRecord } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -16,6 +16,13 @@ import {
   roomUri,
 } from "./roomFileSystemProvider";
 import { findFile } from "./roomModel";
+import {
+  hasRunConfig,
+  readRunConfig,
+  readRunConfigChange,
+  runSettingChoices,
+  runSettingsSummary,
+} from "./runSettings";
 import {
   formatRoomCode,
   INPUT_SCHEME,
@@ -54,7 +61,7 @@ import {
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CLIENT_CAPABILITIES: Capability[] = ["tests"];
+const CLIENT_CAPABILITIES: Capability[] = ["tests", "run_config"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -126,6 +133,8 @@ export type ExtensionApi = {
   enterRoom: (identity: RoomIdentity) => Promise<void>;
   /** The lines of the Tests view, as it shows them now. */
   testViewItems: () => TestViewItem[];
+  /** What the run settings item in the status bar shows; undefined while hidden. */
+  runSettingsStatus: () => string | undefined;
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
@@ -150,6 +159,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   const controlView = vscode.window.createTreeView("icpcLive.control", {
     treeDataProvider: controlProvider,
   });
+  const statusBar = createStatusBar(client);
 
   /** Menus, buttons and welcome text in package.json depend on these. */
   function updateContext(): void {
@@ -162,6 +172,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("isController", client.isController);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
     set("testsSupported", client.can("tests"));
+    set("runConfigSupported", client.can("run_config"));
     controlView.description = controlProvider.describe();
   }
 
@@ -184,7 +195,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     controlView,
     client.onDidChangeStatus(updateContext),
     client.onDidChangeStatus(syncFileSystemAccess),
-    createStatusBar(client),
+    statusBar,
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
     { dispose: () => client.disconnect() },
@@ -200,6 +211,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.rejectControl", (node?: MemberNode) => answerControlRequest(false, node)),
     command("icpcLive.runCode", runCode),
     command("icpcLive.runTests", runTests),
+    command("icpcLive.runSettings", runSettings),
     command("icpcLive.showTestResult", showTestResult),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
@@ -290,7 +302,13 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   updateContext();
   void connectToOpenRoomFolder();
 
-  return { client, flushTyping, enterRoom, testViewItems: () => testViewItems(client.testRun) };
+  return {
+    client,
+    flushTyping,
+    enterRoom,
+    testViewItems: () => testViewItems(client.testRun),
+    runSettingsStatus: () => statusBar.settingsText(),
+  };
 }
 
 export function deactivate(): void {
@@ -650,6 +668,14 @@ async function showRoomMenu(): Promise<void> {
       });
     }
 
+    if (client.can("run_config")) {
+      items.push({
+        label: "$(settings-gear) Run settings…",
+        description: runSettingsSummary(readRunConfig(state.runConfig)),
+        run: "icpcLive.runSettings",
+      });
+    }
+
     for (const name of state.controlRequests) {
       items.push({ label: `$(check) Give control to ${name}`, run: `approve:${name}` });
     }
@@ -761,6 +787,69 @@ function runTests(): void {
   // The server runs what it has, so what was just typed goes first.
   flushTyping();
   client.send({ type: "run_tests", activeFilePath: target });
+}
+
+/**
+ * Change the room's run settings: pick a value, or pass the change itself,
+ * as a keybinding or a test can, for example `{ cppStandard: "20" }`.
+ */
+async function runSettings(change?: unknown): Promise<void> {
+  const state = requireRoom();
+  const options = client.runOptions;
+
+  if (!client.can("run_config") || !options) {
+    throw new Error("This ICPC Live server has no run settings. It needs a newer server.");
+  }
+
+  const config = readRunConfig(state.runConfig);
+
+  if (!client.canEdit) {
+    if (client.isController) {
+      throw new Error("You are offline. The run settings can be changed when the connection is back.");
+    }
+
+    void vscode.window.showInformationMessage(
+      `ICPC Live: the room runs code with ${runSettingsSummary(config)}. Only the member with control can change the run settings.`
+    );
+    return;
+  }
+
+  const chosen = readRunConfigChange(change) ?? (await pickRunSetting(config, options));
+
+  if (!chosen || hasRunConfig(state.runConfig, chosen)) return;
+
+  await client.request({ type: "update_run_config", config: chosen }, (next) =>
+    hasRunConfig(next.runConfig, chosen)
+  );
+}
+
+/** The Run Settings picker: every value the server offers, setting by setting. */
+async function pickRunSetting(
+  config: RunConfig,
+  options: RunOptions
+): Promise<Partial<RunConfig> | undefined> {
+  const items: Array<vscode.QuickPickItem & { change?: Partial<RunConfig> }> = [];
+  let group = "";
+
+  for (const choice of runSettingChoices(config, options)) {
+    if (choice.group !== group) {
+      group = choice.group;
+      items.push({ label: group, kind: vscode.QuickPickItemKind.Separator });
+    }
+
+    items.push({
+      label: choice.current ? `$(check) ${choice.label}` : choice.label,
+      description: choice.current ? "current" : undefined,
+      change: choice.change,
+    });
+  }
+
+  const picked = await vscode.window.showQuickPick(items, {
+    title: `Run settings: ${runSettingsSummary(config)}`,
+    placeHolder: "Every run and test run in the room uses these",
+  });
+
+  return picked?.change;
 }
 
 /** Compare a test's expected and actual output, or show what it printed. */

@@ -257,6 +257,13 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       }
       break;
 
+    case "update_run_config":
+      // Each value is checked against what the server offers when applied.
+      if (!isObject(value.config)) {
+        return invalid("update_run_config requires config");
+      }
+      break;
+
     default:
       return invalid("Unknown message type");
   }

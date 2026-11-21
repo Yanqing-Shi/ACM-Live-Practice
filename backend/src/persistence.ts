@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import { sanitizeContest } from "./contestActions";
 import { createDefaultRoom } from "./roomActions";
+import { sanitizeRunConfig } from "./runConfig";
 import { sanitizeMembers } from "./session";
 import type { Room, RunRecord, RunStatus } from "./types";
 
@@ -74,6 +75,7 @@ function toPersistedRoom(room: Room): PersistedRoom {
     runHistory: room.runHistory,
     controlTimeline: room.controlTimeline,
     contest: room.contest,
+    runConfig: room.runConfig,
   };
 }
 
@@ -91,6 +93,7 @@ const RUN_STATUSES: readonly RunStatus[] = [
 ];
 
 const MAX_RUN_SUMMARY_LENGTH = 200;
+const MAX_RUN_PROFILE_LENGTH = 100;
 
 /** Copy the optional verdict fields of a run record when they are well-formed. */
 export function sanitizeRunExtras(
@@ -105,6 +108,7 @@ export function sanitizeRunExtras(
   | "compileCached"
   | "kind"
   | "summary"
+  | "profile"
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
 
@@ -114,6 +118,10 @@ export function sanitizeRunExtras(
 
   if (typeof item.summary === "string") {
     extras.summary = item.summary.slice(0, MAX_RUN_SUMMARY_LENGTH);
+  }
+
+  if (typeof item.profile === "string") {
+    extras.profile = item.profile.slice(0, MAX_RUN_PROFILE_LENGTH);
   }
 
   if (RUN_STATUSES.includes(item.status as RunStatus)) {
@@ -261,6 +269,8 @@ export function loadRoomFromDisk(roomId: string): Room | null {
   room.clients = [];
   room.members = sanitizeMembers(parsed.members);
   room.contest = sanitizeContest(parsed.contest);
+  // Rooms saved before run settings existed get the defaults.
+  room.runConfig = sanitizeRunConfig(parsed.runConfig);
   room.currentController =
     typeof parsed.currentController === "string"
       ? parsed.currentController

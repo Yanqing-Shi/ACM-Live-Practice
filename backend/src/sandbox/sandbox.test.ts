@@ -17,13 +17,16 @@ import {
   type BuildCache,
   type KeptBuild,
 } from "./buildCache";
-import { buildPrecompiledHeader } from "./buildPch";
+import { buildPrecompiledHeader, profilesNamed } from "./buildPch";
 import { DirectExecutor } from "./directExecutor";
 import type { ExecDirs, ExecRequest, ExecResult, Executor } from "./executor";
 import { createExecutorFromEnv, isKotlinEnabled, resolveRunnerMode } from "./index";
 import {
+  allCppProfiles,
   compileCommand,
   CPP_PROFILE,
+  cppProfile,
+  describeProfile,
   findPrecompiledHeader,
   pchRoot,
   precompileCommand,
@@ -236,6 +239,62 @@ test("the precompiled header is looked for under ICPC_PCH_DIR, one folder per pr
   assert.equal(
     findPrecompiledHeader(CPP_PROFILE, { ICPC_PCH_DIR: dir }),
     path.join(dir, "cpp17-release")
+  );
+});
+
+test("each C++ standard has its own flags, profile name and precompiled header folder", () => {
+  for (const cppStandard of ["17", "20", "23"] as const) {
+    const config = { cppStandard };
+
+    assert.deepEqual(compileCommand(context({ config }))?.argv.slice(2, 5), [
+      `-std=c++${cppStandard}`,
+      "-O2",
+      "-Wall",
+    ]);
+    assert.equal(cppProfile(config).name, `cpp${cppStandard}-release`);
+    assert.equal(describeProfile("cpp", config), `C++${cppStandard}`);
+  }
+
+  // The default settings compile exactly as before there were settings.
+  assert.deepEqual(cppProfile(), CPP_PROFILE);
+  assert.deepEqual(CPP_PROFILE, { name: "cpp17-release", flags: ["-std=c++17", "-O2", "-Wall"] });
+  assert.deepEqual(compileCommand(context({}))?.argv, compileCommand(context({ config: { cppStandard: "17" } }))?.argv);
+  assert.deepEqual(
+    allCppProfiles().map((profile) => profile.name),
+    ["cpp17-release", "cpp20-release", "cpp23-release"]
+  );
+
+  // The standard is a C++ setting only.
+  const c = compileCommand(context({ language: "c", sourcePath: "/box/a.c", config: { cppStandard: "20" } }));
+
+  assert.equal(c?.argv.some((arg) => arg.startsWith("-std=")), false);
+  assert.equal(describeProfile("c", { cppStandard: "20" }), "C");
+  assert.equal(describeProfile("python", { cppStandard: "20" }), "Python");
+
+  // The image precompiles a header for the default only; others compile without one.
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-per-standard-"));
+  const header = (name: string) => path.join(dir, name, "bits", "stdc++.h.gch");
+
+  fs.mkdirSync(path.dirname(header("cpp17-release")), { recursive: true });
+  fs.writeFileSync(header("cpp17-release"), "");
+  assert.equal(findPrecompiledHeader(cppProfile({ cppStandard: "20" }), { ICPC_PCH_DIR: dir }), null);
+
+  fs.mkdirSync(path.dirname(header("cpp20-release")), { recursive: true });
+  fs.writeFileSync(header("cpp20-release"), "");
+  assert.equal(
+    findPrecompiledHeader(cppProfile({ cppStandard: "20" }), { ICPC_PCH_DIR: dir }),
+    path.join(dir, "cpp20-release")
+  );
+
+  // Adding one to the image is a matter of naming it to buildPch.
+  assert.deepEqual(profilesNamed([]), [CPP_PROFILE]);
+  assert.deepEqual(
+    profilesNamed(["cpp17-release", "cpp23-release"]).map((profile) => profile.flags[0]),
+    ["-std=c++17", "-std=c++23"]
+  );
+  assert.throws(
+    () => profilesNamed(["cpp98-release"]),
+    /Unknown profile "cpp98-release"\. Known profiles: cpp17-release, cpp20-release, cpp23-release/
   );
 });
 
@@ -996,6 +1055,85 @@ test("a precompiled header that appears changes the flags, so the build is not r
   assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run"]);
   assert.equal(seen[0].argv.includes("-Winvalid-pch"), false);
   assert.equal(seen[2].argv.includes("-Winvalid-pch"), true);
+});
+
+test("changing the C++ standard compiles again, and each standard's build is kept", async () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-standards-"));
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const executor = fakeExecutor({}, seen);
+
+  // As in the image, only the default settings have a precompiled header.
+  fs.mkdirSync(path.join(dir, "cpp17-release", "bits"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "cpp17-release", "bits", "stdc++.h.gch"), "");
+
+  const results = await withPchDir(dir, async () => {
+    const first = await run(room, executor);
+
+    room.runConfig.cppStandard = "20";
+    const changed = await run(room, executor);
+    const again = await run(room, executor);
+
+    room.runConfig.cppStandard = "17";
+    const back = await run(room, executor);
+
+    return { first, changed, again, back };
+  });
+
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run", "run"]);
+  assert.equal(seen[0].argv.includes("-std=c++17"), true);
+  assert.equal(seen[0].argv.includes(path.join(dir, "cpp17-release")), true);
+  assert.equal(seen[2].argv.includes("-std=c++20"), true);
+  assert.equal(seen[2].argv.includes("-Winvalid-pch"), false, "C++20 compiles without a precompiled header");
+  assert.equal(results.again.result.compileCached, true);
+  assert.equal(results.back.result.compileCached, true, "the C++17 build was kept");
+
+  // The output and the history say what each run was built as.
+  assert.equal(results.changed.result.profile, "C++20");
+  assert.match(results.changed.result.output, /\[Input mode: Console\]\n\[C\+\+20\]\n\n/);
+  assert.deepEqual(
+    room.runHistory.map((record) => record.profile),
+    ["C++17", "C++20", "C++20", "C++17"]
+  );
+});
+
+test("a run keeps the settings it was started with, even if they change while it waits", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const one = { ...limits, maxConcurrent: 1, queueMax: 4 };
+  const queue = createRunQueue(one);
+  const release = await queue.acquire();
+
+  const pending = runCodeInRoom(room, "Alice", () => {}, {
+    executor: fakeExecutor({}, seen),
+    limits: one,
+    queue,
+    workDir: scratch,
+    buildCache: null,
+  });
+
+  room.runConfig.cppStandard = "23";
+  release();
+
+  const result = await pending;
+
+  assert.equal(seen[0].argv.includes("-std=c++17"), true);
+  assert.equal(result.profile, "C++17");
+});
+
+test("a compile error names the settings it was compiled with", async () => {
+  const room = cppRoom();
+
+  room.runConfig.cppStandard = "23";
+
+  const { result } = await run(
+    room,
+    fakeExecutor({ compile: { verdict: "runtime_error", exitCode: 1, stderr: "main.cpp:1: error: x" } })
+  );
+
+  assert.equal(result.status, "compile_error");
+  assert.equal(result.output, "[Compile failed]\n\nmain.cpp:1: error: x\n\n[C++23]\n");
+  assert.equal(result.profile, "C++23");
 });
 
 test("a build that read the copy of bits/stdc++.h beside the precompiled one is kept", async () => {

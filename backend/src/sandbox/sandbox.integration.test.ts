@@ -316,6 +316,45 @@ test("sandbox: C++ compiles use the image's precompiled bits/stdc++.h", options,
   }
 });
 
+test("sandbox: C++20 and C++23 code compiles when the room chooses those standards", options, async () => {
+  const cpp20 = room(
+    [
+      {
+        path: "main.cpp",
+        content:
+          "#include <bits/stdc++.h>\nconsteval int answer() { return 42; }\nint main() { std::vector<int> v{3, 1, 2}; std::ranges::sort(v); std::cout << answer() << ' ' << v[0] << '\\n'; }\n",
+      },
+    ],
+    "main.cpp"
+  );
+
+  cpp20.runConfig = { cppStandard: "20" };
+
+  const twenty = await run(cpp20);
+
+  assert.equal(twenty.status, "ok", twenty.output);
+  assert.equal(twenty.stdout.trim(), "42 1");
+  assert.equal(twenty.profile, "C++20");
+
+  const cpp23 = room(
+    [
+      {
+        path: "main.cpp",
+        content:
+          '#include <bits/stdc++.h>\nstatic_assert(__cplusplus > 202002L, "needs C++23");\nint main() { std::size_t n = 5uz; std::cout << n * 2 << \'\\n\'; }\n',
+      },
+    ],
+    "main.cpp"
+  );
+
+  cpp23.runConfig = { cppStandard: "23" };
+
+  const twentyThree = await run(cpp23);
+
+  assert.equal(twentyThree.status, "ok", twentyThree.output);
+  assert.equal(twentyThree.stdout.trim(), "10");
+});
+
 test("sandbox: namespace and tracing syscalls are refused", options, async () => {
   const result = await runC(
     "  printf(\"unshare:%s\\n\", unshare(CLONE_NEWUSER) == 0 ? \"ALLOWED\" : \"refused\");\n  FILE *f = fopen(\"/proc/self/status\", \"r\"); char line[256];\n  while (f && fgets(line, sizeof line, f)) if (!strncmp(line, \"NoNewPrivs\", 10) || !strncmp(line, \"Seccomp:\", 8) || !strncmp(line, \"CapEff\", 6)) fputs(line, stdout);"

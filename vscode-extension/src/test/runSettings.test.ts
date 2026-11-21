@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test, { after } from "node:test";
+import { RoomClient, type TokenStore } from "../roomClient";
+import {
+  hasRunConfig,
+  readRunConfig,
+  readRunConfigChange,
+  readRunOptions,
+  runSettingChoices,
+  runSettingsSummary,
+} from "../runSettings";
+
+test("the room's settings and the server's choices are read defensively", () => {
+  assert.deepEqual(readRunConfig(undefined), { cppStandard: "17" });
+  assert.deepEqual(readRunConfig({ cppStandard: "23" }), { cppStandard: "23" });
+  assert.deepEqual(readRunConfig({ cppStandard: "11" as never }), { cppStandard: "17" });
+
+  assert.equal(readRunOptions(undefined), null);
+  assert.equal(readRunOptions(["17"]), null);
+  assert.deepEqual(readRunOptions({}), { cppStandards: [] });
+  assert.deepEqual(readRunOptions({ cppStandards: ["17", 20, "20", "26"] }), { cppStandards: ["17", "20"] });
+});
+
+test("a change can be passed to the command instead of picked", () => {
+  assert.deepEqual(readRunConfigChange({ cppStandard: "20" }), { cppStandard: "20" });
+  // What VS Code passes from a menu or a tree item is not a change.
+  for (const value of [undefined, "20", ["20"], {}, { cppStandard: "98" }, { label: "x" }]) {
+    assert.equal(readRunConfigChange(value), null, JSON.stringify(value));
+  }
+
+  assert.equal(hasRunConfig({ cppStandard: "20" }, { cppStandard: "20" }), true);
+  assert.equal(hasRunConfig({ cppStandard: "20" }, { cppStandard: "23" }), false);
+  // A server without settings runs as the defaults.
+  assert.equal(hasRunConfig(undefined, { cppStandard: "17" }), true);
+});
+
+test("the picker offers each value the server allows, marking the current one", () => {
+  const choices = runSettingChoices({ cppStandard: "20" }, { cppStandards: ["17", "20", "23"] });
+
+  assert.deepEqual(
+    choices.map((choice) => [choice.group, choice.label, choice.current, choice.change]),
+    [
+      ["C++ standard", "C++17", false, { cppStandard: "17" }],
+      ["C++ standard", "C++20", true, { cppStandard: "20" }],
+      ["C++ standard", "C++23", false, { cppStandard: "23" }],
+    ]
+  );
+  assert.equal(runSettingsSummary({ cppStandard: "20" }), "C++20");
+});
+
+// --- against the real server -------------------------------------------------------
+
+const repoRoot = path.join(__dirname, "..", "..", "..");
+const serverModule = path.join(repoRoot, "backend", "dist", "server.js");
+const options = {
+  skip: fs.existsSync(serverModule) ? false : "build the backend first (npm run build -w backend)",
+};
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-ext-run-settings-test-"));
+
+process.env.ICPC_DATA_DIR = dataDir;
+
+after(() => {
+  fs.rmSync(dataDir, { recursive: true, force: true });
+});
+
+const tokens: TokenStore = (() => {
+  const saved = new Map<string, string>();
+
+  return {
+    getToken: (identity) => saved.get(`${identity.roomId}|${identity.userName}`),
+    saveToken: (identity, token) => void saved.set(`${identity.roomId}|${identity.userName}`, token),
+    forgetToken: (identity) => void saved.delete(`${identity.roomId}|${identity.userName}`),
+  };
+})();
+
+test("the client learns the server's choices and changes the room's settings", options, async () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { createIcpcServer } = require(serverModule) as {
+    createIcpcServer: (options: Record<string, unknown>) => {
+      listen(port?: number, host?: string): Promise<number>;
+      close(): Promise<void>;
+    };
+  };
+  const server = createIcpcServer({ frontendDir: null, log: () => {}, heartbeatMs: 0 });
+  const serverUrl = `http://127.0.0.1:${await server.listen(0, "127.0.0.1")}`;
+  const roomId = ((await (await fetch(`${serverUrl}/rooms`, { method: "POST" })).json()) as { roomId: string })
+    .roomId;
+  const alice = new RoomClient({ tokens, capabilities: ["run_config"], requestTimeoutMs: 3000 });
+  const bob = new RoomClient({ tokens, capabilities: ["run_config"], requestTimeoutMs: 3000 });
+  // A client from before run settings: the server tells it nothing about them.
+  const older = new RoomClient({ tokens, requestTimeoutMs: 3000 });
+
+  try {
+    await alice.connect({ serverUrl, roomId, userName: "Alice" });
+    await bob.connect({ serverUrl, roomId, userName: "Bob" });
+    await older.connect({ serverUrl, roomId, userName: "Old" });
+
+    assert.equal(alice.can("run_config"), true);
+    assert.deepEqual(alice.runOptions, { cppStandards: ["17", "20", "23"] });
+    assert.equal(older.runOptions, null);
+    assert.deepEqual(alice.state?.runConfig, { cppStandard: "17" });
+
+    const toCpp20 = { type: "update_run_config", config: { cppStandard: "20" } } as const;
+
+    await assert.rejects(
+      bob.request(toCpp20, (state) => hasRunConfig(state.runConfig, toCpp20.config)),
+      /Only controller can change the run settings/
+    );
+    await assert.rejects(
+      alice.request({ type: "update_run_config", config: { cppStandard: "14" as never } }, () => false),
+      /The C\+\+ standard can be C\+\+17, C\+\+20 or C\+\+23\./
+    );
+
+    await alice.request(toCpp20, (state) => hasRunConfig(state.runConfig, toCpp20.config));
+
+    for (const client of [bob, older]) {
+      await client.whenReady();
+
+      for (let waited = 0; client.state?.runConfig?.cppStandard !== "20" && waited < 3000; waited += 20) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      assert.equal(client.state?.runConfig?.cppStandard, "20");
+    }
+  } finally {
+    for (const client of [alice, bob, older]) client.disconnect();
+    await server.close();
+  }
+});

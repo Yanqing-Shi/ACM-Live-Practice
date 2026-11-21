@@ -11,6 +11,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Shared editing.** Monaco editor, live for everyone.
 - **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
 - **Sample tests.** Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests, then press **Run tests** (`Ctrl+Shift+Enter`). The solution is compiled once and run on every test; everyone sees a verdict per test and the expected output beside the actual one. Outputs are compared token by token; letter case and numbers within 1e-6 pass as "approximately".
+- **Run settings per room.** Beside Run, the controller chooses the C++ standard (C++17, C++20 or C++23). Everyone sees the choice, every run and test run uses it, whichever client started it, and the output says what the program ran as, for example `[C++20]`.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it.
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
@@ -55,11 +56,11 @@ The extension has its own dependencies: run `npm ci --prefix vscode-extension` o
 
 | Suite | Where | What it covers |
 | --- | --- | --- |
-| Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, sample tests, limits, persistence |
+| Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, sample tests, run settings, limits, persistence |
 | Web | `web/src/lib/*.test.ts` | File tree, permissions, room state merging, test results, contest clock, session storage |
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
-| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Run Tests, Join Room |
-| End-to-end | `e2e/` | Real browsers: join by code, edit, run, sample tests, hand over control, contest clock, file tree, refresh, typing under load, server restart |
+| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Run Tests, Run Settings, Join Room |
+| End-to-end | `e2e/` | Real browsers: join by code, edit, run, sample tests, run settings, hand over control, contest clock, file tree, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container. |
 
 ## Layout
@@ -90,7 +91,7 @@ All settings are environment variables read by the backend.
 | `RUN_OUTPUT_LIMIT_BYTES` | `65536` | Output kept per stream before the run is stopped |
 | `RUN_MAX_CONCURRENT` | `2` | Runs at once across all rooms; others queue |
 | `ENABLE_KOTLIN` | off | Allow Kotlin in the sandbox (needs about 1 GB to compile) |
-| `ICPC_PCH_DIR` | `/usr/local/lib/icpc-pch` | Where C++ compiles look for a precompiled `bits/stdc++.h`. The Docker image builds one; elsewhere, build it with `node backend/dist/sandbox/buildPch.js <folder>` and point this at the folder. With the sandbox it must be under `/usr`. |
+| `ICPC_PCH_DIR` | `/usr/local/lib/icpc-pch` | Where C++ compiles look for a precompiled `bits/stdc++.h`, one folder per set of run settings. The Docker image builds one for C++17; elsewhere, build it with `node backend/dist/sandbox/buildPch.js <folder> [profile...]` and point this at the folder. With the sandbox it must be under `/usr`. |
 | `ICPC_MAX_ROOM_MEMBERS` | `6` | Seats per room |
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |

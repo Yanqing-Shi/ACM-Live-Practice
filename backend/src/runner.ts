@@ -9,6 +9,7 @@ import {
   type RunnerDeps,
 } from "./runJob";
 import type { ExecResult } from "./sandbox/executor";
+import { describeProfile } from "./sandbox/languages";
 import type { RunnerLimits } from "./sandbox/limits";
 import type { Room, RunResultMessage, RunStatus } from "./types";
 
@@ -36,8 +37,12 @@ function usageLine(result: ExecResult): string {
   return `[${parts.join(", ")}]\n`;
 }
 
-/** The output of a compile that did not succeed (and was not a sandbox failure). */
-export function compileFailureOutput(compile: ExecResult): string {
+/**
+ * The output of a compile that did not succeed (and was not a sandbox
+ * failure), ending with the profile it was compiled with, when given: an
+ * error can come from the chosen C++ standard.
+ */
+export function compileFailureOutput(compile: ExecResult, profile?: string): string {
   const reason =
     compile.verdict === "time_limit"
       ? "Compilation timed out.\n\n"
@@ -46,8 +51,15 @@ export function compileFailureOutput(compile: ExecResult): string {
         : compile.verdict === "output_limit"
           ? "The compiler produced too much output.\n\n"
           : "";
+  const errors = compile.stderr || compile.stdout || "Compilation failed.";
+  const footer = profile ? `${errors.endsWith("\n") ? "" : "\n"}\n${profileLine(profile)}` : "";
 
-  return `[Compile failed]\n\n${reason}` + (compile.stderr || compile.stdout || "Compilation failed.");
+  return `[Compile failed]\n\n${reason}${errors}${footer}`;
+}
+
+/** The line of a job's output that says what the program ran as, such as "[C++20]". */
+export function profileLine(profile: string): string {
+  return `[${profile}]\n`;
 }
 
 /** Why a program stopped, as the header of its output. */
@@ -77,7 +89,7 @@ export function verdictHeader(
   }\n\n`;
 }
 
-/** Run the room's active file once, with the room's input. */
+/** Run the room's active file once, with the room's input and run settings. */
 export async function runCodeInRoom(
   room: Room,
   userName: string,
@@ -104,8 +116,10 @@ export async function runCodeInRoom(
   const inputFile = files.find((f) => f.path === inputPath);
   const stdin =
     stdinMode === "console" ? room.consoleInput || "" : inputFile?.content || "";
+  const config = { ...room.runConfig };
+  const profile = describeProfile(language, config);
 
-  const outcome = await runJob(runner, { room, userName, files, onProgress }, async (job) => {
+  const outcome = await runJob(runner, { room, userName, files, config, onProgress }, async (job) => {
     // Known once the build step is done; absent for languages without a compile.
     let compileCached: boolean | undefined;
 
@@ -131,6 +145,7 @@ export async function runCodeInRoom(
         memoryKb: result.memoryKb,
         outputTruncated: result.outputTruncated,
         compileCached,
+        profile,
       };
 
       appendRunRecord(room, {
@@ -152,6 +167,7 @@ export async function runCodeInRoom(
         memoryKb: message.memoryKb,
         outputTruncated: message.outputTruncated,
         compileCached,
+        profile,
       });
 
       return message;
@@ -174,7 +190,7 @@ export async function runCodeInRoom(
         );
       }
 
-      return finish("compile_error", compileFailureOutput(compileResult), compileResult);
+      return finish("compile_error", compileFailureOutput(compileResult, profile), compileResult);
     }
 
     const program = build.program;
@@ -197,9 +213,8 @@ export async function runCodeInRoom(
     let output = verdictHeader(runResult, userName, limits);
 
     output +=
-      stdinMode === "console"
-        ? `[Input mode: Console]\n\n`
-        : `[Input mode: File input.in]\n\n`;
+      stdinMode === "console" ? `[Input mode: Console]\n` : `[Input mode: File input.in]\n`;
+    output += `${profileLine(profile)}\n`;
 
     if (runResult.stdout) {
       output += `stdout:\n${runResult.stdout}\n`;

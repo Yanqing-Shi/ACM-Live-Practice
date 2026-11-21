@@ -3,6 +3,7 @@ import { formatClock, formatDuration, getContestClock } from "./contestClock";
 import type { RunRecord, RunStatus } from "./protocol";
 import type { RoomClient } from "./roomClient";
 import { formatRoomCode } from "./roomUris";
+import { readRunConfig, runSettingsSummary } from "./runSettings";
 import { testViewItems, type TestViewItem } from "./testResults";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
@@ -131,6 +132,18 @@ export class RoomViewProvider extends RoomTree<vscode.TreeItem> {
         icon: "play",
         command: "icpcLive.runCode",
       }),
+      ...(this.client.can("run_config")
+        ? [
+            item("Run settings", {
+              description: `${runSettingsSummary(readRunConfig(state.runConfig))}${
+                this.client.isController ? " · click to change" : ""
+              }`,
+              icon: "settings-gear",
+              command: "icpcLive.runSettings",
+              tooltip: "How every run and test run in the room is compiled and run",
+            }),
+          ]
+        : []),
       item("Program input", {
         description:
           state.stdinMode === "console" ? "typed · click to edit" : "from input.in · click to change",
@@ -272,14 +285,41 @@ export class TestsViewProvider extends RoomTree<TestViewItem> {
   }
 }
 
-/** Status bar: which room, who has control, and the contest clock. */
-export function createStatusBar(client: RoomClient): vscode.Disposable {
+export type StatusBar = vscode.Disposable & {
+  /** What the run settings item shows, or undefined while it is hidden. */
+  settingsText(): string | undefined;
+};
+
+/** Status bar: which room, who has control, the contest clock and the run settings. */
+export function createStatusBar(client: RoomClient): StatusBar {
   const room = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   const clock = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
+  const settings = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 98);
+  let settingsShown = false;
   let timer: ReturnType<typeof setInterval> | undefined;
 
   room.command = "icpcLive.showRoomMenu";
   clock.command = "icpcLive.clockMenu";
+  settings.command = "icpcLive.runSettings";
+
+  function updateSettings(): void {
+    const state = client.state;
+
+    settingsShown = Boolean(state && client.can("run_config"));
+
+    if (!state || !settingsShown) {
+      settings.hide();
+      return;
+    }
+
+    const summary = runSettingsSummary(readRunConfig(state.runConfig));
+
+    settings.text = `$(settings-gear) ${summary}`;
+    settings.tooltip =
+      `ICPC Live run settings: ${summary}. Every run and test run in the room uses them. ` +
+      (client.isController ? "Click to change them." : "Only the member with control can change them.");
+    settings.show();
+  }
 
   function updateClock(): void {
     const state = client.state;
@@ -313,6 +353,7 @@ export function createStatusBar(client: RoomClient): vscode.Disposable {
     }
 
     updateClock();
+    updateSettings();
 
     if (client.status === "connecting") {
       room.text = "$(sync~spin) ICPC Live: joining…";
@@ -352,10 +393,14 @@ export function createStatusBar(client: RoomClient): vscode.Disposable {
 
   update();
 
-  return new vscode.Disposable(() => {
-    if (timer) clearInterval(timer);
-    subscriptions.forEach((subscription) => subscription.dispose());
-    room.dispose();
-    clock.dispose();
-  });
+  return {
+    settingsText: () => (settingsShown ? settings.text : undefined),
+    dispose() {
+      if (timer) clearInterval(timer);
+      subscriptions.forEach((subscription) => subscription.dispose());
+      room.dispose();
+      clock.dispose();
+      settings.dispose();
+    },
+  };
 }

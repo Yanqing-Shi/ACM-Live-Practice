@@ -7,6 +7,7 @@ import type {
   ClientMessage,
   ErrorCode,
   RoomStateMessage,
+  RunOptions,
   RunResultMessage,
   TestCaseResultMessage,
   TestRun,
@@ -18,6 +19,7 @@ import {
   withFileContent,
 } from "./protocolHelpers";
 import { diffWorkspace, FileClock, type RoomFileChange } from "./roomModel";
+import { readRunOptions } from "./runSettings";
 import type { RoomIdentity } from "./sessionRegistry";
 import { applyTestCase, mergeTestRun, sameTestRun } from "./testResults";
 
@@ -121,6 +123,7 @@ export class RoomClient {
   private statusValue: ClientStatus = "idle";
   private offsetMs = 0;
   private serverCaps: ReadonlySet<string> = new Set();
+  private runOptionsValue: RunOptions | null = null;
   private wasEditable = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -185,6 +188,11 @@ export class RoomClient {
   /** Whether the server supports an optional feature. */
   can(cap: Capability): boolean {
     return this.serverCaps.has(cap);
+  }
+
+  /** The run settings the server allows (capability "run_config"); null without them. */
+  get runOptions(): RunOptions | null {
+    return this.runOptionsValue;
   }
 
   get state(): RoomStateMessage | null {
@@ -578,6 +586,7 @@ export class RoomClient {
           ? effect.session.caps.filter((cap: unknown) => typeof cap === "string")
           : []
       );
+      this.runOptionsValue = readRunOptions(effect.session.runOptions);
       return;
     }
 

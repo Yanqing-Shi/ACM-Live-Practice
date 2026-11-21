@@ -2,12 +2,18 @@ import { spawnSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { CPP_PROFILE, precompileCommand, type CppProfile } from "./languages";
+import { allCppProfiles, CPP_PROFILE, precompileCommand, type CppProfile } from "./languages";
 
 // Precompiles bits/stdc++.h for C++ compiles, which then find it through
-// `-I <dir>/<profile>` (see `compileCommand`). The Docker image runs this once:
+// `-I <dir>/<profile>` (see `compileCommand`). The Docker image runs this once,
+// for the default run settings (C++17):
 //
 //   node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch
+//
+// Name the profiles to precompile others as well, about 100 MB each; compiles
+// with settings that have none work as before, only slower:
+//
+//   node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch cpp17-release cpp20-release
 //
 // On a development machine, build into any directory and point ICPC_PCH_DIR
 // at it. The header must be rebuilt whenever g++ or the profile's flags change.
@@ -63,19 +69,40 @@ export function buildPrecompiledHeader(
   return output;
 }
 
+/** The profiles named on the command line, or the default one when none is named. */
+export function profilesNamed(names: readonly string[]): CppProfile[] {
+  if (names.length === 0) return [CPP_PROFILE];
+
+  const known = allCppProfiles();
+
+  return names.map((name) => {
+    const profile = known.find((candidate) => candidate.name === name);
+
+    if (!profile) {
+      throw new Error(
+        `Unknown profile "${name}". Known profiles: ${known.map((each) => each.name).join(", ")}`
+      );
+    }
+
+    return profile;
+  });
+}
+
 if (require.main === module) {
-  const [dir] = process.argv.slice(2);
+  const [dir, ...names] = process.argv.slice(2);
 
   if (!dir) {
-    console.error("Usage: node buildPch.js <directory>");
+    console.error("Usage: node buildPch.js <directory> [profile...]");
     process.exit(2);
   }
 
   try {
-    const output = buildPrecompiledHeader(path.resolve(dir));
-    const megabytes = fs.statSync(output).size / (1024 * 1024);
+    for (const profile of profilesNamed(names)) {
+      const output = buildPrecompiledHeader(path.resolve(dir), profile);
+      const megabytes = fs.statSync(output).size / (1024 * 1024);
 
-    console.log(`Precompiled ${output} (${megabytes.toFixed(0)} MB)`);
+      console.log(`Precompiled ${output} (${megabytes.toFixed(0)} MB)`);
+    }
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);
     process.exit(1);

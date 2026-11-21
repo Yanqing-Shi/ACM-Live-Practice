@@ -23,7 +23,7 @@ Verdicts (`time_limit`, `memory_limit`, `output_limit`, `runtime_error`) are der
 
 The server process runs as the unprivileged `node` user. The container entrypoint (`backend/sandbox/entrypoint.sh`) runs as root only to delegate a cgroup subtree to that user, then drops all privileges.
 
-Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts`, `build.ts` (the compile step), `buildCache.ts`, `limits.ts`, `runQueue.ts`.
+Code lives in `backend/src/sandbox/`: `executor.ts` (interface), `directExecutor.ts` (no isolation, for development), `nsjailExecutor.ts`, `languages.ts` (compile and run commands for each language and run setting), `build.ts` (the compile step), `buildCache.ts`, `limits.ts`, `runQueue.ts`. A room's run settings (`backend/src/runConfig.ts`) are captured with its files when a run is asked for, and every build of that job uses them.
 
 A press of Run or Run tests is one job (`backend/src/runJob.ts`): one copy of the room's files in one workspace directory, and one slot of the run queue. A test run builds once and starts a separate jail for each test, all on that workspace, so a file one test writes is still there for the next; files are copied back to the room once, at the end. Between tests the job gives its slot to a room that is waiting and queues again behind it.
 
@@ -32,15 +32,16 @@ A press of Run or Run tests is one job (`backend/src/runJob.ts`): one copy of th
 Running unchanged code again skips the compiler; the output then says `[Compile skipped: code unchanged since the last build]`, and the run record has `compileCached: true`.
 
 - A compile writes into a new directory under `<RUNNER_WORK_DIR>/icpc-build-cache/<server pid>/`. When it succeeds and its inputs are known, the directory is kept as it is and later runs mount it read-only at `/build`; nothing is copied. Failed compiles are never kept.
-- A kept build is reused only for the same room, source file, language and exact compiler command, and only while its inputs are unchanged. For C and C++ the inputs are the workspace files GCC lists in its dependency file (`-MMD`), compared by SHA-256, plus the set of C and C++ file names in the workspace, because a new header can shadow an include. Data files such as `2.in` do not count. Files under `/usr` are ignored; any other file outside the workspace, or a dependency file the server cannot parse, means the build is not kept. For Java and Kotlin every `.java` or `.kt` file in the workspace counts.
+- A kept build is reused only for the same room, source file, language and exact compiler command, and only while its inputs are unchanged. The command holds the flags of the room's run settings, so changing the C++ standard compiles again, and switching back reuses the earlier build if it is still kept. For C and C++ the inputs are the workspace files GCC lists in its dependency file (`-MMD`), compared by SHA-256, plus the set of C and C++ file names in the workspace, because a new header can shadow an include. Data files such as `2.in` do not count. Files under `/usr` are ignored; any other file outside the workspace, or a dependency file the server cannot parse, means the build is not kept. For Java and Kotlin every `.java` or `.kt` file in the workspace counts.
 - Builds live in memory per room: at most 10 per room and 128 MB in all, least recently used first out. A room's builds are deleted when it unloads, and the server removes what an earlier server process left behind when it starts.
 
 ### Precompiled header
 
 The image precompiles `bits/stdc++.h` once, while it is built (`node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch` in the Dockerfile), so the first compile of a program that includes it takes about a third of the time.
 
-- GCC uses a precompiled header only if it was built with exactly the flags of the compile, and silently ignores it otherwise. Both therefore take the flags from one list, `CPP_PROFILE` in `languages.ts`, whose name (`cpp17-release`) is also the header's folder: `/usr/local/lib/icpc-pch/cpp17-release/bits/stdc++.h.gch` (about 115 MB), next to a copy of the header itself.
-- When that file exists, C++ compiles add `-I /usr/local/lib/icpc-pch/cpp17-release -Winvalid-pch`; the second flag makes GCC say why when it cannot use the header. The jail sees the folder through its read-only `/usr` mount.
+- GCC uses a precompiled header only if it was built with exactly the flags of the compile, and silently ignores it otherwise. Both therefore take the flags from one place, `cppProfile()` in `languages.ts`. It gives each combination of run settings a profile name (`cpp17-release`, `cpp20-release`, `cpp23-release`), which is also the header's folder: `/usr/local/lib/icpc-pch/cpp17-release/bits/stdc++.h.gch` (about 115 MB), next to a copy of the header itself.
+- When the profile's file exists, C++ compiles add `-I /usr/local/lib/icpc-pch/<profile> -Winvalid-pch`; the second flag makes GCC say why when it cannot use the header. The jail sees the folder through its read-only `/usr` mount.
+- The image precompiles the default settings only (C++17), to keep it small. A room that chooses another C++ standard compiles without a precompiled header, so its first compile of `bits/stdc++.h` is slower; the compile cache works as usual. To precompile more, name their profiles on the Dockerfile's line, about 100 MB each: `RUN node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch cpp17-release cpp20-release`.
 - `ICPC_PCH_DIR` moves it, for example to a folder built with the same script on a development machine. With the sandbox it must stay under `/usr`, the only host folder the jail mounts.
 
 ## What is and is not verified
@@ -82,6 +83,7 @@ The suite runs real hostile programs and must pass completely:
 | Overwrite `/build/program` or `/usr/bin` | Refused |
 | The same program run twice | The second run reuses the build, which is still read-only |
 | A C++ compile with `-H` | Lists `! /usr/local/lib/icpc-pch/cpp17-release/bits/stdc++.h.gch`: the precompiled header was used |
+| C++20 and C++23 programs in rooms set to those standards | Compile and run |
 | `unshare(CLONE_NEWUSER)` | Refused; `NoNewPrivs: 1`, `Seccomp: 2`, no capabilities |
 | `#include "/dev/zero"` | Compile error |
 | 200 KB of input the program never reads | Normal result |

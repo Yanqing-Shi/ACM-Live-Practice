@@ -67,6 +67,8 @@ COPY web/package.json /app/web/
 RUN cd /app && npm ci --omit=dev --workspace backend
 
 COPY --from=build /app/backend/dist ./dist
+# A precompiled bits/stdc++.h for C++17. For other C++ standards, name their
+# profiles too (about 100 MB each), e.g. `... icpc-pch cpp17-release cpp20-release`.
 RUN node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch
 COPY --from=build /app/web/dist /app/web/dist
 COPY --from=nsjail /nsjail/nsjail /usr/local/bin/nsjail

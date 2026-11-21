@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { downloadSnapshot, downloadWorkspaceZip, importSnapshot } from "../lib/api";
 import { editorLanguageForPath, isRunnablePath } from "../lib/language";
+import { readRunConfig } from "../lib/runConfig";
 import {
   getActionAvailabilityState,
   getEditorDisplayState,
@@ -12,6 +13,7 @@ import { BottomPanel, recordStatus } from "./BottomPanel";
 import { ConfirmDialog } from "./Dialogs";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
 import { PlayIcon, TestsIcon } from "./icons";
+import { RunSettings } from "./RunSettings";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -249,6 +251,15 @@ export function RoomView({
               ) : null}
 
               <span className="editor-header-spacer" />
+
+              {connection.can("run_config") && connection.runOptions ? (
+                <RunSettings
+                  config={readRunConfig(room.runConfig)}
+                  options={connection.runOptions}
+                  canChange={canControl}
+                  send={send}
+                />
+              ) : null}
 
               <button
                 type="button"

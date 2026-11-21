@@ -667,6 +667,6 @@ describe("capability handshake", () => {
   });
 
   test("announces the features it understands", () => {
-    expect(CLIENT_CAPABILITIES).toEqual(["tests"]);
+    expect(CLIENT_CAPABILITIES).toEqual(["tests", "run_config"]);
   });
 });

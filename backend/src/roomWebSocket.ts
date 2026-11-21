@@ -29,6 +29,7 @@ import {
   type ActionResult,
 } from "./roomActions";
 import { sendToRoom } from "./roomBroadcast";
+import { runOptionsFor, updateRunConfig } from "./runConfig";
 import { runCodeInRoom } from "./runner";
 import { forgetRoomBuilds, rejectedResult, type RunnerDeps } from "./runJob";
 import { prepareTestRun } from "./runTests";
@@ -363,10 +364,11 @@ export function registerRoomWebSocket(
       transferControlFromAbsentController(room);
     }
 
+    const caps = readCapabilities(data.caps);
     const addResult = addClientToRoom(room, {
       socket,
       userName,
-      caps: readCapabilities(data.caps),
+      caps,
     });
 
     if (!addResult.ok) {
@@ -382,6 +384,7 @@ export function registerRoomWebSocket(
       userName,
       sessionToken: claim.sessionToken,
       caps: [...SERVER_CAPABILITIES],
+      ...(caps.has("run_config") ? { runOptions: runOptionsFor() } : {}),
     });
 
     log(`[JOIN] ${userName} joined room ${roomId} (${describeClient(data.client)})`);
@@ -659,6 +662,18 @@ export function registerRoomWebSocket(
         target: data.stdinMode,
       });
       broadcastRoomState(context.roomId);
+    },
+
+    update_run_config(context, data) {
+      const result = updateRunConfig(context.room, data.config, runOptionsFor());
+
+      if (finishAction(context, result, "Could not change the run settings")) {
+        appendAuditEvent(context.room, {
+          action: "run_config_updated",
+          actor: context.userName,
+          detail: JSON.stringify(context.room.runConfig),
+        });
+      }
     },
 
     switch_file(context, data) {

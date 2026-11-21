@@ -9,7 +9,7 @@ import { SERVER_CAPABILITIES } from "./capabilities";
 import { createRateLimiter } from "./rateLimit";
 import type { RunnerDeps } from "./runJob";
 import { getDefaultBuildCache } from "./sandbox/buildCache";
-import type { Executor } from "./sandbox/executor";
+import type { ExecRequest, Executor } from "./sandbox/executor";
 import { loadRunnerLimits } from "./sandbox/limits";
 import { createRunQueue } from "./sandbox/runQueue";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
@@ -771,6 +771,106 @@ test("without tests, only the sender is told why, and nothing changes", async ()
 
     assert.equal(state.activeFilePath, "notes.txt");
     assert.equal(state.testRun, undefined);
+  });
+});
+
+/** `summingRunner`, also noting every request its executor gets. */
+function recordingRunner(seen: ExecRequest[]): RunnerDeps {
+  const runner = summingRunner();
+  const executor = runner.executor as Executor;
+
+  return {
+    ...runner,
+    executor: {
+      ...executor,
+      exec: (req) => {
+        seen.push(req);
+        return executor.exec(req);
+      },
+    },
+  };
+}
+
+const sessionOf = (client: TestClient) =>
+  client.messages.find((message): message is SessionMessage => message.type === "session");
+
+test("only the controller changes the run settings, and only to values the server offers", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["run_config"]);
+    const bob = await join(roomId, "Bob", undefined, ["run_config"]);
+    // Carol's client announced nothing: it predates run settings.
+    const carol = await join(roomId, "Carol");
+    const carolHeard = carol.client.messages.length;
+
+    // What may be chosen goes to the clients that understand it; the room's
+    // settings are in everyone's room state.
+    assert.deepEqual(sessionOf(alice.client)?.runOptions, { cppStandards: ["17", "20", "23"] });
+    assert.equal(sessionOf(carol.client)?.runOptions, undefined);
+    assert.deepEqual(carol.state.runConfig, { cppStandard: "17" });
+
+    bob.client.send({ type: "update_run_config", config: { cppStandard: "20" } });
+
+    const refused = await bob.client.error();
+
+    assert.equal(refused.code, "not_controller");
+    assert.equal(refused.message, "Only controller can change the run settings");
+
+    alice.client.send({ type: "update_run_config", config: { cppStandard: "98" } });
+
+    const invalid = await alice.client.error();
+
+    assert.equal(invalid.code, "action_failed");
+    assert.equal(invalid.message, "The C++ standard can be C++17, C++20 or C++23.");
+
+    alice.client.send({ type: "update_run_config", config: "20" });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+    await carol.client.quiet();
+    assert.equal(carol.client.messages.length, carolHeard, "a refused change is news to nobody");
+
+    alice.client.send({ type: "update_run_config", config: { cppStandard: "20" } });
+
+    for (const member of [alice, bob, carol]) {
+      await member.client.state((state) => state.runConfig?.cppStandard === "20");
+    }
+  });
+});
+
+test("a run from a client that predates run settings uses the room's settings", async () => {
+  const seen: ExecRequest[] = [];
+
+  await withServer({ runner: recordingRunner(seen) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const nina = await join(roomId, "Nina", undefined, ["run_config"]);
+    const olga = await join(roomId, "Olga");
+
+    nina.client.send({ type: "create_file", path: "main.cpp", content: "int main() {}\n" });
+    nina.client.send({ type: "update_run_config", config: { cppStandard: "23" } });
+    await olga.client.state(
+      (state) => state.files.length === 1 && state.runConfig?.cppStandard === "23"
+    );
+
+    olga.client.send({ type: "request_control" });
+    await nina.client.state((state) => state.controlRequests.includes("Olga"));
+    nina.client.send({ type: "approve_control", targetUserName: "Olga" });
+    await olga.client.state((state) => state.currentController === "Olga");
+
+    olga.client.send({ type: "run_code", activeFilePath: "main.cpp" });
+
+    const result = await olga.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.status, "ok", result.output);
+    assert.equal(result.profile, "C++23");
+    assert.match(result.output, /\n\[C\+\+23\]\n/);
+    assert.equal(
+      seen.some((req) => req.step === "compile" && req.argv.includes("-std=c++23")),
+      true,
+      JSON.stringify(seen.map((req) => req.argv))
+    );
+
+    const after = await nina.client.state((state) => state.runHistory.length === 1);
+
+    assert.equal(after.runHistory[0].profile, "C++23");
   });
 });
 

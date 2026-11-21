@@ -254,6 +254,60 @@ test("a test run's history entry keeps its kind and summary; the live results ar
   assert.equal("kind" in restored.runHistory[1], false);
 });
 
+test("run settings and each run's profile survive saving and snapshot import; old rooms get the defaults", () => {
+  const roomId = uniqueRoomId("run-config");
+  const room = createDefaultRoom();
+  const malformed = { ...createRunRecord({ id: "run-2" }), profile: 20 };
+
+  room.runConfig = { cppStandard: "20" };
+  room.runHistory = [createRunRecord({ profile: "C++20" }), malformed as unknown as RunRecord];
+
+  try {
+    saveRoomToDisk(roomId, room);
+
+    const loaded = loadRoomFromDisk(roomId) as Room;
+
+    assert.deepEqual(loaded.runConfig, { cppStandard: "20" });
+    assert.equal(loaded.runHistory[0].profile, "C++20");
+    assert.equal("profile" in loaded.runHistory[1], false);
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
+
+  // Saved before run settings existed, or with a value this server does not know.
+  for (const saved of [undefined, { cppStandard: "98" }, "20"]) {
+    const legacyId = uniqueRoomId("legacy-run-config");
+    const filePath = roomFilePath(legacyId);
+
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({ files: [], runConfig: saved }), "utf8");
+
+    try {
+      assert.deepEqual(loadRoomFromDisk(legacyId)?.runConfig, { cppStandard: "17" }, JSON.stringify(saved));
+    } finally {
+      deleteRoomFromDisk(legacyId);
+    }
+  }
+
+  const snapshot = buildRoomSnapshot("run-config-room", room);
+
+  assert.deepEqual(snapshot.runConfig, { cppStandard: "20" });
+
+  const restored = createDefaultRoom();
+
+  restoreRoomFromSnapshot(restored, JSON.parse(JSON.stringify(snapshot)));
+  assert.deepEqual(restored.runConfig, { cppStandard: "20" });
+  assert.equal(restored.runHistory[0].profile, "C++20");
+  assert.equal("profile" in restored.runHistory[1], false);
+
+  // Like the clock, a snapshot from before run settings leaves them alone.
+  restoreRoomFromSnapshot(restored, { files: [] });
+  assert.deepEqual(restored.runConfig, { cppStandard: "20" });
+
+  restoreRoomFromSnapshot(restored, { files: [], runConfig: { cppStandard: 23 } });
+  assert.deepEqual(restored.runConfig, { cppStandard: "17" });
+});
+
 test("persisted room saves and loads state without auditEvents", () => {
   const roomId = uniqueRoomId("persist");
   const room = createDefaultRoom();

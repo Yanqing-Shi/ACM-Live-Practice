@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { appendAuditEvent } from "./events";
-import { createDefaultRoom } from "./roomActions";
+import { createDefaultRoom, markControllerActive } from "./roomActions";
 import {
   deleteRoomFromDisk,
   flushRoomSave,
@@ -341,6 +341,10 @@ export function registerRoomHttpRoutes({
       sendError(res, 409, "Wait for the current run to finish before importing");
       return;
     }
+
+    // Importing is the controller acting, so they are not idle. Counted
+    // first: if the file names another controller, that one starts afresh.
+    markControllerActive(room, userName);
 
     try {
       restoreRoomFromSnapshot(room, req.body);

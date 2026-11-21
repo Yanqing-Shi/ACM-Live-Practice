@@ -5,9 +5,16 @@ import {
   getContestClock,
   parseLengthInput,
 } from "./contestClock";
+import { idleLossMessage } from "./controlCountdown";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { Capability, ClientDescription, ClientMessage, RunRecord } from "./protocol";
+import type {
+  Capability,
+  ClientDescription,
+  ClientMessage,
+  RoomStateMessage,
+  RunRecord,
+} from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -41,9 +48,11 @@ import {
 } from "./views";
 
 const TYPING_SYNC_DELAY_MS = 80;
+/** How long before control passes from this idle window it saves what was typed. */
+const SAVE_BEFORE_HANDOVER_MS = 2000;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CAPABILITIES: Capability[] = ["handoff", "lock"];
+const CAPABILITIES: Capability[] = ["handoff", "lock", "idle"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -152,7 +161,27 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     // Which optional features this room's server has, e.g. `icpcLive.server.handoff`.
     for (const cap of CAPABILITIES) set(`server.${cap}`, client.can(cap));
 
+    updateCountdown();
+  }
+
+  // While control is about to pass from an idle controller, the time left
+  // is shown in the Control view and kept current.
+  let countdownTimer: ReturnType<typeof setInterval> | undefined;
+
+  function updateCountdown(): void {
     controlView.description = controlProvider.describe();
+
+    const running = client.controlCountdown !== null;
+
+    if (running) controlProvider.refresh();
+
+    if (running && !countdownTimer) {
+      countdownTimer = setInterval(updateCountdown, 1000);
+    } else if (!running && countdownTimer) {
+      clearInterval(countdownTimer);
+      countdownTimer = undefined;
+      controlProvider.refresh();
+    }
   }
 
   context.subscriptions.push(
@@ -169,6 +198,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     controlView,
     client.onDidChangeStatus(updateContext),
     client.onDidChangeStatus(syncFileSystemAccess),
+    client.onDidChangeCountdown(() => {
+      updateCountdown();
+      scheduleSaveBeforeHandover();
+    }),
+    { dispose: () => clearInterval(countdownTimer) },
+    { dispose: () => clearTimeout(handoverSaveTimer) },
     createStatusBar(client),
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
@@ -205,6 +240,9 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     if (accessChanged || current === null) syncFileSystemAccess();
 
     notifyControlRequest();
+    notifyIdleLoss(previous, current);
+
+    if (previous?.currentController !== current?.currentController) scheduleSaveBeforeHandover();
 
     if (previous === null && current !== null) {
       // VS Code adds extension sections to the Explorer collapsed. Open ours
@@ -633,9 +671,15 @@ function notifyControlRequest(): void {
 
   if (!requester) return;
 
+  // Where the server hands control over by itself, say so: the countdown is
+  // in the ICPC Live section next to the file tree.
+  const idleNote = client.can("idle")
+    ? " If you stay idle, it passes to them automatically; typing, running code or Decline keeps it with you."
+    : "";
+
   void vscode.window
     .showInformationMessage(
-      `${requester} is asking for control of the ICPC Live room.`,
+      `${requester} is asking for control of the ICPC Live room.${idleNote}`,
       "Give Control",
       "Decline"
     )
@@ -649,6 +693,57 @@ function notifyControlRequest(): void {
         `ICPC Live: ${error instanceof Error ? error.message : String(error)}`
       );
     });
+}
+
+let handoverSaveTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * While control is about to pass from this window because it stands idle,
+ * save what was typed shortly before, as handing control over by hand does.
+ * Once control has moved the files are read-only and VS Code cannot save
+ * them, so they would stay marked unsaved. The text is in the room already:
+ * saving sends nothing, and so does not count as activity.
+ */
+function scheduleSaveBeforeHandover(): void {
+  clearTimeout(handoverSaveTimer);
+  handoverSaveTimer = undefined;
+
+  const countdown = client.controlCountdown;
+
+  if (!countdown || !client.isController) return;
+
+  const serverNow = Date.now() + client.serverTimeOffsetMs;
+
+  handoverSaveTimer = setTimeout(
+    () => {
+      handoverSaveTimer = undefined;
+
+      if (!client.canEdit || !client.controlCountdown) return;
+
+      flushTyping();
+      void saveDirtyRoomDocuments().then(undefined, (error: unknown) => {
+        console.error("[ICPC Live] could not save before the hand-over", error);
+      });
+    },
+    Math.max(0, countdown.deadline - serverNow - SAVE_BEFORE_HANDOVER_MS)
+  );
+}
+
+/**
+ * Control passed to a teammate while this member was away. The notification
+ * stays until they are back, which a status bar change alone would not do.
+ */
+function notifyIdleLoss(previous: RoomStateMessage | null, current: RoomStateMessage | null): void {
+  const message = idleLossMessage(previous, current, client.userName);
+
+  if (!message) return;
+
+  void vscode.window
+    .showInformationMessage(`ICPC Live: ${message}`, "Request Control")
+    .then((choice) => {
+      if (choice) return vscode.commands.executeCommand("icpcLive.requestControl");
+    })
+    .then(undefined, () => undefined);
 }
 
 async function showRoomMenu(): Promise<void> {

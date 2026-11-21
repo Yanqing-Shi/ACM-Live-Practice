@@ -193,6 +193,37 @@ test("a locked room refuses a new name at once, whatever the client announces", 
   });
 });
 
+test("a client that announces it sees the idle hand-over countdown; control passes", options, async () => {
+  await withServer({ idleHandoverMs: 300 }, async ({ serverUrl, createRoom, newClient }) => {
+    const roomId = await createRoom();
+    // Alice announces nothing, like an extension build from before the feature.
+    const alice = newClient();
+    const bob = new RoomClient({ tokens: memoryTokens(), capabilities: ["idle"] });
+    const seen: Array<string | null> = [];
+
+    try {
+      await alice.connect({ serverUrl, roomId, userName: "Alice" });
+      await bob.connect({ serverUrl, roomId, userName: "Bob" });
+      assert.equal(bob.can("idle"), true);
+      bob.onDidChangeCountdown((countdown) => seen.push(countdown?.requester ?? null));
+
+      const requestedAt = Date.now();
+
+      bob.send({ type: "request_control" });
+      await until(() => bob.controlCountdown?.requester === "Bob", "Bob's countdown");
+      assert.ok((bob.controlCountdown?.deadline ?? 0) >= requestedAt + 300);
+      assert.equal(alice.controlCountdown, null, "a client that did not announce it is told nothing");
+
+      await until(() => bob.isController, "control to pass to Bob");
+      await until(() => bob.controlCountdown === null, "the countdown to end");
+      assert.equal(alice.canEdit, false);
+      assert.deepEqual(seen, ["Bob", null]);
+    } finally {
+      bob.disconnect();
+    }
+  });
+});
+
 test("requests wait for the room to change and surface refusals", options, async () => {
   await withServer({}, async ({ serverUrl, createRoom, newClient }) => {
     const roomId = await createRoom();

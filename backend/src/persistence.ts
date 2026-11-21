@@ -5,7 +5,10 @@ import { createDefaultRoom } from "./roomActions";
 import { sanitizeMembers } from "./session";
 import type { Room, RunRecord, RunStatus } from "./types";
 
-type PersistedRoom = Omit<Room, "clients" | "auditEvents" | "runInProgress"> & {
+type PersistedRoom = Omit<
+  Room,
+  "clients" | "auditEvents" | "runInProgress" | "controllerActiveAt" | "controlRequestedAt"
+> & {
   savedAt: string;
 };
 

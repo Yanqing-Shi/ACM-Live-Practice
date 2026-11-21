@@ -393,6 +393,49 @@ export async function run(): Promise<void> {
     );
     step("any member can lock the room against new names and unlock it again");
 
+    // --- Losing control by standing idle ----------------------------------------------------
+    // The test server hands control over after 3 idle seconds (run.ts).
+    assert.equal(client.can("idle"), true, "the server hands control over from an idle controller");
+    bob.send({ type: "give_control", targetUserName: "Alice" });
+    await until("control to come back", () => client.canEdit);
+    await until("files to be writable again", async () =>
+      (await fs.stat(at("run.py"))).permissions === undefined
+    );
+    await until("the room to be declared writable again", () => fs.isWritableFileSystem("icpc-room") === true);
+
+    const idleDocument = await vscode.workspace.openTextDocument(at("run.py"));
+    const idleEditor = await vscode.window.showTextDocument(idleDocument);
+
+    // Right after control comes back, VS Code re-reads the files whose
+    // permissions changed, and a re-read can replace an edit made in that
+    // instant. The edit is made again until it sticks.
+    await until("the typing to reach the teammate", async () => {
+      if (!idleDocument.getText().startsWith("# back soon\n")) {
+        await idleEditor.edit((edit) => edit.insert(new vscode.Position(0, 0), "# back soon\n"));
+      }
+
+      return bob.content("run.py")?.startsWith("# back soon\n");
+    }).catch((error: Error) => {
+      throw new Error(
+        `${error.message}; the document is ${JSON.stringify(idleDocument.getText())}, ` +
+          `the teammate has ${JSON.stringify(bob.content("run.py"))}, canEdit=${client.canEdit}`
+      );
+    });
+    assert.equal(idleDocument.isDirty, true);
+
+    // Bob asks, and Alice does nothing more.
+    bob.send({ type: "request_control" });
+    await until("the countdown to reach this window", () => client.controlCountdown?.requester === "Bob");
+    await until("control to pass to the teammate", () => client.state?.currentController === "Bob", 15_000);
+
+    const idleTimeline = bob.state?.controlTimeline || [];
+
+    assert.equal(idleTimeline[idleTimeline.length - 1]?.type, "idle_transferred");
+    assert.equal(bob.content("run.py")?.startsWith("# back soon\n"), true, "nothing typed is lost");
+    await until("the document to be clean after losing control", () => !idleDocument.isDirty);
+    await until("the countdown to end", () => client.controlCountdown === null);
+    step("standing idle while a teammate asks passes control to them, documents saved");
+
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {
     console.error(`\n  ✗ failed after ${steps.length} step(s):`, error);

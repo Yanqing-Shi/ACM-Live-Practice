@@ -191,8 +191,13 @@
       },
       {
         "view": "icpcLive.control",
-        "when": "icpcLive.joined && !icpcLive.isController && icpcLive.controlRequested",
+        "when": "icpcLive.joined && !icpcLive.isController && icpcLive.controlRequested && !icpcLive.server.idle",
         "contents": "Control requested. Waiting for the teammate with control to answer."
+      },
+      {
+        "view": "icpcLive.control",
+        "when": "icpcLive.joined && !icpcLive.isController && icpcLive.controlRequested && icpcLive.server.idle",
+        "contents": "Control requested. Waiting for the teammate with control to answer. If they stay idle, control passes to you by itself: the time left is shown next to this section's title."
       },
       {
         "view": "icpcLive.control",

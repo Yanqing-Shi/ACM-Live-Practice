@@ -612,6 +612,16 @@ select {
   flex-wrap: wrap;
 }
 
+/* For the member asking: control comes to them unless the controller acts. */
+.banner.countdown-banner {
+  background: var(--accent-soft);
+}
+
+.countdown {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
 .workspace {
   flex: 1;
   min-height: 0;

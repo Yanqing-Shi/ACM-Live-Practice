@@ -28,6 +28,11 @@ export type RoomLimits = {
   storedRunOutputSize: number;
   wsMaxPayloadBytes: number;
   controllerGraceMs: number;
+  /**
+   * How long the controller may do nothing while a teammate is asking for
+   * control before it passes to them. 0 turns the automatic hand-over off.
+   */
+  idleHandoverMs: number;
   /** A disconnected seat older than this may be reused when the room is full. */
   staleSeatMs: number;
   roomMaxIdleDays: number;
@@ -65,6 +70,7 @@ export function loadRoomLimits(): RoomLimits {
       32 * 1024 * 1024
     ),
     controllerGraceMs: envInt("ICPC_CONTROLLER_GRACE_MS", 20_000, 0, 600_000),
+    idleHandoverMs: envInt("ICPC_IDLE_HANDOVER_MS", 60_000, 0, 3_600_000),
     staleSeatMs: 12 * 60 * 60 * 1000,
     roomMaxIdleDays: envInt("ICPC_ROOM_MAX_IDLE_DAYS", 30, 1, 3650),
   };

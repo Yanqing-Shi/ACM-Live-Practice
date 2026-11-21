@@ -8,6 +8,7 @@ import {
 import type { RoomStateMessage, RunRecord } from "../protocol";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
+import { Countdown } from "./Countdown";
 import { ConfirmDialog } from "./Dialogs";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
 import { PlayIcon } from "./icons";
@@ -121,6 +122,18 @@ export function RoomView({
   const controllerOnline = room.memberStates.some(
     (member) => member.name === room.currentController && member.connected
   );
+  // The hand-over countdown, while it still matches the room: its requester
+  // is asking and someone else has control.
+  const countdown =
+    state.countdown &&
+    room.controlRequests.includes(state.countdown.requester) &&
+    room.currentController !== null &&
+    room.currentController !== state.countdown.requester
+      ? state.countdown
+      : null;
+  const countdownTimer = countdown ? (
+    <Countdown deadlineMs={countdown.deadlineMs} serverTimeOffsetMs={state.serverTimeOffsetMs} />
+  ) : null;
 
   function leaveMessage(): string {
     const passesControl = canControl && room.members.length > 1;
@@ -171,12 +184,25 @@ export function RoomView({
         </div>
       ) : null}
 
+      {countdown?.requester === userName && !canControl ? (
+        <div className="banner countdown-banner" role="status" data-testid="control-countdown">
+          Control passes to you in {countdownTimer} unless {room.currentController} acts.
+        </div>
+      ) : null}
+
       {canControl && room.controlRequests.length > 0 ? (
         <div className="banner request" role="alert">
           {room.controlRequests.map((name) => (
             <div className="request-row" key={name}>
               <span>
                 <strong>{name}</strong> is asking for control.
+                {countdown?.requester === name ? (
+                  <>
+                    {" "}
+                    Control passes to {name} in {countdownTimer} unless you type, run code or
+                    decline.
+                  </>
+                ) : null}
               </span>
               <button
                 type="button"

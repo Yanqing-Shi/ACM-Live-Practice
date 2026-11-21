@@ -39,6 +39,7 @@ These are the things to check before relying on them:
 - Any member may set, start, end and reset the contest clock. Only the controller touches the workspace.
 - Any member may lock a room against new names, and unlock it. The lock never removes anyone; members with a seat can always come back. It clears when the last member leaves, and the admin token can unlock a room whose members lost their seats.
 - Editing is paused while a client is disconnected, so nothing can be typed and then lost if control moved on.
+- A controller who stays idle while a teammate asks loses control to the first requester: after 60 seconds without any action, and never sooner than 10 seconds after the request or while code runs (`ICPC_IDLE_HANDOVER_MS`; 0 turns it off). It applies to extension builds from before the feature too, for which mostly their typing counts as activity.
 - Hosting: no spend for now. Own PC plus a free tunnel; a paid host is chosen later.
 - The extension stays outside the npm workspace (it has its own `package-lock.json`) because VS Code packaging does not handle hoisted dependencies.
 

@@ -1,3 +1,4 @@
+import { readCountdown, type ControlCountdown } from "../lib/countdown";
 import type {
   RoomStateMessage,
   RunResultMessage,
@@ -24,6 +25,8 @@ export type RoomClientState = {
    * local typing is never fed back into the editor.
    */
   remoteRevs: Readonly<Record<string, number>>;
+  /** When control passes from an idle controller to the teammate who asked. */
+  countdown: ControlCountdown | null;
 };
 
 export const initialRoomClientState: RoomClientState = {
@@ -31,6 +34,7 @@ export const initialRoomClientState: RoomClientState = {
   serverTimeOffsetMs: 0,
   output: null,
   remoteRevs: {},
+  countdown: null,
 };
 
 /** What the reducer needs to know about edits this client has made itself. */
@@ -162,6 +166,13 @@ export function applyServerMessage(
           receivedAt,
         },
       };
+
+    case "control_countdown":
+      return { ...state, countdown: readCountdown(message) };
+
+    case "session":
+      // A new connection: the server says again if a countdown is running.
+      return { ...state, countdown: null };
 
     default:
       return state;

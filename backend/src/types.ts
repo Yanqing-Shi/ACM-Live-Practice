@@ -18,6 +18,7 @@ export type AuditEventAction =
   | "control_handed_over"
   | "control_rejected"
   | "control_auto_transferred"
+  | "control_idle_transferred"
   | "file_updated"
   | "file_switched"
   | "file_created"
@@ -77,4 +78,14 @@ export type Room = {
   locked: boolean;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;
+  /**
+   * Runtime only: when the current controller last did something, in ms
+   * since the epoch. It decides when control passes from an idle controller.
+   */
+  controllerActiveAt?: number;
+  /**
+   * Runtime only: when each pending control request was made, in ms since
+   * the epoch. Kept in step with `controlRequests` by the idle hand-over.
+   */
+  controlRequestedAt?: Map<string, number>;
 };

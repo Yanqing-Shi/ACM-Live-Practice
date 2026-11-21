@@ -8,12 +8,17 @@ import {
   createFile,
   createFolder,
   deleteItem,
+  detachClient,
   giveControl,
+  markControllerActive,
+  pickNextController,
   rejectControl,
   removeClientFromRoomState,
   renameItem,
   requestControl,
   switchActiveFile,
+  transferControlFromAbsentController,
+  transferControlFromIdleController,
   updateActiveFileContent,
 } from "./roomActions";
 
@@ -159,6 +164,73 @@ test("giving control settles the target's request and leaves the others", () => 
   assert.equal(approveControl(room, "Bob", "Alice").ok, false);
   assert.equal(approveControl(room, "Bob", "Carol").ok, true);
   assert.equal(lastControlEvent(room)?.type, "approved");
+});
+
+test("when control must move on, the first teammate who asked gets it", () => {
+  const room = createDefaultRoom();
+  const alice = mockClient("Alice");
+
+  addClientToRoom(room, alice);
+  addClientToRoom(room, mockClient("Bob"));
+  addClientToRoom(room, mockClient("Carol"));
+  addClientToRoom(room, mockClient("Dave"));
+
+  assert.equal(pickNextController(room), "Bob", "nobody asked: connected longest");
+
+  requestControl(room, "Dave");
+  requestControl(room, "Carol");
+  assert.equal(pickNextController(room), "Dave");
+
+  // Alice's connection drops and her grace period ends.
+  detachClient(room, alice);
+  assert.deepEqual(transferControlFromAbsentController(room), {
+    controllerChanged: true,
+    newController: "Dave",
+  });
+  assert.deepEqual(room.controlRequests, ["Carol"]);
+  assert.equal(lastControlEvent(room)?.type, "auto_transferred");
+
+  // Leaving for good prefers the next requester too.
+  const dave = room.clients.find((client) => client.userName === "Dave") as ClientInfo;
+
+  assert.equal(removeClientFromRoomState(room, dave).newController, "Carol");
+});
+
+test("an idle controller's control passes only to someone who asked", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+
+  assert.equal(transferControlFromIdleController(room, "Bob").ok, false);
+  assert.equal(room.currentController, "Alice");
+
+  requestControl(room, "Bob");
+  assert.equal(transferControlFromIdleController(room, "Bob").ok, true);
+  assert.equal(room.currentController, "Bob");
+  assert.deepEqual(room.controlRequests, []);
+  assert.equal(lastControlEvent(room)?.type, "idle_transferred");
+  assert.equal(lastControlEvent(room)?.actor, "system");
+  assert.equal(lastControlEvent(room)?.previousController, "Alice");
+  assert.equal(lastControlEvent(room)?.nextController, "Bob");
+});
+
+test("every change of controller, and every action of the controller, resets the idle time", () => {
+  const room = createDefaultRoom();
+
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+  assert.equal(typeof room.controllerActiveAt, "number", "the first joiner starts active");
+
+  room.controllerActiveAt = 0;
+  assert.equal(markControllerActive(room, "Bob"), false, "observers do not count");
+  assert.equal(room.controllerActiveAt, 0);
+  assert.equal(markControllerActive(room, "Alice"), true);
+  assert.ok((room.controllerActiveAt ?? 0) > 0);
+
+  room.controllerActiveAt = 0;
+  giveControl(room, "Alice", "Bob");
+  assert.ok((room.controllerActiveAt ?? 0) > 0, "the new controller starts active");
 });
 
 test("file creation adds parent folders and switches active file", () => {

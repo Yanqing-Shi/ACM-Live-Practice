@@ -1,6 +1,7 @@
 // The connection to one room. No `vscode` import: this is tested with plain
 // Node against the real server.
 import WebSocket from "ws";
+import { readCountdown, type ControlCountdown } from "./controlCountdown";
 import type {
   Capability,
   ClientDescription,
@@ -118,6 +119,7 @@ export class RoomClient {
   private statusValue: ClientStatus = "idle";
   private offsetMs = 0;
   private serverCaps: ReadonlySet<string> = new Set();
+  private countdownValue: ControlCountdown | null = null;
   private wasEditable = false;
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
@@ -139,6 +141,7 @@ export class RoomClient {
   private readonly errorEmitter = new Emitter<{ message: string; code?: string }>();
   private readonly endEmitter = new Emitter<{ reason: EndReason; message: string }>();
   private readonly consoleEmitter = new Emitter<string>();
+  private readonly countdownEmitter = new Emitter<ControlCountdown | null>();
 
   readonly onDidChangeState = this.stateEmitter.event;
   readonly onDidChangeStatus = this.statusEmitter.event;
@@ -148,6 +151,8 @@ export class RoomClient {
   readonly onDidEnd = this.endEmitter.event;
   /** The program input was replaced by the server (not typed here). */
   readonly onDidChangeConsoleInput = this.consoleEmitter.event;
+  /** A countdown to the automatic hand-over started, moved or ended. */
+  readonly onDidChangeCountdown = this.countdownEmitter.event;
 
   /** Times for room files, as the file system provider reports them. */
   readonly fileClock = new FileClock();
@@ -202,6 +207,15 @@ export class RoomClient {
   /** Add to Date.now() to get the server's time, for the contest clock. */
   get serverTimeOffsetMs(): number {
     return this.offsetMs;
+  }
+
+  /**
+   * When control passes from an idle controller to the teammate who asked,
+   * while such a countdown runs. Only servers with "idle" send one, and only
+   * to clients that announced it.
+   */
+  get controlCountdown(): ControlCountdown | null {
+    return this.countdownValue;
   }
 
   /**
@@ -371,6 +385,15 @@ export class RoomClient {
     }
   }
 
+  private setCountdown(next: ControlCountdown | null): void {
+    const current = this.countdownValue;
+
+    if (current?.requester === next?.requester && current?.deadline === next?.deadline) return;
+
+    this.countdownValue = next;
+    this.countdownEmitter.fire(next);
+  }
+
   private emitState(
     previous: RoomStateMessage | null,
     current: RoomStateMessage | null,
@@ -393,6 +416,7 @@ export class RoomClient {
   private close(): void {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
+    this.setCountdown(null);
 
     const socket = this.socket;
 
@@ -506,6 +530,8 @@ export class RoomClient {
       if (this.socket !== socket) return;
 
       this.socket = null;
+      // Offline, a countdown would only go stale; the server repeats it on rejoining.
+      this.setCountdown(null);
       this.rejectRequests(new Error("The connection to the ICPC Live room was lost"));
 
       if (code === SESSION_REPLACED_CLOSE_CODE) {
@@ -587,6 +613,11 @@ export class RoomClient {
 
     if (effect.kind === "run") {
       this.runEmitter.fire(effect.result);
+      return;
+    }
+
+    if (effect.kind === "countdown") {
+      this.setCountdown(readCountdown(effect.requester, effect.deadline));
       return;
     }
 

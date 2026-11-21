@@ -41,8 +41,11 @@ export type ContestState = {
  *   asked for it (`give_control`).
  * - "lock": any member can lock the room against new names
  *   (`set_room_lock`, `room_state.locked`, error code `room_locked`).
+ * - "idle": control passes by itself from a controller who stays idle while
+ *   a teammate is asking for it (`control_countdown`). Listed only while the
+ *   server has this hand-over turned on.
  */
-export type Capability = "handoff" | "lock";
+export type Capability = "handoff" | "lock" | "idle";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -244,7 +247,9 @@ export type RunRecord = {
 
 /**
  * Clients must expect types they do not know: servers add new ones (for
- * example "handed_over", control given without a request).
+ * example "handed_over", control given without a request, and
+ * "idle_transferred", control that passed from an idle controller to the
+ * teammate who asked for it).
  */
 export type ControlEventType =
   | "assigned"
@@ -252,7 +257,8 @@ export type ControlEventType =
   | "approved"
   | "rejected"
   | "auto_transferred"
-  | "handed_over";
+  | "handed_over"
+  | "idle_transferred";
 
 export type ControlEvent = {
   id: string;
@@ -350,6 +356,22 @@ export type ErrorMessage = {
   code?: ErrorCode;
 };
 
+/**
+ * When control passes to the teammate who asked for it, unless the
+ * controller does something first. Only for connections that announced
+ * "idle". Sent when a request starts the countdown, at most once a second
+ * while the controller's activity moves the deadline, and with both fields
+ * null once no countdown is running: nobody is asking any more, control has
+ * moved, or a program is running (which counts as activity).
+ */
+export type ControlCountdownMessage = {
+  type: "control_countdown";
+  /** Who gets control at the deadline. */
+  requester: string | null;
+  /** Server time, ISO 8601: correct it with the offset from `room_state.serverTime`. */
+  deadline: string | null;
+};
+
 export type RunResultMessage = {
   type: "run_result";
   output: string;
@@ -371,4 +393,5 @@ export type ServerMessage =
   | FileUpdatedMessage
   | ConsoleInputUpdatedMessage
   | ErrorMessage
-  | RunResultMessage;
+  | RunResultMessage
+  | ControlCountdownMessage;

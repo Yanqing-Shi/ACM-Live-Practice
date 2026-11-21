@@ -58,6 +58,8 @@ export function formatEvent(event: ControlEvent): string {
       return target
         ? `Control moved to ${target} (${previousController} left)`
         : `${previousController} left; nobody has control`;
+    case "idle_transferred":
+      return `Control moved to ${target} (${previousController} was idle)`;
     default:
       // A kind of change this version does not know yet.
       return nextController ? `${nextController} has control` : "Control changed";

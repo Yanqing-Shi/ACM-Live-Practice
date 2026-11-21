@@ -9,6 +9,7 @@ import {
 } from "../state/roomReducer";
 import { readServerCaps, WEB_CLIENT } from "./capabilities";
 import { formatClock, formatDuration, getContestClock, parseDuration } from "./contest";
+import { formatCountdown } from "./countdown";
 import { editorLanguageForPath, isRunnablePath } from "./language";
 import {
   getActionAvailabilityState,
@@ -682,6 +683,63 @@ describe("activity log", () => {
 
     expect(formatEvent(future)).toBe("Bob has control");
     expect(formatEvent({ ...future, nextController: null })).toBe("Control changed");
+  });
+
+  test("control that passed from an idle controller says so", () => {
+    expect(formatEvent(event({ type: "idle_transferred", actor: "system" }))).toBe(
+      "Control moved to Bob (Alice was idle)"
+    );
+  });
+});
+
+describe("idle hand-over countdown", () => {
+  const countdownMessage = (requester: string | null, deadline: string | null) =>
+    ({ type: "control_countdown", requester, deadline }) as const;
+
+  test("a countdown message starts, moves and clears the countdown", () => {
+    const started = applyServerMessage(
+      initialRoomClientState,
+      countdownMessage("Bob", "2026-11-01T10:00:42.000Z"),
+      0,
+      editContext()
+    );
+
+    expect(started.countdown).toEqual({
+      requester: "Bob",
+      deadlineMs: Date.parse("2026-11-01T10:00:42.000Z"),
+    });
+
+    const cleared = applyServerMessage(started, countdownMessage(null, null), 0, editContext());
+
+    expect(cleared.countdown).toBe(null);
+    expect(
+      applyServerMessage(started, countdownMessage("Bob", "soon"), 0, editContext()).countdown
+    ).toBe(null);
+  });
+
+  test("a new connection forgets the countdown until the server repeats it", () => {
+    const started = applyServerMessage(
+      initialRoomClientState,
+      countdownMessage("Bob", "2026-11-01T10:00:42.000Z"),
+      0,
+      editContext()
+    );
+    const session = {
+      type: "session",
+      roomId: "ABCDEF",
+      userName: "Bob",
+      sessionToken: "t",
+    } as const;
+
+    expect(applyServerMessage(started, session, 0, editContext()).countdown).toBe(null);
+  });
+
+  test("time left reads as minutes and seconds, rounded up", () => {
+    expect(formatCountdown(42_000)).toBe("0:42");
+    expect(formatCountdown(41_001)).toBe("0:42");
+    expect(formatCountdown(60_000)).toBe("1:00");
+    expect(formatCountdown(605_000)).toBe("10:05");
+    expect(formatCountdown(-3000)).toBe("0:00");
   });
 });
 

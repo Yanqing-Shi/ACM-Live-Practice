@@ -5,6 +5,7 @@
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
 - The member with control can give it to a teammate who has not asked: the key button next to their name in the **Members** view, the room menu in the status bar, or **ICPC Live: Give Control to Teammate**. What you typed is sent and saved first. Needs a server that supports it.
 - Any member can lock the room against newcomers: **Lock room** in the room menu, or **ICPC Live: Lock Room**. The Room view shows **Room locked** (click to unlock), and Leave Room warns that you could not get back in. Someone refused by a locked room is told so at once. Needs a server that supports it.
+- On servers that pass control on from an idle controller, a member who asked sees when control comes to them next to the title of the **ICPC Live** section under the file tree, and the controller sees the countdown on the request. Shortly before control passes, what you typed is saved, as when you hand it over yourself. If control passed while you were idle, a notification says so and offers to ask for it back.
 
 ## 0.2.3
 

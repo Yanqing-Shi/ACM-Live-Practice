@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 import { formatClock, formatDuration, getContestClock } from "./contestClock";
+import { countdownNote } from "./controlCountdown";
 import type { RunRecord, RunStatus } from "./protocol";
 import type { RoomClient } from "./roomClient";
 import { formatRoomCode } from "./roomUris";
@@ -206,10 +207,16 @@ export class MembersViewProvider extends RoomTree<MemberNode> {
  */
 export class ControlViewProvider extends RoomTree<MemberNode> {
   getTreeItem(node: MemberNode): vscode.TreeItem {
+    const countdown = this.countdownNote();
+
     return item(`${node.name} is asking for control`, {
       icon: "bell",
       contextValue: "controlRequest",
-      tooltip: "Use the buttons on this row to give control or decline",
+      // The automatic hand-over goes to the first in line.
+      description: node.name === this.client.controlCountdown?.requester ? countdown ?? "" : "",
+      tooltip: countdown
+        ? "If you stay idle, control passes to them automatically. Typing, running code or Decline keeps it with you."
+        : "Use the buttons on this row to give control or decline",
     });
   }
 
@@ -227,8 +234,21 @@ export class ControlViewProvider extends RoomTree<MemberNode> {
 
     if (!state) return "";
     if (this.client.isController) return "you have control";
+    if (!state.currentController) return "nobody has control";
 
-    return state.currentController ? `${state.currentController} has control` : "nobody has control";
+    const countdown = this.countdownNote();
+
+    return `${state.currentController} has control${countdown ? ` · ${countdown}` : ""}`;
+  }
+
+  /** The automatic hand-over countdown as this member reads it, if it concerns them. */
+  private countdownNote(): string | null {
+    return countdownNote(
+      this.client.controlCountdown,
+      this.client.state,
+      this.client.userName,
+      Date.now() + this.client.serverTimeOffsetMs
+    );
   }
 }
 

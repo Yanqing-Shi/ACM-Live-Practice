@@ -7,7 +7,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 ## What it does
 
 - **Team code, no accounts.** Create a room, share the 6-character code or the invite link.
-- **One controller.** The server enforces it: observers cannot edit, run, or change input. Control passes on request, or the controller hands it to a teammate by clicking their name.
+- **One controller.** The server enforces it: observers cannot edit, run, or change input. Control passes on request, or the controller hands it to a teammate by clicking their name. A request does not wait forever on a controller who walked away: if they do nothing for a minute while someone asks (and at least 10 seconds after the request), control passes to whoever asked first. Both see the countdown; typing, running code or declining keeps the keyboard.
 - **Shared editing.** Monaco editor, live for everyone.
 - **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.
@@ -59,7 +59,7 @@ The extension has its own dependencies: run `npm ci --prefix vscode-extension` o
 | Web | `web/src/lib/lib.test.ts` | File tree, permissions, room state merging, contest clock, session storage |
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, and the client against the real server |
 | Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room |
-| End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, contest clock, room lock, file tree, refresh, typing under load, server restart |
+| End-to-end | `e2e/` | Real browsers: join by code, edit, run, hand over control, hand-over from an idle controller, contest clock, room lock, file tree, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container. |
 
 ## Layout
@@ -92,6 +92,7 @@ All settings are environment variables read by the backend.
 | `ENABLE_KOTLIN` | off | Allow Kotlin in the sandbox (needs about 1 GB to compile) |
 | `ICPC_MAX_ROOM_MEMBERS` | `6` | Seats per room |
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |
+| `ICPC_IDLE_HANDOVER_MS` | `60000` | How long a connected controller may do nothing while a teammate asks for control before it passes to them (never sooner than 10 seconds after the request, never while code runs). `0` turns the hand-over off. Up to `3600000`. |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |
 | `TRUST_PROXY` | off | Set to `1` behind a reverse proxy or tunnel so rate limits see client addresses |
 | `ADMIN_TOKEN` | unset | Enables the admin routes below for requests carrying this bearer token |

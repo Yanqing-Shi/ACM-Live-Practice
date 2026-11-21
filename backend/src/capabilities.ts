@@ -1,7 +1,10 @@
 import type { Capability, ClientDescription } from "./protocol";
 
-/** Optional features this server supports, announced in `session.caps`. */
-export const SERVER_CAPABILITIES: readonly Capability[] = ["handoff", "lock"];
+/**
+ * Optional features this server supports, announced in `session.caps`
+ * ("idle" only while the automatic hand-over is turned on).
+ */
+export const SERVER_CAPABILITIES: readonly Capability[] = ["handoff", "lock", "idle"];
 
 const KNOWN = new Set<string>(SERVER_CAPABILITIES);
 

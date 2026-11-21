@@ -285,6 +285,12 @@ export function useRoomConnection() {
         sessionStore.setLastName(message.userName);
         setIdentity({ roomId: message.roomId, userName: message.userName });
         setServerCaps(readServerCaps(message.caps));
+        dispatch({
+          type: "server",
+          message,
+          receivedAt: Date.now(),
+          context: { userName: message.userName, unackedPaths: new Set(), consoleUnacked: false },
+        });
         return;
       }
 

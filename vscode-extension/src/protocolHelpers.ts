@@ -12,6 +12,7 @@ export type ServerMessageEffect =
   | { kind: "file_updated"; path: string; content: string }
   | { kind: "console_input"; consoleInput: string }
   | { kind: "run"; result: RunResultMessage }
+  | { kind: "countdown"; requester: unknown; deadline: unknown }
   | { kind: "error"; message: string; code?: string }
   | { kind: "invalid"; message: string }
   | { kind: "ignored" };
@@ -55,6 +56,10 @@ export function parseServerMessage(raw: string): ServerMessageEffect {
 
   if (message.type === "run_result") {
     return { kind: "run", result: message };
+  }
+
+  if (message.type === "control_countdown") {
+    return { kind: "countdown", requester: message.requester, deadline: message.deadline };
   }
 
   if (message.type === "error") {

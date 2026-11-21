@@ -1,4 +1,4 @@
-import type { ClientInfo, Room } from "./types";
+import type { AuditEventAction, ClientInfo, ControlEventType, Room } from "./types";
 import { createDefaultContest } from "./contestActions";
 import { appendAuditEvent, appendControlEvent } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
@@ -55,13 +55,9 @@ export function addClientToRoom(room: Room, client: ClientInfo): ActionResult {
   });
 
   if (room.currentController === null) {
-    room.currentController = client.userName;
-    appendControlEvent(room, {
+    moveControl(room, client.userName, {
       type: "assigned",
       actor: "system",
-      targetUserName: client.userName,
-      previousController: null,
-      nextController: client.userName,
       note: "First room member became controller",
     });
   }
@@ -95,22 +91,13 @@ export function removeClientFromRoomState(
   let controllerChanged = false;
 
   if (room.currentController === removedUserName) {
-    newController = room.clients.length > 0 ? room.clients[0].userName : null;
-    room.currentController = newController;
+    newController = pickNextController(room);
     controllerChanged = true;
-    appendControlEvent(room, {
+    moveControl(room, newController, {
       type: "auto_transferred",
       actor: "system",
-      targetUserName: newController || undefined,
-      previousController: removedUserName,
-      nextController: newController,
       note: "Previous controller left the room",
-    });
-    appendAuditEvent(room, {
-      action: "control_auto_transferred",
-      actor: "system",
-      target: newController || undefined,
-      detail: `Previous controller ${removedUserName} left`,
+      auditDetail: `Previous controller ${removedUserName} left`,
     });
   }
 
@@ -159,36 +146,51 @@ export function transferControlFromAbsentController(
 ): { controllerChanged: boolean; newController: string | null } {
   const previousController = room.currentController;
 
-  if (
-    previousController === null ||
-    room.clients.some((client) => client.userName === previousController)
-  ) {
+  if (previousController === null || isConnected(room, previousController)) {
     return { controllerChanged: false, newController: previousController };
   }
 
-  const newController =
-    room.clients.length > 0 ? room.clients[0].userName : null;
+  const newController = pickNextController(room);
 
-  room.currentController = newController;
-  room.controlRequests = room.controlRequests.filter(
-    (name) => name !== newController
-  );
-  appendControlEvent(room, {
+  moveControl(room, newController, {
     type: "auto_transferred",
     actor: "system",
-    targetUserName: newController || undefined,
-    previousController,
-    nextController: newController,
     note,
-  });
-  appendAuditEvent(room, {
-    action: "control_auto_transferred",
-    actor: "system",
-    target: newController || undefined,
-    detail: `Previous controller ${previousController} is gone`,
+    auditDetail: `Previous controller ${previousController} is gone`,
   });
 
   return { controllerChanged: true, newController };
+}
+
+/**
+ * The controller stayed idle while `requester` was asking for control, so it
+ * passes to them. When that is due is decided by `idleCountdown`.
+ */
+export function transferControlFromIdleController(
+  room: Room,
+  requester: string
+): ActionResult {
+  if (!room.controlRequests.includes(requester)) {
+    return { ok: false, error: `User "${requester}" has not requested control` };
+  }
+
+  return moveControl(room, requester, {
+    type: "idle_transferred",
+    actor: "system",
+    note: "Previous controller was idle",
+    auditDetail: `Previous controller ${room.currentController} was idle`,
+  });
+}
+
+/**
+ * `userName` did something. If they hold control, they are not idle: the
+ * automatic hand-over waits again from now. Returns whether that was so.
+ */
+export function markControllerActive(room: Room, userName: string): boolean {
+  if (room.currentController !== userName) return false;
+
+  room.controllerActiveAt = Date.now();
+  return true;
 }
 
 export function requestControl(room: Room, userName: string): ActionResult {
@@ -218,49 +220,87 @@ export function requestControl(room: Room, userName: string): ActionResult {
   return { ok: true };
 }
 
+function isConnected(room: Room, userName: string): boolean {
+  return room.clients.some((client) => client.userName === userName);
+}
+
 /**
- * Pass control from the current controller to `targetUserName`, who must be
- * connected. Any request the target had pending is settled by this. The
- * caller has already checked that `actor` may move control.
+ * Who takes over when control has to move on without the controller
+ * choosing: the teammate who asked first, or else whoever has been connected
+ * longest. Null when nobody else is connected.
  */
-function moveControl(
-  room: Room,
-  actor: string,
-  targetUserName: string,
-  kind: "approved" | "handed_over"
-): ActionResult {
-  if (targetUserName === room.currentController) {
-    return { ok: false, error: "You already have control" };
-  }
+export function pickNextController(room: Room): string | null {
+  const eligible = (name: string) =>
+    name !== room.currentController && isConnected(room, name);
 
-  const targetConnected = room.clients.some(
-    (client) => client.userName === targetUserName
+  return (
+    room.controlRequests.find(eligible) ??
+    room.clients.map((client) => client.userName).find(eligible) ??
+    null
   );
+}
 
-  if (!targetConnected) {
-    return {
-      ok: false,
-      error: `Target user "${targetUserName}" is not in this room`,
-    };
+type ControlChange = {
+  type: ControlEventType;
+  /** The member who moved control, or "system". */
+  actor: string;
+  note?: string;
+  auditDetail?: string;
+};
+
+/** How each kind of change is written in the audit log, if at all. */
+const AUDIT_ACTIONS: Partial<Record<ControlEventType, AuditEventAction>> = {
+  approved: "control_approved",
+  handed_over: "control_handed_over",
+  auto_transferred: "control_auto_transferred",
+  idle_transferred: "control_idle_transferred",
+};
+
+/**
+ * Make `next` the controller, or nobody, and record why. Every change of
+ * controller goes through here, so the same rules hold on every path:
+ * control only goes to a connected member who does not hold it yet, their
+ * own request is settled, and their idle time starts from now. The caller
+ * has already checked that `change.actor` may move control.
+ */
+function moveControl(room: Room, next: string | null, change: ControlChange): ActionResult {
+  if (next !== null) {
+    if (next === room.currentController) {
+      return { ok: false, error: "You already have control" };
+    }
+
+    if (!isConnected(room, next)) {
+      return { ok: false, error: `Target user "${next}" is not in this room` };
+    }
   }
 
   const previousController = room.currentController;
-  room.currentController = targetUserName;
-  room.controlRequests = room.controlRequests.filter(
-    (name) => name !== targetUserName
-  );
+  const auditAction = AUDIT_ACTIONS[change.type];
+
+  room.currentController = next;
+  room.controllerActiveAt = Date.now();
+
+  if (next !== null) {
+    room.controlRequests = room.controlRequests.filter((name) => name !== next);
+  }
+
   appendControlEvent(room, {
-    type: kind,
-    actor,
-    targetUserName,
+    type: change.type,
+    actor: change.actor,
+    targetUserName: next ?? undefined,
     previousController,
-    nextController: targetUserName,
+    nextController: next,
+    ...(change.note ? { note: change.note } : {}),
   });
-  appendAuditEvent(room, {
-    action: kind === "approved" ? "control_approved" : "control_handed_over",
-    actor,
-    target: targetUserName,
-  });
+
+  if (auditAction) {
+    appendAuditEvent(room, {
+      action: auditAction,
+      actor: change.actor,
+      target: next ?? undefined,
+      ...(change.auditDetail ? { detail: change.auditDetail } : {}),
+    });
+  }
 
   return { ok: true };
 }
@@ -284,7 +324,7 @@ export function approveControl(
     };
   }
 
-  return moveControl(room, currentUserName, targetUserName, "approved");
+  return moveControl(room, targetUserName, { type: "approved", actor: currentUserName });
 }
 
 /** The controller hands control to a teammate who has not asked for it. */
@@ -300,7 +340,7 @@ export function giveControl(
     };
   }
 
-  return moveControl(room, currentUserName, targetUserName, "handed_over");
+  return moveControl(room, targetUserName, { type: "handed_over", actor: currentUserName });
 }
 
 export function rejectControl(

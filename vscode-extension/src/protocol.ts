@@ -84,6 +84,12 @@ export type RunConfig = {
   buildMode: BuildMode;
   /** For Python. Default "cpython". */
   pythonImpl: PythonImpl;
+  /**
+   * CPU time per run, in ms. Absent: the server's default
+   * (`RunOptions.timeLimit.defaultMs`). A debug build gets three times as
+   * much, up to the server's maximum.
+   */
+  timeLimitMs?: number;
 };
 
 /** The run settings this server lets a room choose. */
@@ -94,6 +100,8 @@ export type RunOptions = {
   debugBuild?: boolean;
   /** Whether PyPy is installed here. Absent: no. */
   pypy?: boolean;
+  /** The time limits a room may choose, in ms. Absent: only the server's own. */
+  timeLimit?: { defaultMs: number; minMs: number; maxMs: number };
 };
 
 // ---------------------------------------------------------------------------
@@ -302,6 +310,11 @@ export type RunRecord = {
    * the output shows them, such as "C++20, debug". Absent from older servers.
    */
   profile?: string;
+  /**
+   * The CPU time limit the program ran with, in ms (a debug build's is
+   * higher). Absent when it did not get to run, and from older servers.
+   */
+  timeLimitMs?: number;
 };
 
 // ---------------------------------------------------------------------------
@@ -526,6 +539,8 @@ export type RunResultMessage = {
   kind?: "tests";
   /** As in `RunRecord`. Absent from "queued", "running" and "rejected" results. */
   profile?: string;
+  /** As in `RunRecord`. */
+  timeLimitMs?: number;
 };
 
 /**

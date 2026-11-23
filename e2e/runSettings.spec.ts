@@ -28,7 +28,7 @@ async function createFile(page: Page, path: string, lines: string[]): Promise<vo
   }
 }
 
-test("the controller switches the room to C++20, and code that needs it runs for everyone", async ({
+test("the controller switches the room to C++20 with a 2 s limit, and code that needs it runs for everyone", async ({
   browser,
 }) => {
   const alice = await join(browser, "", "Alice");
@@ -46,7 +46,7 @@ test("the controller switches the room to C++20, and code that needs it runs for
   ]);
 
   for (const page of [alice, bob]) {
-    await expect(page.getByTestId("run-settings-summary")).toHaveText("C++17 · release");
+    await expect(page.getByTestId("run-settings-summary")).toHaveText("C++17 · release · 3 s");
   }
 
   await run.click();
@@ -67,18 +67,21 @@ test("the controller switches the room to C++20, and code that needs it runs for
   await alice.getByRole("button", { name: /^Run settings/ }).click();
   await alice.getByRole("radio", { name: "C++20" }).click();
   await expect(alice.getByRole("radio", { name: "C++20" })).toHaveAttribute("aria-checked", "true");
+  await alice.getByLabel("Time limit").fill("2");
+  await alice.getByLabel("Time limit").press("Enter");
   await alice.keyboard.press("Escape");
   await expect(alice.getByRole("dialog", { name: "Run settings" })).toBeHidden();
 
   // Bob's open settings follow the change.
   await expect(bob.getByRole("radio", { name: "C++20" })).toHaveAttribute("aria-checked", "true");
-  await expect(bob.getByTestId("run-settings-summary")).toHaveText("C++20 · release");
+  await expect(bob.getByTestId("run-settings-summary")).toHaveText("C++20 · release · 2 s");
+  await expect(bob.getByLabel("Time limit")).toHaveValue("2");
 
   await expect(run).toBeEnabled();
   await run.click();
 
   for (const page of [alice, bob]) {
     await expect(page.getByTestId("run-output")).toContainText("answer=421", { timeout: 30_000 });
-    await expect(page.getByTestId("run-output")).toContainText("[C++20, release]");
+    await expect(page.getByTestId("run-output")).toContainText("[C++20, release, time limit 2 s]");
   }
 });

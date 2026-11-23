@@ -109,6 +109,7 @@ export function sanitizeRunExtras(
   | "kind"
   | "summary"
   | "profile"
+  | "timeLimitMs"
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
 
@@ -128,7 +129,7 @@ export function sanitizeRunExtras(
     extras.status = item.status;
   }
 
-  for (const key of ["cpuTimeMs", "wallTimeMs", "memoryKb"] as const) {
+  for (const key of ["cpuTimeMs", "wallTimeMs", "memoryKb", "timeLimitMs"] as const) {
     const value = item[key];
 
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) {

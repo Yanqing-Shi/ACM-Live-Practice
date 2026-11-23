@@ -16,7 +16,10 @@ export type RunnerLimits = {
   run: StepLimits;
   /** Memory of a run built in debug mode (see `runStepLimits`). */
   debugRunMemoryMb: number;
-  /** The most CPU time a run may get, a debug build's included. */
+  /**
+   * The most CPU time a run may get, whatever the room chose and a debug
+   * build's included (RUN_TIME_LIMIT_MAX_MS).
+   */
   maxRunCpuMs: number;
   compile: StepLimits;
   kotlinCompile: StepLimits;
@@ -76,25 +79,41 @@ export function readContainerMemoryMb(file = "/sys/fs/cgroup/memory.max"): numbe
 /** Sanitizers slow a program down two to three times. */
 export const DEBUG_TIME_FACTOR = 3;
 
+/** The shortest time limit a room may choose, as for RUN_TIME_LIMIT_MS. */
+export const MIN_RUN_TIME_LIMIT_MS = 1000;
+
+/** A room's time limit within what the server allows; the server's default when it chose none. */
+export function clampTimeLimit(limits: RunnerLimits, timeLimitMs?: number): number {
+  if (timeLimitMs === undefined || !Number.isFinite(timeLimitMs)) return limits.run.cpuMs;
+
+  return Math.min(limits.maxRunCpuMs, Math.max(MIN_RUN_TIME_LIMIT_MS, Math.round(timeLimitMs)));
+}
+
 /** The real time a run may take for its CPU time: waiting on input or sleeping counts. */
 function wallTimeFor(cpuMs: number): number {
   return cpuMs * 2 + 1000;
 }
 
 /**
- * The limits each execution of a program gets. A debug build runs with the
- * sanitizers, which multiply both its time and its memory, so it gets three
- * times the time, up to the maximum, and the debug memory limit.
+ * The limits each execution of a program gets: the room's time limit
+ * (clamped to what the server allows) or the server's default. A debug
+ * build runs with the sanitizers, which multiply both its time and its
+ * memory, so it gets three times the time, up to the maximum, and the debug
+ * memory limit.
  */
-export function runStepLimits(limits: RunnerLimits, debug: boolean): StepLimits {
-  if (!debug) return limits.run;
+export function runStepLimits(
+  limits: RunnerLimits,
+  debug: boolean,
+  timeLimitMs?: number
+): StepLimits {
+  const baseMs = clampTimeLimit(limits, timeLimitMs);
+  const cpuMs = debug
+    ? Math.max(baseMs, Math.min(baseMs * DEBUG_TIME_FACTOR, limits.maxRunCpuMs))
+    : baseMs;
+  const run =
+    cpuMs === limits.run.cpuMs ? limits.run : { ...limits.run, cpuMs, wallMs: wallTimeFor(cpuMs) };
 
-  const cpuMs = Math.max(
-    limits.run.cpuMs,
-    Math.min(limits.run.cpuMs * DEBUG_TIME_FACTOR, limits.maxRunCpuMs)
-  );
-
-  return { ...limits.run, cpuMs, wallMs: wallTimeFor(cpuMs), memoryMb: limits.debugRunMemoryMb };
+  return debug ? { ...run, memoryMb: limits.debugRunMemoryMb } : run;
 }
 
 /**
@@ -105,7 +124,9 @@ export function loadRunnerLimits(
   env: Env = process.env,
   containerMemoryMb: number | null = readContainerMemoryMb()
 ): RunnerLimits {
-  const cpuMs = envInt(env, "RUN_TIME_LIMIT_MS", 3000, 1000, 10_000);
+  const cpuMs = envInt(env, "RUN_TIME_LIMIT_MS", 3000, MIN_RUN_TIME_LIMIT_MS, 10_000);
+  // What a room may choose, at most; never below the default.
+  const maxRunCpuMs = Math.max(cpuMs, envInt(env, "RUN_TIME_LIMIT_MAX_MS", 10_000, cpuMs, 60_000));
   const memoryMb = envInt(env, "RUN_MEMORY_LIMIT_MB", 256, 64, 1024);
   const maxConcurrent = envInt(env, "RUN_MAX_CONCURRENT", 2, 1, 64);
   // (The default is not clamped by envInt, hence the max.)
@@ -143,8 +164,7 @@ export function loadRunnerLimits(
       fileSizeMb,
     },
     debugRunMemoryMb,
-    // The highest RUN_TIME_LIMIT_MS accepted.
-    maxRunCpuMs: 10_000,
+    maxRunCpuMs,
     compile,
     kotlinCompile: {
       ...compile,

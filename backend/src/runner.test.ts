@@ -180,7 +180,7 @@ test("the room's C++ standard reaches the real compiler: C++20 and C++23 code", 
   assert.equal(twenty.result.status, "ok", twenty.result.output);
   assert.equal(twenty.result.stdout, "42 1\n");
   assert.equal(twenty.result.profile, "C++20, release");
-  assert.match(twenty.result.output, /\n\[C\+\+20, release\]\n/);
+  assert.match(twenty.result.output, /\n\[C\+\+20, release, time limit 3 s\]\n/);
 
   room.files = [{ path: "main.cpp", content: cpp23 }];
   room.runConfig.cppStandard = "23";
@@ -227,7 +227,7 @@ test(
     // AddressSanitizer, or UBSan's object-size check when it sees it first.
     assert.match(caught.result.stderr, /AddressSanitizer: heap-buffer-overflow|runtime error/);
     assert.equal(caught.result.profile, "C++17, debug");
-    assert.match(caught.result.output, /\n\[C\+\+17, debug\]\n/);
+    assert.match(caught.result.output, /\n\[C\+\+17, debug, time limit 9 s\]\n/);
 
     // A correct program built the same way runs normally.
     room.files = [{ path: "main.cpp", content: clean }];

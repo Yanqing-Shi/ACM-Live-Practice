@@ -4,13 +4,19 @@ import { checkMessagePermission } from "./permissions";
 import { buildRoomStateMessage } from "./roomBroadcast";
 import { createDefaultRoom } from "./roomActions";
 import { checkRunConfig, runOptionsFor, sanitizeRunConfig, updateRunConfig } from "./runConfig";
+import { loadRunnerLimits } from "./sandbox/limits";
 import { pypyAvailable, sanitizersAvailable } from "./sandbox/toolchain";
 import type { RunConfig, RunOptions } from "./types";
 import { parseClientMessage } from "./validation";
 
 const DEFAULTS: RunConfig = { cppStandard: "17", buildMode: "release", pythonImpl: "cpython" };
 /** A server with everything installed. */
-const options: RunOptions = { cppStandards: ["17", "20", "23"], debugBuild: true, pypy: true };
+const options: RunOptions = {
+  cppStandards: ["17", "20", "23"],
+  debugBuild: true,
+  pypy: true,
+  timeLimit: { defaultMs: 3000, minMs: 1000, maxMs: 10_000 },
+};
 
 test("a room starts with the defaults, which are how runs worked before there were settings", () => {
   const room = createDefaultRoom();
@@ -22,10 +28,11 @@ test("a room starts with the defaults, which are how runs worked before there we
 
 test("the server offers what it has: debug builds with the sanitizer runtime, PyPy where installed", () => {
   // Without a sandbox, as here, PyPy is whatever PATH finds.
-  assert.deepEqual(runOptionsFor(), {
+  assert.deepEqual(runOptionsFor({ limits: loadRunnerLimits({}, null) }), {
     cppStandards: ["17", "20", "23"],
     debugBuild: sanitizersAvailable(),
     pypy: pypyAvailable(false),
+    timeLimit: { defaultMs: 3000, minMs: 1000, maxMs: 10_000 },
   });
   assert.equal(runOptionsFor({ features: { debugBuild: false } }).debugBuild, false);
   assert.equal(runOptionsFor({ features: { debugBuild: true } }).debugBuild, true);
@@ -136,6 +143,43 @@ test("PyPy can be chosen only where it is installed", () => {
   assert.throws(() => checkRunConfig("python", pypy, without), /Choose CPython in the run settings\./);
   assert.doesNotThrow(() => checkRunConfig("cpp", pypy, without));
   assert.doesNotThrow(() => checkRunConfig("python", pypy, options));
+});
+
+test("the time limit can be chosen from one second up to the server's maximum", () => {
+  const custom = loadRunnerLimits({ RUN_TIME_LIMIT_MS: "2000", RUN_TIME_LIMIT_MAX_MS: "20000" }, null);
+
+  assert.deepEqual(runOptionsFor({ limits: custom }).timeLimit, {
+    defaultMs: 2000,
+    minMs: 1000,
+    maxMs: 20_000,
+  });
+
+  const room = createDefaultRoom();
+
+  assert.deepEqual(updateRunConfig(room, { timeLimitMs: 5000 }, options), { ok: true });
+  assert.equal(room.runConfig.timeLimitMs, 5000);
+  assert.deepEqual(updateRunConfig(room, { timeLimitMs: 1500 }, options), { ok: true });
+  assert.equal(room.runConfig.timeLimitMs, 1500);
+
+  for (const timeLimitMs of [999, 10_001, 2500.5, "5000", null, Number.NaN]) {
+    assert.deepEqual(
+      updateRunConfig(room, { timeLimitMs }, options),
+      { ok: false, error: "The time limit can be from 1 to 10 seconds." },
+      String(timeLimitMs)
+    );
+  }
+
+  assert.equal(room.runConfig.timeLimitMs, 1500, "a refused update changes nothing");
+
+  // The server's default is not stored: the room then follows the server.
+  assert.deepEqual(updateRunConfig(room, { timeLimitMs: 3000 }, options), { ok: true });
+  assert.equal("timeLimitMs" in room.runConfig, false);
+
+  // Saved values are kept as they are; each run clamps them.
+  assert.equal(sanitizeRunConfig({ timeLimitMs: 25_000 }).timeLimitMs, 25_000);
+  for (const timeLimitMs of [0, -5, 2.5, "3000", null]) {
+    assert.equal("timeLimitMs" in sanitizeRunConfig({ timeLimitMs }), false, String(timeLimitMs));
+  }
 });
 
 test("update_run_config needs a config object and is for the controller only", () => {

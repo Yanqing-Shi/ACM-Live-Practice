@@ -49,9 +49,13 @@ A room can switch C and C++ to a debug build (run settings, `buildMode: "debug"`
 
 - Compiled with `-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all`, and for C++ also `-D_GLIBCXX_DEBUG`. The first sanitizer error ends the program, so it is a runtime error whose report (with file and line) is on stderr.
 - Run with `ASAN_OPTIONS=detect_leaks=0` and `UBSAN_OPTIONS=print_stacktrace=1`. LeakSanitizer is off because it needs `ptrace`, which the seccomp policy denies.
-- Sanitizers multiply time and memory, so a debug run gets three times the CPU time (at most 10 seconds) and its own memory limit, `RUN_DEBUG_MEMORY_LIMIT_MB` (768 MB by default). That limit is never above the container's memory limit (read from `/sys/fs/cgroup/memory.max`) divided by `RUN_MAX_CONCURRENT`, nor below `RUN_MEMORY_LIMIT_MB`. With the default `mem_limit` of 3 GB in `deploy/compose.yaml` and two runs at once, 768 MB fits.
+- Sanitizers multiply time and memory, so a debug run gets three times the room's CPU time limit (at most `RUN_TIME_LIMIT_MAX_MS`) and its own memory limit, `RUN_DEBUG_MEMORY_LIMIT_MB` (768 MB by default). That limit is never above the container's memory limit (read from `/sys/fs/cgroup/memory.max`) divided by `RUN_MAX_CONCURRENT`, nor below `RUN_MEMORY_LIMIT_MB`. With the default `mem_limit` of 3 GB in `deploy/compose.yaml` and two runs at once, 768 MB fits.
 - The run step keeps `--rlimit_as inf`: AddressSanitizer reserves terabytes of address space it never touches. Real memory is still capped by the cgroup.
 - The server offers debug builds only when `g++ -print-file-name=libasan.so` (and `libubsan.so`) finds the runtime libraries; Debian's `build-essential` installs them. A room set to debug on a server without them is asked to choose Release.
+
+### Time limit
+
+A room may choose its CPU time limit per run (run settings, `timeLimitMs`), from 1 second to `RUN_TIME_LIMIT_MAX_MS` (10 s by default); without one it gets `RUN_TIME_LIMIT_MS`. A saved or imported limit above this server's maximum is cut to it when the program runs. The wall-clock limit follows as before (twice the CPU time plus a second), and nsjail's own limits are derived from both. The limit a run had is in its output (`[C++17, release, time limit 3 s]`) and in the `timeLimitMs` of its result and history record.
 
 ### PyPy
 

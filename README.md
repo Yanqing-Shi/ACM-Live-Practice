@@ -11,7 +11,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Shared editing.** Monaco editor, live for everyone.
 - **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
 - **Sample tests.** Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests, then press **Run tests** (`Ctrl+Shift+Enter`). The solution is compiled once and run on every test; everyone sees a verdict per test and the expected output beside the actual one. Outputs are compared token by token; letter case and numbers within 1e-6 pass as "approximately".
-- **Run settings per room.** Beside Run, the controller chooses the C++ standard (C++17, C++20 or C++23), a release or debug build for C and C++, and CPython or PyPy for Python (PyPy where the server has it). A debug build uses AddressSanitizer, UndefinedBehaviorSanitizer and libstdc++'s checks, so an out-of-bounds access or a signed overflow stops the program with a report saying where; it gets three times the time and more memory. Everyone sees the settings, every run and test run uses them, whichever client started it, and the output says what the program ran as, for example `[C++20, debug]`.
+- **Run settings per room.** Beside Run, the controller chooses the C++ standard (C++17, C++20 or C++23), a release or debug build for C and C++, CPython or PyPy for Python (PyPy where the server has it), and the time limit. A debug build uses AddressSanitizer, UndefinedBehaviorSanitizer and libstdc++'s checks, so an out-of-bounds access or a signed overflow stops the program with a report saying where; it gets three times the time and more memory. Everyone sees the settings, every run and test run uses them, whichever client started it, and the output says what the program ran as, for example `[C++20, debug, time limit 9 s]`.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it.
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
@@ -86,9 +86,10 @@ All settings are environment variables read by the backend.
 | `PORT` | `3001` | HTTP and WebSocket port |
 | `ICPC_DATA_DIR` | `backend/data` | Where rooms are saved (`rooms/<code>.json`) |
 | `RUNNER_MODE` | `direct`, or `nsjail` when `NODE_ENV=production` | How code runs. `direct` has no isolation and is refused in production unless `RUNNER_ALLOW_UNSANDBOXED=1`. |
-| `RUN_TIME_LIMIT_MS` | `3000` | CPU time per run (1000 to 10000) |
+| `RUN_TIME_LIMIT_MS` | `3000` | Default CPU time per run (1000 to 10000). A room may choose its own in the run settings. |
+| `RUN_TIME_LIMIT_MAX_MS` | `10000` | The longest time limit a room may choose, debug builds' tripled limit included (at least `RUN_TIME_LIMIT_MS`, at most 60000). A room's saved limit above it is cut to it. |
 | `RUN_MEMORY_LIMIT_MB` | `256` | Memory per run (sandbox only) |
-| `RUN_DEBUG_MEMORY_LIMIT_MB` | `768` | Memory per run of a debug build, whose sanitizers need much more (sandbox only). At least `RUN_MEMORY_LIMIT_MB`, at most 4096, and never more than the container's memory limit divided by `RUN_MAX_CONCURRENT`, so that the runs that may happen at once fit in the container. A debug run also gets three times `RUN_TIME_LIMIT_MS`, up to 10 seconds. |
+| `RUN_DEBUG_MEMORY_LIMIT_MB` | `768` | Memory per run of a debug build, whose sanitizers need much more (sandbox only). At least `RUN_MEMORY_LIMIT_MB`, at most 4096, and never more than the container's memory limit divided by `RUN_MAX_CONCURRENT`, so that the runs that may happen at once fit in the container. A debug run also gets three times the room's time limit, up to `RUN_TIME_LIMIT_MAX_MS`. |
 | `RUN_OUTPUT_LIMIT_BYTES` | `65536` | Output kept per stream before the run is stopped |
 | `RUN_MAX_CONCURRENT` | `2` | Runs at once across all rooms; others queue |
 | `ENABLE_KOTLIN` | off | Allow Kotlin in the sandbox (needs about 1 GB to compile) |

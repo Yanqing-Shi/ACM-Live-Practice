@@ -257,13 +257,16 @@ test("a test run's history entry keeps its kind and summary; the live results ar
 test("run settings and each run's profile survive saving and snapshot import; old rooms get the defaults", () => {
   const roomId = uniqueRoomId("run-config");
   const room = createDefaultRoom();
-  const malformed = { ...createRunRecord({ id: "run-2" }), profile: 20 };
+  const malformed = { ...createRunRecord({ id: "run-2" }), profile: 20, timeLimitMs: "3 s" };
 
-  const chosen = { cppStandard: "20", buildMode: "debug", pythonImpl: "pypy" } as const;
+  const chosen = { cppStandard: "20", buildMode: "debug", pythonImpl: "pypy", timeLimitMs: 5000 } as const;
   const defaults = { cppStandard: "17", buildMode: "release", pythonImpl: "cpython" };
 
   room.runConfig = { ...chosen };
-  room.runHistory = [createRunRecord({ profile: "C++20, debug" }), malformed as unknown as RunRecord];
+  room.runHistory = [
+    createRunRecord({ profile: "C++20, debug", timeLimitMs: 10_000 }),
+    malformed as unknown as RunRecord,
+  ];
 
   try {
     saveRoomToDisk(roomId, room);
@@ -272,7 +275,9 @@ test("run settings and each run's profile survive saving and snapshot import; ol
 
     assert.deepEqual(loaded.runConfig, chosen);
     assert.equal(loaded.runHistory[0].profile, "C++20, debug");
+    assert.equal(loaded.runHistory[0].timeLimitMs, 10_000);
     assert.equal("profile" in loaded.runHistory[1], false);
+    assert.equal("timeLimitMs" in loaded.runHistory[1], false);
   } finally {
     deleteRoomFromDisk(roomId);
   }

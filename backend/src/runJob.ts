@@ -64,7 +64,8 @@ export type Runner = {
 let defaultLimits: RunnerLimits | null = null;
 let defaultQueue: RunQueue | null = null;
 
-function getDefaultLimits(): RunnerLimits {
+/** The process-wide limits, from the environment. */
+export function getDefaultLimits(): RunnerLimits {
   if (!defaultLimits) {
     defaultLimits = loadRunnerLimits();
   }

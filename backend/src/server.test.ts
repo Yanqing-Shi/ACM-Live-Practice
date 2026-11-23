@@ -813,6 +813,7 @@ test("only the controller changes the run settings, and only to values the serve
       cppStandards: ["17", "20", "23"],
       debugBuild: false,
       pypy: false,
+      timeLimit: { defaultMs: 3000, minMs: 1000, maxMs: 10_000 },
     });
     assert.equal(sessionOf(carol.client)?.runOptions, undefined);
     assert.deepEqual(carol.state.runConfig, {
@@ -844,6 +845,9 @@ test("only the controller changes the run settings, and only to values the serve
     alice.client.send({ type: "update_run_config", config: { pythonImpl: "pypy" } });
     assert.equal((await alice.client.error()).message, "PyPy is not installed on this server.");
 
+    alice.client.send({ type: "update_run_config", config: { timeLimitMs: 60_000 } });
+    assert.equal((await alice.client.error()).message, "The time limit can be from 1 to 10 seconds.");
+
     alice.client.send({ type: "update_run_config", config: "20" });
     assert.equal((await alice.client.error()).code, "invalid_message");
     await carol.client.quiet();
@@ -868,12 +872,16 @@ test("a run from a client that predates run settings uses the room's settings", 
     assert.equal(sessionOf(nina.client)?.runOptions?.debugBuild, true);
 
     nina.client.send({ type: "create_file", path: "main.cpp", content: "int main() {}\n" });
-    nina.client.send({ type: "update_run_config", config: { cppStandard: "23", buildMode: "debug" } });
+    nina.client.send({
+      type: "update_run_config",
+      config: { cppStandard: "23", buildMode: "debug", timeLimitMs: 2000 },
+    });
     await olga.client.state(
       (state) =>
         state.files.length === 1 &&
         state.runConfig?.cppStandard === "23" &&
-        state.runConfig.buildMode === "debug"
+        state.runConfig.buildMode === "debug" &&
+        state.runConfig.timeLimitMs === 2000
     );
 
     olga.client.send({ type: "request_control" });
@@ -887,7 +895,8 @@ test("a run from a client that predates run settings uses the room's settings", 
 
     assert.equal(result.status, "ok", result.output);
     assert.equal(result.profile, "C++23, debug");
-    assert.match(result.output, /\n\[C\+\+23, debug\]\n/);
+    assert.match(result.output, /\n\[C\+\+23, debug, time limit 6 s\]\n/);
+    assert.equal(result.timeLimitMs, 6000);
 
     const compile = seen.find((req) => req.step === "compile");
     const execution = seen.find((req) => req.step === "run");
@@ -895,11 +904,12 @@ test("a run from a client that predates run settings uses the room's settings", 
     assert.equal(compile?.argv.includes("-std=c++23"), true, JSON.stringify(compile?.argv));
     assert.equal(compile?.argv.includes("-fsanitize=address,undefined"), true);
     assert.equal(execution?.env?.ASAN_OPTIONS, "detect_leaks=0");
-    assert.equal(execution?.limits.cpuMs, 9000, "a debug run gets three times the time");
+    assert.equal(execution?.limits.cpuMs, 6000, "a debug run gets three times the room's 2 s");
 
     const after = await nina.client.state((state) => state.runHistory.length === 1);
 
     assert.equal(after.runHistory[0].profile, "C++23, debug");
+    assert.equal(after.runHistory[0].timeLimitMs, 6000);
   });
 });
 

@@ -5,7 +5,10 @@ import path from "node:path";
 import test, { after } from "node:test";
 import { RoomClient, type TokenStore } from "../roomClient";
 import {
+  effectiveTimeLimitMs,
+  formatSeconds,
   hasRunConfig,
+  parseTimeLimitSeconds,
   readRunConfig,
   readRunConfigChange,
   readRunOptions,
@@ -90,6 +93,43 @@ test("the picker offers each value the server allows, marking the current one", 
   );
 });
 
+test("the time limit: shown as the server uses it, typed in seconds, picked as one more setting", () => {
+  const range = { defaultMs: 3000, minMs: 1000, maxMs: 10_000 };
+  const options = { cppStandards: ["17" as const], debugBuild: false, pypy: false, timeLimit: range };
+
+  assert.deepEqual(readRunOptions({ timeLimit: range })?.timeLimit, range);
+  assert.equal(readRunOptions({ timeLimit: { defaultMs: 1, minMs: 2, maxMs: 3 } })?.timeLimit, undefined);
+  assert.equal(readRunConfig({ timeLimitMs: 2500 }).timeLimitMs, 2500);
+  assert.deepEqual(readRunConfigChange({ timeLimitMs: 2000 }), { timeLimitMs: 2000 });
+  assert.equal(readRunConfigChange({ timeLimitMs: 2.5 }), null);
+
+  assert.equal(effectiveTimeLimitMs(DEFAULTS, null), null);
+  assert.equal(effectiveTimeLimitMs(DEFAULTS, options), 3000);
+  assert.equal(effectiveTimeLimitMs({ ...DEFAULTS, timeLimitMs: 99_000 }, options), 10_000);
+  assert.equal(runSettingsSummary(DEFAULTS, options), "C++17 · release · 3 s");
+  assert.equal(
+    runSettingsSummary({ ...DEFAULTS, buildMode: "debug", timeLimitMs: 2000 }, options),
+    "C++17 · debug · 2 s"
+  );
+  assert.equal(formatSeconds(2500), "2.5");
+
+  assert.deepEqual(parseTimeLimitSeconds("2,5", range), { ok: true, ms: 2500 });
+  assert.equal(parseTimeLimitSeconds("0.2", range).ok, false);
+  assert.equal(parseTimeLimitSeconds("", range).ok, false);
+
+  // The server's default is not stored, so asking for it matches a room without one.
+  assert.equal(hasRunConfig(DEFAULTS, { timeLimitMs: 3000 }, options), true);
+  assert.equal(hasRunConfig({ ...DEFAULTS, timeLimitMs: 2000 }, { timeLimitMs: 2000 }, options), true);
+  assert.equal(hasRunConfig(DEFAULTS, { timeLimitMs: 2000 }, options), false);
+
+  const timeLimit = runSettingChoices(DEFAULTS, options).filter((choice) => choice.group === "Time limit");
+
+  assert.deepEqual(
+    timeLimit.map((choice) => [choice.label, choice.asksTimeLimit, choice.change]),
+    [["3 s", true, undefined]]
+  );
+});
+
 // --- against the real server -------------------------------------------------------
 
 const repoRoot = path.join(__dirname, "..", "..", "..");
@@ -141,6 +181,7 @@ test("the client learns the server's choices and changes the room's settings", o
     assert.deepEqual(alice.runOptions?.cppStandards, ["17", "20", "23"]);
     assert.equal(typeof alice.runOptions?.debugBuild, "boolean");
     assert.equal(typeof alice.runOptions?.pypy, "boolean");
+    assert.equal(alice.runOptions?.timeLimit?.minMs, 1000);
     assert.equal(older.runOptions, null);
     assert.deepEqual(alice.state?.runConfig, DEFAULTS);
 
@@ -156,6 +197,10 @@ test("the client learns the server's choices and changes the room's settings", o
     );
 
     await alice.request(toCpp20, (state) => hasRunConfig(state.runConfig, toCpp20.config));
+
+    const shorter = { type: "update_run_config", config: { timeLimitMs: 2000 } } as const;
+
+    await alice.request(shorter, (state) => state.runConfig?.timeLimitMs === 2000);
 
     for (const client of [bob, older]) {
       await client.whenReady();

@@ -36,6 +36,7 @@ import {
   type LanguageContext,
 } from "./languages";
 import {
+  clampTimeLimit,
   loadRunnerLimits,
   readContainerMemoryMb,
   runStepLimits,
@@ -380,6 +381,36 @@ test("a debug run gets three times the time, up to the maximum, and its own memo
   assert.equal(loadRunnerLimits({}, 1024).debugRunMemoryMb, 512);
   assert.equal(loadRunnerLimits({ RUN_MAX_CONCURRENT: "4" }, 1024).debugRunMemoryMb, 256);
   assert.equal(loadRunnerLimits({}, 256).debugRunMemoryMb, 256, "still as much as an ordinary run");
+});
+
+test("a room's time limit sets each run's, within what the server allows", () => {
+  const base = loadRunnerLimits({}, null);
+
+  // RUN_TIME_LIMIT_MAX_MS: 10 s by default, never below the default limit, at most a minute.
+  assert.equal(base.maxRunCpuMs, 10_000);
+  assert.equal(loadRunnerLimits({ RUN_TIME_LIMIT_MAX_MS: "20000" }, null).maxRunCpuMs, 20_000);
+  assert.equal(loadRunnerLimits({ RUN_TIME_LIMIT_MAX_MS: "500" }, null).maxRunCpuMs, 3000);
+  assert.equal(loadRunnerLimits({ RUN_TIME_LIMIT_MAX_MS: "999999" }, null).maxRunCpuMs, 60_000);
+  assert.equal(
+    loadRunnerLimits({ RUN_TIME_LIMIT_MS: "10000", RUN_TIME_LIMIT_MAX_MS: "5000" }, null).maxRunCpuMs,
+    10_000
+  );
+
+  assert.equal(clampTimeLimit(base), 3000, "the server's default when the room chose none");
+  assert.equal(clampTimeLimit(base, 50_000), 10_000);
+  assert.equal(clampTimeLimit(base, 200), 1000);
+
+  assert.equal(runStepLimits(base, false), base.run);
+  assert.deepEqual(runStepLimits(base, false, 5000), { ...base.run, cpuMs: 5000, wallMs: 11_000 });
+  assert.equal(runStepLimits(base, false, 50_000).cpuMs, 10_000);
+  // A debug build triples the room's limit, still up to the maximum.
+  assert.deepEqual(runStepLimits(base, true, 2000), {
+    ...base.run,
+    cpuMs: 6000,
+    wallMs: 13_000,
+    memoryMb: 768,
+  });
+  assert.equal(runStepLimits(base, true, 5000).cpuMs, 10_000);
 });
 
 test("the container's memory limit is read from its cgroup", () => {
@@ -1219,7 +1250,7 @@ test("changing the C++ standard compiles again, and each standard's build is kep
 
   // The output and the history say what each run was built as.
   assert.equal(results.changed.result.profile, "C++20, release");
-  assert.match(results.changed.result.output, /\[Input mode: Console\]\n\[C\+\+20, release\]\n\n/);
+  assert.match(results.changed.result.output, /\[Input mode: Console\]\n\[C\+\+20, release, time limit 3 s\]\n\n/);
   assert.deepEqual(
     room.runHistory.map((record) => record.profile),
     ["C++17, release", "C++20, release", "C++20, release", "C++17, release"]
@@ -1248,6 +1279,34 @@ test("a run keeps the settings it was started with, even if they change while it
 
   assert.equal(seen[0].argv.includes("-std=c++17"), true);
   assert.equal(result.profile, "C++17, release");
+});
+
+test("a run gets the room's time limit, records it, and names it", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+
+  room.runConfig.timeLimitMs = 5000;
+
+  const { result } = await run(room, fakeExecutor({ run: { verdict: "time_limit", exitCode: 137 } }, seen));
+
+  assert.deepEqual([seen[1].limits.cpuMs, seen[1].limits.wallMs], [5000, 11_000]);
+  assert.match(result.output, /Program timed out after 5 seconds\./);
+  assert.match(result.output, /\[Input mode: Console\]\n\[C\+\+17, release, time limit 5 s\]\n\n/);
+  assert.equal(result.timeLimitMs, 5000);
+  assert.equal(room.runHistory[0].timeLimitMs, 5000);
+
+  // A limit saved on a server that allowed more is clamped to this one's.
+  room.runConfig.timeLimitMs = 50_000;
+
+  const clamped = await run(room, fakeExecutor({}, seen));
+
+  assert.equal(seen[seen.length - 1].limits.cpuMs, 10_000);
+  assert.equal(clamped.result.timeLimitMs, 10_000);
+
+  // A program that never ran had no time limit.
+  const broken = await run(cppRoom(), fakeExecutor({ compile: { verdict: "runtime_error", exitCode: 1 } }));
+
+  assert.equal(broken.result.timeLimitMs, undefined);
 });
 
 test("a compile error names the settings it was compiled with", async () => {
@@ -1303,7 +1362,7 @@ test("a debug build is a build of its own, run with the sanitizers' settings and
   );
   assert.deepEqual(release.limits, limits.run);
   assert.equal(debug.profile, "C++17, debug");
-  assert.match(debug.output, /\[Input mode: Console\]\n\[C\+\+17, debug\]\n\n/);
+  assert.match(debug.output, /\[Input mode: Console\]\n\[C\+\+17, debug, time limit 9 s\]\n\n/);
 
   // In the jail: ASan reserves a huge address space, so there is no
   // address-space limit; memory is the cgroup's, at the debug limit.
@@ -1372,7 +1431,7 @@ test("a room set to PyPy runs Python with it where it is installed, and is told 
 
   assert.deepEqual(seen.map((req) => [req.step, req.argv]), [["run", [SANDBOX_PYPY, "/box/A/a.py"]]]);
   assert.equal(result.profile, "PyPy");
-  assert.match(result.output, /\[Input mode: Console\]\n\[PyPy\]\n\n/);
+  assert.match(result.output, /\[Input mode: Console\]\n\[PyPy, time limit 3 s\]\n\n/);
 
   await assert.rejects(
     runCodeInRoom(room, "Alice", () => {}, withPypy(false)),

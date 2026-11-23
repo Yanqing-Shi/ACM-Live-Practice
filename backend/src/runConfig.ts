@@ -3,7 +3,7 @@
 // older client that knows nothing about them still runs with what the team
 // chose. The controller changes them with `update_run_config`.
 import type { ActionResult } from "./roomActions";
-import type { RunnerDeps } from "./runJob";
+import { getDefaultLimits, type RunnerDeps } from "./runJob";
 import { getDefaultExecutor } from "./sandbox";
 import {
   BUILD_MODES,
@@ -13,6 +13,7 @@ import {
   usesSanitizers,
   type SupportedLanguage,
 } from "./sandbox/languages";
+import { MIN_RUN_TIME_LIMIT_MS } from "./sandbox/limits";
 import { pypyAvailable, sanitizersAvailable } from "./sandbox/toolchain";
 import type { BuildMode, CppStandard, PythonImpl, Room, RunConfig, RunOptions } from "./types";
 import { isObject } from "./validation";
@@ -34,11 +35,17 @@ function isSandboxed(deps: RunnerDeps): boolean | null {
 /** The run settings this server lets a room choose, as `session.runOptions` tells clients. */
 export function runOptionsFor(deps: RunnerDeps = {}): RunOptions {
   const sandboxed = deps.features?.pypy === undefined ? isSandboxed(deps) : null;
+  const limits = deps.limits ?? getDefaultLimits();
 
   return {
     cppStandards: [...CPP_STANDARDS],
     debugBuild: deps.features?.debugBuild ?? sanitizersAvailable(),
     pypy: deps.features?.pypy ?? (sandboxed !== null && pypyAvailable(sandboxed)),
+    timeLimit: {
+      defaultMs: limits.run.cpuMs,
+      minMs: MIN_RUN_TIME_LIMIT_MS,
+      maxMs: limits.maxRunCpuMs,
+    },
   };
 }
 
@@ -61,6 +68,7 @@ function isPythonImpl(value: unknown): value is PythonImpl {
  */
 export function sanitizeRunConfig(value: unknown): RunConfig {
   const saved = isObject(value) ? value : {};
+  const { timeLimitMs } = saved;
 
   return {
     cppStandard: isCppStandard(saved.cppStandard)
@@ -68,6 +76,10 @@ export function sanitizeRunConfig(value: unknown): RunConfig {
       : DEFAULT_RUN_CONFIG.cppStandard,
     buildMode: isBuildMode(saved.buildMode) ? saved.buildMode : DEFAULT_RUN_CONFIG.buildMode,
     pythonImpl: isPythonImpl(saved.pythonImpl) ? saved.pythonImpl : DEFAULT_RUN_CONFIG.pythonImpl,
+    // Kept as saved; each run clamps it to what this server allows.
+    ...(typeof timeLimitMs === "number" && Number.isInteger(timeLimitMs) && timeLimitMs > 0
+      ? { timeLimitMs }
+      : {}),
   };
 }
 
@@ -130,6 +142,33 @@ export function updateRunConfig(
     }
 
     next.pythonImpl = changes.pythonImpl;
+  }
+
+  if (changes.timeLimitMs !== undefined) {
+    const range = options.timeLimit;
+    const value = changes.timeLimitMs;
+
+    if (
+      !range ||
+      typeof value !== "number" ||
+      !Number.isInteger(value) ||
+      value < range.minMs ||
+      value > range.maxMs
+    ) {
+      return {
+        ok: false,
+        error: range
+          ? `The time limit can be from ${range.minMs / 1000} to ${range.maxMs / 1000} seconds.`
+          : "This server has no time limit to choose.",
+      };
+    }
+
+    // The server's default is not stored, so the room follows it if it changes.
+    if (value === range.defaultMs) {
+      delete next.timeLimitMs;
+    } else {
+      next.timeLimitMs = value;
+    }
   }
 
   room.runConfig = next;

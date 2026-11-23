@@ -17,7 +17,9 @@ import {
 } from "./roomFileSystemProvider";
 import { findFile } from "./roomModel";
 import {
+  formatSeconds,
   hasRunConfig,
+  parseTimeLimitSeconds,
   readRunConfig,
   readRunConfigChange,
   runSettingChoices,
@@ -671,7 +673,7 @@ async function showRoomMenu(): Promise<void> {
     if (client.can("run_config")) {
       items.push({
         label: "$(settings-gear) Run settings…",
-        description: runSettingsSummary(readRunConfig(state.runConfig)),
+        description: runSettingsSummary(readRunConfig(state.runConfig), client.runOptions),
         run: "icpcLive.runSettings",
       });
     }
@@ -809,17 +811,17 @@ async function runSettings(change?: unknown): Promise<void> {
     }
 
     void vscode.window.showInformationMessage(
-      `ICPC Live: the room runs code with ${runSettingsSummary(config)}. Only the member with control can change the run settings.`
+      `ICPC Live: the room runs code with ${runSettingsSummary(config, options)}. Only the member with control can change the run settings.`
     );
     return;
   }
 
   const chosen = readRunConfigChange(change) ?? (await pickRunSetting(config, options));
 
-  if (!chosen || hasRunConfig(state.runConfig, chosen)) return;
+  if (!chosen || hasRunConfig(state.runConfig, chosen, options)) return;
 
   await client.request({ type: "update_run_config", config: chosen }, (next) =>
-    hasRunConfig(next.runConfig, chosen)
+    hasRunConfig(next.runConfig, chosen, options)
   );
 }
 
@@ -828,7 +830,7 @@ async function pickRunSetting(
   config: RunConfig,
   options: RunOptions
 ): Promise<Partial<RunConfig> | undefined> {
-  const items: Array<vscode.QuickPickItem & { change?: Partial<RunConfig> }> = [];
+  const items: Array<vscode.QuickPickItem & { change?: Partial<RunConfig>; asksTimeLimit?: boolean }> = [];
   let group = "";
 
   for (const choice of runSettingChoices(config, options)) {
@@ -842,15 +844,30 @@ async function pickRunSetting(
       description: choice.current ? "current" : undefined,
       detail: choice.detail,
       change: choice.change,
+      asksTimeLimit: choice.asksTimeLimit,
     });
   }
 
   const picked = await vscode.window.showQuickPick(items, {
-    title: `Run settings: ${runSettingsSummary(config)}`,
+    title: `Run settings: ${runSettingsSummary(config, options)}`,
     placeHolder: "Every run and test run in the room uses these",
   });
+  const range = options.timeLimit;
 
-  return picked?.change;
+  if (!picked?.asksTimeLimit || !range) return picked?.change;
+
+  const typed = await vscode.window.showInputBox({
+    title: "Time limit",
+    prompt: `CPU time per run in seconds, from ${formatSeconds(range.minMs)} to ${formatSeconds(range.maxMs)} (server default ${formatSeconds(range.defaultMs)})`,
+    value: formatSeconds(config.timeLimitMs ?? range.defaultMs),
+    validateInput: (text) => {
+      const parsed = parseTimeLimitSeconds(text, range);
+      return parsed.ok ? null : parsed.error;
+    },
+  });
+  const parsed = typed === undefined ? null : parseTimeLimitSeconds(typed, range);
+
+  return parsed?.ok ? { timeLimitMs: parsed.ms } : undefined;
 }
 
 /** Compare a test's expected and actual output, or show what it printed. */

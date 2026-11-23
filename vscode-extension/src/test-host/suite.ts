@@ -379,7 +379,7 @@ export async function run(): Promise<void> {
 
     // --- Run settings ---------------------------------------------------------------------------
     assert.equal(client.can("run_config"), true, "the server has run settings");
-    assert.equal(api.runSettingsStatus(), "$(settings-gear) C++17 · release");
+    assert.equal(api.runSettingsStatus(), "$(settings-gear) C++17 · release · 3 s");
 
     await fs.writeFile(
       at("S/main.cpp"),
@@ -397,11 +397,17 @@ export async function run(): Promise<void> {
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("S/main.cpp")));
     await until("the room to switch to the C++20 program", () => client.state?.activeFilePath === "S/main.cpp");
 
-    // What the picker sends when C++20 is chosen in it.
-    await vscode.commands.executeCommand("icpcLive.runSettings", { cppStandard: "20" });
-    await until("the status bar to show C++20", () => api.runSettingsStatus() === "$(settings-gear) C++20 · release");
+    // What the picker sends when C++20, then a 2 s limit, are chosen in it.
+    await vscode.commands.executeCommand("icpcLive.runSettings", { cppStandard: "20", timeLimitMs: 2000 });
+    await until(
+      "the status bar to show C++20 and 2 s",
+      () => api.runSettingsStatus() === "$(settings-gear) C++20 · release · 2 s"
+    );
     // Bob's client predates run settings, but the room's settings reach him too.
-    await until("the teammate to see the new settings", () => bob.state?.runConfig?.cppStandard === "20");
+    await until(
+      "the teammate to see the new settings",
+      () => bob.state?.runConfig?.cppStandard === "20" && bob.state.runConfig.timeLimitMs === 2000
+    );
 
     const seenBefore = bob.messages.length;
 
@@ -422,8 +428,9 @@ export async function run(): Promise<void> {
     assert.equal(cpp20.status, "ok", cpp20.output);
     assert.equal(cpp20.stdout, "421\n");
     assert.equal(cpp20.profile, "C++20, release");
-    assert.match(cpp20.output, /\n\[C\+\+20, release\]\n/);
-    step("Run Settings switches the room to C++20; the status bar and the run's output show it");
+    assert.equal(cpp20.timeLimitMs, 2000);
+    assert.match(cpp20.output, /\n\[C\+\+20, release, time limit 2 s\]\n/);
+    step("Run Settings sets C++20 and a 2 s limit; the status bar and the run's output show them");
 
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {

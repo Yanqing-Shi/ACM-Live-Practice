@@ -30,6 +30,8 @@ services:
       ENABLE_KOTLIN: ${ENABLE_KOTLIN:-}
       RUN_MAX_CONCURRENT: ${RUN_MAX_CONCURRENT:-2}
       RUN_TIME_LIMIT_MS: ${RUN_TIME_LIMIT_MS:-3000}
+      # The longest time limit a room may choose in its run settings.
+      RUN_TIME_LIMIT_MAX_MS: ${RUN_TIME_LIMIT_MAX_MS:-10000}
       RUN_MEMORY_LIMIT_MB: ${RUN_MEMORY_LIMIT_MB:-256}
       # Debug builds (sanitizers); capped so concurrent runs fit in mem_limit.
       RUN_DEBUG_MEMORY_LIMIT_MB: ${RUN_DEBUG_MEMORY_LIMIT_MB:-768}

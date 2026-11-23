@@ -306,7 +306,7 @@ test("a test run is built with the room's run settings, and its summary names th
 
   assert.equal(seen[0].step, "compile");
   assert.equal(seen[0].argv.includes("-std=c++20"), true);
-  assert.match(result.output, /\nSolution: A\/sol\.cpp\n\[C\+\+20, release\]\n\n/);
+  assert.match(result.output, /\nSolution: A\/sol\.cpp\n\[C\+\+20, release, time limit 3 s\]\n\n/);
   assert.equal(result.profile, "C++20, release");
   assert.equal(room.runHistory[0].profile, "C++20, release");
 

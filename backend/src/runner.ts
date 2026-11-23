@@ -58,9 +58,14 @@ export function compileFailureOutput(compile: ExecResult, profile?: string): str
   return `[Compile failed]\n\n${reason}${errors}${footer}`;
 }
 
-/** The line of a job's output that says what the program ran as, such as "[C++20]". */
-export function profileLine(profile: string): string {
-  return `[${profile}]\n`;
+/**
+ * The line of a job's output that says what the program ran as, and with
+ * which time limit when it ran, such as "[C++20, debug, time limit 9 s]".
+ */
+export function profileLine(profile: string, timeLimitMs?: number): string {
+  return timeLimitMs === undefined
+    ? `[${profile}]\n`
+    : `[${profile}, time limit ${seconds(timeLimitMs)} s]\n`;
 }
 
 /** Why a program stopped, as the header of its output. */
@@ -125,6 +130,8 @@ export async function runCodeInRoom(
   const outcome = await runJob(runner, { room, userName, files, config, onProgress }, async (job) => {
     // Known once the build step is done; absent for languages without a compile.
     let compileCached: boolean | undefined;
+    // Known once there is a program to run.
+    let timeLimitMs: number | undefined = undefined;
 
     const finish = (
       status: RunStatus,
@@ -149,6 +156,7 @@ export async function runCodeInRoom(
         outputTruncated: result.outputTruncated,
         compileCached,
         profile,
+        timeLimitMs,
       };
 
       appendRunRecord(room, {
@@ -171,6 +179,7 @@ export async function runCodeInRoom(
         outputTruncated: message.outputTruncated,
         compileCached,
         profile,
+        timeLimitMs,
       });
 
       return message;
@@ -198,6 +207,8 @@ export async function runCodeInRoom(
 
     const program = build.program;
 
+    timeLimitMs = program.limits.cpuMs;
+
     if (program.compile !== "none") {
       compileCached = program.compile === "cached";
     }
@@ -218,7 +229,7 @@ export async function runCodeInRoom(
 
     output +=
       stdinMode === "console" ? `[Input mode: Console]\n` : `[Input mode: File input.in]\n`;
-    output += `${profileLine(profile)}\n`;
+    output += `${profileLine(profile, timeLimitMs)}\n`;
 
     if (runResult.stdout) {
       output += `stdout:\n${runResult.stdout}\n`;

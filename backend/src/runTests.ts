@@ -237,7 +237,8 @@ function summaryText(
     text += `(${unanswered} ${unanswered === 1 ? "test has" : "tests have"} no .ans file to compare with)\n`;
   }
 
-  text += `Solution: ${run.solutionPath}\n${profileLine(details.profile)}\n${testTable(run.cases)}\n`;
+  text += `Solution: ${run.solutionPath}\n`;
+  text += `${profileLine(details.profile, details.limits.run.cpuMs)}\n${testTable(run.cases)}\n`;
 
   if (run.omitted) {
     text += `Only the first ${run.total} of ${run.total + run.omitted} tests were run.\n\n`;
@@ -342,6 +343,8 @@ export function prepareTestRun(
         },
         async (job) => {
           let compileCached: boolean | undefined;
+          // Known once there is a program to run.
+          let timeLimitMs: number | undefined = undefined;
           let systemError: string | null = null;
           // The first failing test in full; the room state keeps a shorter copy.
           let firstFailure: TestCaseResult | null = null;
@@ -367,6 +370,7 @@ export function prepareTestRun(
               compileCached,
               kind: "tests",
               profile,
+              timeLimitMs,
             };
 
             appendRunRecord(room, {
@@ -392,6 +396,7 @@ export function prepareTestRun(
               kind: "tests",
               summary,
               profile,
+              timeLimitMs,
             });
 
             return message;
@@ -430,6 +435,8 @@ export function prepareTestRun(
           }
 
           const program = build.program;
+
+          timeLimitMs = program.limits.cpuMs;
 
           if (program.compile !== "none") {
             compileCached = program.compile === "cached";

@@ -135,7 +135,7 @@ export class RoomViewProvider extends RoomTree<vscode.TreeItem> {
       ...(this.client.can("run_config")
         ? [
             item("Run settings", {
-              description: `${runSettingsSummary(readRunConfig(state.runConfig))}${
+              description: `${runSettingsSummary(readRunConfig(state.runConfig), this.client.runOptions)}${
                 this.client.isController ? " · click to change" : ""
               }`,
               icon: "settings-gear",
@@ -312,7 +312,7 @@ export function createStatusBar(client: RoomClient): StatusBar {
       return;
     }
 
-    const summary = runSettingsSummary(readRunConfig(state.runConfig));
+    const summary = runSettingsSummary(readRunConfig(state.runConfig), client.runOptions);
 
     settings.text = `$(settings-gear) ${summary}`;
     settings.tooltip =

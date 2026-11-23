@@ -316,7 +316,11 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
   const { executor, language, cache } = request;
   const dirs = (buildDir: string) => ({ workspaceDir: request.workspaceDir, buildDir });
   const key = buildKey(request);
-  const limits = runStepLimits(request.limits, usesSanitizers(language, request.config));
+  const limits = runStepLimits(
+    request.limits,
+    usesSanitizers(language, request.config),
+    request.config?.timeLimitMs
+  );
 
   if (key === null) {
     // Nothing to compile, but a run still mounts a (here empty) build directory.

@@ -80,7 +80,7 @@ test("three people join with one code, share a keyboard, run code and time a con
   await expect(bob.getByTestId("readonly-chip")).toContainText("Alice has control");
   await expect(bob.getByLabel("Workspace files").getByRole("button", { name: "New File" })).toBeDisabled();
   await expect(bob.getByLabel("Workspace files").getByRole("button", { name: "New Folder" })).toBeDisabled();
-  await expect(bob.getByRole("button", { name: /Run/ })).toBeDisabled();
+  await expect(bob.getByRole("button", { name: "Run", exact: true })).toBeDisabled();
 
   await alice.getByLabel("Workspace files").getByRole("button", { name: "New File" }).click();
   await alice.getByLabel("New file name").fill("A/main.cpp");

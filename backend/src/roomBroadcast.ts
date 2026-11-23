@@ -72,6 +72,8 @@ export function buildRoomStateMessage(
     serverTime: new Date().toISOString(),
     // A field older clients ignore, so it goes to everyone.
     locked: room.locked,
+    ...(room.testRun ? { testRun: room.testRun } : {}),
+    ...(room.stressRun ? { stressRun: room.stressRun } : {}),
   };
 }
 

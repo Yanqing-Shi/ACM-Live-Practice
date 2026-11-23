@@ -47,14 +47,32 @@ export function summarizeRun(record: RunRecord): RunSummary {
   return { ...summary, status: runStatus(record) };
 }
 
+const MAX_RUN_SUMMARY_LENGTH = 200;
+
 /** Copy the optional verdict fields of a run record when they are well-formed. */
 export function sanitizeRunExtras(
   item: Partial<RunRecord>
 ): Pick<
   RunRecord,
-  "status" | "cpuTimeMs" | "wallTimeMs" | "memoryKb" | "outputTruncated"
+  | "status"
+  | "cpuTimeMs"
+  | "wallTimeMs"
+  | "memoryKb"
+  | "outputTruncated"
+  | "compileCached"
+  | "kind"
+  | "summary"
+  | "stopped"
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
+
+  if (item.kind === "tests" || item.kind === "stress") {
+    extras.kind = item.kind;
+  }
+
+  if (typeof item.summary === "string") {
+    extras.summary = item.summary.slice(0, MAX_RUN_SUMMARY_LENGTH);
+  }
 
   if (RUN_STATUSES.includes(item.status as RunStatus)) {
     extras.status = item.status;
@@ -68,8 +86,12 @@ export function sanitizeRunExtras(
     }
   }
 
-  if (typeof item.outputTruncated === "boolean") {
-    extras.outputTruncated = item.outputTruncated;
+  for (const key of ["outputTruncated", "compileCached", "stopped"] as const) {
+    const value = item[key];
+
+    if (typeof value === "boolean") {
+      extras[key] = value;
+    }
   }
 
   return extras;

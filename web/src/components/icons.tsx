@@ -73,6 +73,23 @@ export const PlayIcon = () => (
     <path d="M4.5 2.75v10.5l8.5-5.25z" fill="currentColor" />
   </Icon>
 );
+export const StopIcon = () => (
+  <Icon>
+    <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
+  </Icon>
+);
+/** A bolt: hammer the solution with random inputs. */
+export const StressIcon = () => (
+  <Icon>
+    <path d="M9 1.75 3.75 9h4l-1 5.25L12.25 7h-4z" />
+  </Icon>
+);
+/** A checklist: run every test. */
+export const TestsIcon = () => (
+  <Icon>
+    <path d="m2 4.25 1.25 1.25L5.5 3M2 10.25l1.25 1.25L5.5 9M7.75 4.5h6M7.75 10.5h6" />
+  </Icon>
+);
 export const CopyIcon = () => (
   <Icon>
     <rect x="5.25" y="5.25" width="8" height="8" rx="1.5" />

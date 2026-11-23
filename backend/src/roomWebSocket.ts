@@ -37,6 +37,9 @@ import {
 import { sendToRoom } from "./roomBroadcast";
 import { findRun, findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
+import { forgetRoomBuilds, rejectedResult, type RunnerDeps, type StopReason } from "./runJob";
+import { prepareTestRun } from "./runTests";
+import { prepareStressRun } from "./stressTest";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
 import type {
   Capability,
@@ -46,7 +49,11 @@ import type {
   JoinRoomMessage,
   Room,
   RunCodeMessage,
+  RunKind,
+  RunResultMessage,
+  RunTestsMessage,
   ServerMessage,
+  StressStartMessage,
 } from "./types";
 import {
   isValidUserName,
@@ -74,6 +81,8 @@ export type RegisterRoomWebSocketOptions = {
   pointLimiter?: RateLimiter;
   heartbeatMs?: number;
   log?: (message: string) => void;
+  /** How code is run; the process-wide runner when omitted. */
+  runner?: RunnerDeps;
 };
 
 type ClientRoomContext = {
@@ -132,6 +141,7 @@ export function registerRoomWebSocket(
     pointLimiter = createRateLimiter({ windowMs: 10_000, max: 5 }),
     heartbeatMs = 30_000,
     log = console.log,
+    runner = {},
   }: RegisterRoomWebSocketOptions
 ): {
   /** Call after a change made elsewhere (an HTTP route), so the room's timers follow it. */
@@ -306,9 +316,14 @@ export function registerRoomWebSocket(
   }
 
   function unloadRoomIfEmpty(roomId: string, room: Room): boolean {
-    // A room with a run in flight stays loaded: the run still holds this
-    // object, and unloading now could let its late save overwrite a newer copy.
-    if (room.clients.length > 0 || room.runInProgress) {
+    if (room.clients.length > 0) return false;
+
+    // Nobody is left to see the result, so the job is stopped. The room stays
+    // loaded until it has ended: the job still holds this object, and
+    // unloading now could let its late save overwrite a newer copy. The job's
+    // end comes back here.
+    if (room.runInProgress) {
+      stopRoomJob(roomId, room, { roomEmptied: true });
       return false;
     }
 
@@ -321,6 +336,8 @@ export function registerRoomWebSocket(
     recordControlHolder(room, "Everyone left; the room was closed");
     flushRoomSave(roomId, room);
     delete rooms[roomId];
+    // A reloaded room is a new object and compiles afresh anyway.
+    forgetRoomBuilds(room, runner);
     log(`[ROOM UNLOADED] ${roomId}`);
     return true;
   }
@@ -605,25 +622,92 @@ export function registerRoomWebSocket(
     return true;
   }
 
+  /** One job per room: a second one is refused while the first is queued or running. */
+  function refuseWhileRunning(context: ClientRoomContext, kind?: RunKind): boolean {
+    if (!context.room.runInProgress) return false;
+
+    sendMessage(
+      context.socket,
+      rejectedResult(context.userName, "A run is already in progress for this room.", kind)
+    );
+    return true;
+  }
+
+  /**
+   * Stop the room's job, queued or running. Its result, which says it was
+   * stopped, still goes to every member when it ends. Returns false when
+   * there was nothing left to stop.
+   */
+  function stopRoomJob(roomId: string, room: Room, reason: StopReason): boolean {
+    const stop = room.runStop;
+
+    if (!stop || stop.signal.aborted) return false;
+
+    log(
+      `[RUN STOPPED] room ${roomId}: ${
+        "stoppedBy" in reason ? `by ${reason.stoppedBy}` : "everyone left"
+      }`
+    );
+    stop.abort(reason);
+    return true;
+  }
+
+  /**
+   * Run a job for the room and send its result to every member. The room
+   * shows a run in progress from the start to the end of it, and the job can
+   * be stopped through `room.runStop` until then.
+   */
+  async function runRoomJob(
+    context: ClientRoomContext,
+    job: (signal: AbortSignal) => Promise<RunResultMessage>,
+    kind?: RunKind
+  ): Promise<void> {
+    const { room, roomId, userName } = context;
+    const stop = new AbortController();
+
+    room.runInProgress = true;
+    room.runStop = stop;
+    broadcastRoomState(roomId);
+
+    try {
+      const runResult = await job(stop.signal);
+
+      sendToRoom(room, runResult);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+
+      sendToRoom(room, {
+        type: "run_result",
+        output: `[Run system error]\n${message}`,
+        stdout: "",
+        stderr: message,
+        exitCode: null,
+        timedOut: false,
+        runner: userName,
+        status: "system_error",
+        ...(kind ? { kind } : {}),
+      });
+    } finally {
+      room.runInProgress = false;
+      room.runStop = undefined;
+      // A job counts as the controller's activity until it ends, so control
+      // never passes while a program runs.
+      room.controllerActiveAt = Date.now();
+
+      // Everyone may have left while the program was running.
+      if (rooms[roomId] === room && !unloadRoomIfEmpty(roomId, room)) {
+        broadcastRoomState(roomId);
+      }
+    }
+  }
+
   async function handleRunCode(
     context: ClientRoomContext,
     data: RunCodeMessage
   ): Promise<void> {
-    const { socket, room, roomId, userName } = context;
+    const { socket, room, userName } = context;
 
-    if (room.runInProgress) {
-      sendMessage(socket, {
-        type: "run_result",
-        output: "[Run rejected]\nA run is already in progress for this room.\n",
-        stdout: "",
-        stderr: "",
-        exitCode: null,
-        timedOut: false,
-        runner: userName,
-        status: "rejected",
-      });
-      return;
-    }
+    if (refuseWhileRunning(context)) return;
 
     if (
       typeof data.activeFilePath === "string" &&
@@ -658,39 +742,91 @@ export function registerRoomWebSocket(
       room.consoleInput = data.consoleInput;
     }
 
-    room.runInProgress = true;
-    broadcastRoomState(roomId);
+    await runRoomJob(context, (signal) =>
+      runCodeInRoom(room, userName, (message) => sendToRoom(room, message), runner, signal)
+    );
+  }
+
+  async function handleRunTests(
+    context: ClientRoomContext,
+    data: RunTestsMessage
+  ): Promise<void> {
+    const { socket, room, userName } = context;
+
+    if (refuseWhileRunning(context, "tests")) return;
+
+    const solutionPath = data.activeFilePath ?? room.activeFilePath;
+
+    if (!room.files.some((file) => file.path === solutionPath)) {
+      sendError(socket, solutionPath ? `File "${solutionPath}" not found` : "Open the solution first");
+      return;
+    }
+
+    // Checked before anything changes, so a refusal concerns only the sender.
+    let prepared: ReturnType<typeof prepareTestRun>;
 
     try {
-      const runResult = await runCodeInRoom(room, userName, (message) => {
-        sendToRoom(room, message);
-      });
-
-      sendToRoom(room, runResult);
+      prepared = prepareTestRun(room, userName, runner, solutionPath);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
 
-      sendToRoom(room, {
-        type: "run_result",
-        output: `[Run system error]\n${message}`,
-        stdout: "",
-        stderr: message,
-        exitCode: null,
-        timedOut: false,
-        runner: userName,
-        status: "system_error",
-      });
-    } finally {
-      room.runInProgress = false;
-      // A run counts as the controller's activity until it ends, so control
-      // never passes while a program runs.
-      room.controllerActiveAt = Date.now();
-
-      // Everyone may have left while the program was running.
-      if (rooms[roomId] === room && !unloadRoomIfEmpty(roomId, room)) {
-        broadcastRoomState(roomId);
-      }
+      sendMessage(socket, rejectedResult(userName, message, "tests"));
+      return;
     }
+
+    if (!prepared.ok) {
+      sendMessage(socket, rejectedResult(userName, prepared.reason, "tests"));
+      return;
+    }
+
+    const { start } = prepared;
+
+    // As with a run, the file being tested becomes the room's active file.
+    switchActiveFile(room, solutionPath);
+
+    await runRoomJob(
+      context,
+      (signal) =>
+        start({
+          onProgress: (message) => sendToRoom(room, message),
+          onCase: (message) => sendToRoom(room, message, { cap: "tests" }),
+          signal,
+        }),
+      "tests"
+    );
+  }
+
+  async function handleStressStart(
+    context: ClientRoomContext,
+    data: StressStartMessage
+  ): Promise<void> {
+    const { socket, room, userName } = context;
+
+    if (refuseWhileRunning(context, "stress")) return;
+
+    // Checked before anything changes, so a refusal concerns only the sender.
+    const prepared = prepareStressRun(room, userName, data, runner);
+
+    if (!prepared.ok) {
+      sendMessage(socket, rejectedResult(userName, prepared.reason, "stress"));
+      return;
+    }
+
+    const { run, start } = prepared;
+
+    // As with a run, the solution becomes the room's active file.
+    switchActiveFile(room, run.solutionPath);
+
+    await runRoomJob(
+      context,
+      (signal) =>
+        start({
+          onProgress: (message) => sendToRoom(room, message),
+          onStressProgress: (message) => sendToRoom(room, message, { cap: "stress" }),
+          signal,
+        }),
+      "stress"
+    );
   }
 
   const handlers: {
@@ -700,6 +836,15 @@ export function registerRoomWebSocket(
     ) => void | Promise<void>;
   } = {
     run_code: handleRunCode,
+    run_tests: handleRunTests,
+    stress_start: handleStressStart,
+
+    // Whoever holds control may stop the room's job, even one a teammate
+    // started before handing control over. A stop that arrives after the
+    // job ended has nothing to do and is ignored.
+    stop_run(context) {
+      stopRoomJob(context.roomId, context.room, { stoppedBy: context.userName });
+    },
 
     request_control(context) {
       const result = requestControl(context.room, context.userName);

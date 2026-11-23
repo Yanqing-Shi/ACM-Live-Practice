@@ -19,6 +19,9 @@ import type {
   ErrorCode,
   RoomStateMessage,
   RunResultMessage,
+  StressRun,
+  TestCaseResultMessage,
+  TestRun,
 } from "./protocol";
 import {
   mergeRoomState,
@@ -28,6 +31,8 @@ import {
 } from "./protocolHelpers";
 import { diffWorkspace, FileClock, type RoomFileChange } from "./roomModel";
 import type { RoomIdentity } from "./sessionRegistry";
+import { applyStressProgress, mergeStressRun, sameStressRun } from "./stressResults";
+import { applyTestCase, mergeTestRun, sameTestRun } from "./testResults";
 
 export type Listener<T> = (value: T) => void;
 export type Disposable = { dispose(): void };
@@ -131,6 +136,8 @@ export class RoomClient {
   private socket: WebSocket | null = null;
   private identityValue: RoomIdentity | null = null;
   private stateValue: RoomStateMessage | null = null;
+  private testRunValue: TestRun | null = null;
+  private stressRunValue: StressRun | null = null;
   private statusValue: ClientStatus = "idle";
   private offsetMs = 0;
   private serverCaps: ReadonlySet<string> = new Set();
@@ -156,6 +163,9 @@ export class RoomClient {
   private readonly stateEmitter = new Emitter<StateChange>();
   private readonly statusEmitter = new Emitter<ClientStatus>();
   private readonly runEmitter = new Emitter<RunResultMessage>();
+  private readonly testCaseEmitter = new Emitter<TestCaseResultMessage>();
+  private readonly testRunEmitter = new Emitter<TestRun | null>();
+  private readonly stressRunEmitter = new Emitter<StressRun | null>();
   private readonly errorEmitter = new Emitter<{ message: string; code?: string }>();
   private readonly endEmitter = new Emitter<{ reason: EndReason; message: string }>();
   private readonly consoleEmitter = new Emitter<string>();
@@ -165,6 +175,12 @@ export class RoomClient {
   readonly onDidChangeState = this.stateEmitter.event;
   readonly onDidChangeStatus = this.statusEmitter.event;
   readonly onDidReceiveRunResult = this.runEmitter.event;
+  /** One test of a test run finished (capability "tests"). */
+  readonly onDidReceiveTestCase = this.testCaseEmitter.event;
+  /** The room's latest test run changed: a new run, a test, or its end. */
+  readonly onDidChangeTestRun = this.testRunEmitter.event;
+  /** The room's latest stress test changed: a new one, progress, or its end (capability "stress"). */
+  readonly onDidChangeStressRun = this.stressRunEmitter.event;
   /** Errors from the server that no pending request claimed. */
   readonly onDidReceiveError = this.errorEmitter.event;
   readonly onDidEnd = this.endEmitter.event;
@@ -207,6 +223,19 @@ export class RoomClient {
 
   get state(): RoomStateMessage | null {
     return this.stateValue;
+  }
+
+  /**
+   * The room's latest test run, with the full output of the tests received
+   * live (`state.testRun` has a shortened copy).
+   */
+  get testRun(): TestRun | null {
+    return this.testRunValue;
+  }
+
+  /** The room's latest stress test, with the progress received live. */
+  get stressRun(): StressRun | null {
+    return this.stressRunValue;
   }
 
   get status(): ClientStatus {
@@ -258,6 +287,8 @@ export class RoomClient {
     this.stateValue = null;
     this.coachSeat = false;
     this.presence.clear();
+    this.setTestRun(null);
+    this.setStressRun(null);
     this.wasEditable = false;
     this.reconnectAttempt = 0;
     this.unackedFiles.clear();
@@ -498,6 +529,22 @@ export class RoomClient {
     this.countdownEmitter.fire(next);
   }
 
+  private setTestRun(next: TestRun | null): void {
+    const changed = !sameTestRun(this.testRunValue, next);
+
+    this.testRunValue = next;
+
+    if (changed) this.testRunEmitter.fire(next);
+  }
+
+  private setStressRun(next: StressRun | null): void {
+    const changed = !sameStressRun(this.stressRunValue, next);
+
+    this.stressRunValue = next;
+
+    if (changed) this.stressRunEmitter.fire(next);
+  }
+
   private emitState(
     previous: RoomStateMessage | null,
     current: RoomStateMessage | null,
@@ -570,6 +617,8 @@ export class RoomClient {
 
     this.close();
     this.stateValue = null;
+    this.setTestRun(null);
+    this.setStressRun(null);
     this.statusValue = "ended";
     this.statusEmitter.fire("ended");
     this.resolveReady(null);
@@ -752,6 +801,17 @@ export class RoomClient {
       return;
     }
 
+    if (effect.kind === "test_case") {
+      this.setTestRun(applyTestCase(this.testRunValue, effect.message));
+      this.testCaseEmitter.fire(effect.message);
+      return;
+    }
+
+    if (effect.kind === "stress_progress") {
+      this.setStressRun(applyStressProgress(this.stressRunValue, effect.message));
+      return;
+    }
+
     if (effect.kind === "error") {
       this.handleError(effect.message, effect.code);
     }
@@ -837,6 +897,8 @@ export class RoomClient {
     const consoleChanged = previous !== null && previous.consoleInput !== next.consoleInput;
 
     this.stateValue = next;
+    this.setTestRun(mergeTestRun(this.testRunValue, incoming.testRun));
+    this.setStressRun(mergeStressRun(this.stressRunValue, incoming.stressRun));
 
     const firstState = this.statusValue !== "connected";
 

@@ -67,6 +67,7 @@ COPY web/package.json /app/web/
 RUN cd /app && npm ci --omit=dev --workspace backend
 
 COPY --from=build /app/backend/dist ./dist
+RUN node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch
 COPY --from=build /app/web/dist /app/web/dist
 COPY --from=nsjail /nsjail/nsjail /usr/local/bin/nsjail
 COPY backend/sandbox /app/sandbox

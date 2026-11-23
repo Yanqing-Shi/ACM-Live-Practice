@@ -85,6 +85,13 @@ test("client messages with wrong field types are rejected", () => {
     { type: "restore_run_file" },
     { type: "restore_run_file", runId: "" },
     { type: "restore_run_file", runId: "run-1", asCopy: "yes" },
+    { type: "run_tests", activeFilePath: 3 },
+    { type: "run_tests", activeFilePath: "a".repeat(5000) },
+    { type: "stress_start", generatorPath: 7 },
+    { type: "stress_start", seed: "42" },
+    { type: "stress_start", seed: 1.5 },
+    { type: "stress_start", budgetMs: 0 },
+    { type: "stress_start", budgetMs: Number.POSITIVE_INFINITY },
   ];
 
   for (const message of bad) {
@@ -107,6 +114,11 @@ test("well-formed client messages are accepted", () => {
     { type: "give_control", targetUserName: "Bob" },
     { type: "set_room_lock", locked: true },
     { type: "set_room_lock", locked: false },
+    { type: "run_tests" },
+    { type: "run_tests", activeFilePath: "A/sol.py" },
+    { type: "stop_run" },
+    { type: "stress_start" },
+    { type: "stress_start", solutionPath: "A/sol.cpp", generatorPath: "A/gen.py", brutePath: "A/b.py", seed: -3, budgetMs: 5000 },
     { type: "contest_start" },
     { type: "contest_configure", durationMinutes: 150 },
     { type: "update_cursor", path: "a.cpp", selections: [] },

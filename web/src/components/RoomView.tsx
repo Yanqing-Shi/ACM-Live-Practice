@@ -8,6 +8,8 @@ import {
 } from "../lib/permissions";
 import { describeLines, nextPointerChange, pointerPhase } from "../lib/presence";
 import { errorText, inlineRunRecord, listRuns, type RunDetailsState } from "../lib/runs";
+import { hasSampleTests, TEST_NAMING_HINT } from "../lib/sampleTests";
+import { STRESS_HINT } from "../lib/stressTests";
 import { roomTitle } from "../lib/validation";
 import type { RoomStateMessage, RunSummary } from "../protocol";
 import { displayedOutput, NO_SAVED_OUTPUT, type Pointer } from "../state/roomReducer";
@@ -21,7 +23,8 @@ import { Countdown } from "./Countdown";
 import { ConfirmDialog } from "./Dialogs";
 import { EditorSettingsDialog } from "./EditorSettings";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
-import { PlayIcon } from "./icons";
+import { PlayIcon, StopIcon, StressIcon, TestsIcon } from "./icons";
+import { StressDialog } from "./StressDialog";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -32,6 +35,7 @@ type Dialog =
   | { kind: "import"; file: File }
   | { kind: "leave" }
   | { kind: "editorSettings" }
+  | { kind: "stress" }
   | null;
 
 /** The time, brought up to date whenever a pointer starts to fade or disappears. */
@@ -82,8 +86,11 @@ export function RoomView({
     currentUserName: userName,
     activeFilePath: room.activeFilePath,
     running: room.running,
+    serverCanStop: connection.can("stop"),
   });
   const canControl = availability.canControl;
+  // Pressed Stop: the button waits for the run to end.
+  const [stopSent, setStopSent] = useState(false);
   const display = getEditorDisplayState(
     room.files,
     room.activeFilePath,
@@ -92,6 +99,11 @@ export function RoomView({
   const following = canControl || (!followPaused && display.path === room.activeFilePath);
   const canEdit = canControl && display.hasFile && display.path === room.activeFilePath;
   const canRun = !availability.runCodeDisabled && isRunnablePath(room.activeFilePath);
+  const serverRunsTests = connection.can("tests");
+  const hasTests = hasSampleTests(room.files, room.activeFilePath);
+  const canRunTests = canRun && serverRunsTests && hasTests;
+  const serverStressTests = connection.can("stress");
+  const canStress = canRun && serverStressTests;
 
   useEffect(() => {
     // Taking control means working in the shared active file again.
@@ -232,17 +244,67 @@ export function RoomView({
     send({ type: "run_code", activeFilePath: room.activeFilePath });
   }, [canRun, room.activeFilePath, send]);
 
+  const runTests = useCallback(() => {
+    if (!canRunTests) return;
+
+    send({ type: "run_tests", activeFilePath: room.activeFilePath });
+  }, [canRunTests, room.activeFilePath, send]);
+
+  const stopRun = () => {
+    if (!availability.canStopRun) return;
+
+    send({ type: "stop_run" });
+    setStopSent(true);
+  };
+
+  useEffect(() => {
+    if (!room.running) setStopSent(false);
+  }, [room.running]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && !event.defaultPrevented) {
         event.preventDefault();
-        run();
+
+        if (event.shiftKey) {
+          runTests();
+        } else {
+          run();
+        }
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [run]);
+  }, [run, runTests]);
+
+  // Why Stress test is not available, or what it will do.
+  const stressTitle = canStress
+    ? `Look for an input on which ${room.activeFilePath} and a brute force disagree. ${STRESS_HINT}`
+    : !serverStressTests
+      ? "This server cannot run stress tests"
+      : !canControl
+        ? "Only the member with control can run a stress test"
+        : room.running
+          ? "A run is in progress"
+          : !isRunnablePath(room.activeFilePath)
+            ? `Open the solution (.cpp, .c, .py, .java or .kt) to stress test it. ${STRESS_HINT}`
+            : "Not connected";
+
+  // Why Run tests is not available, or what it will do.
+  const runTestsTitle = canRunTests
+    ? `Run every test next to ${room.activeFilePath} (Ctrl+Shift+Enter). ${TEST_NAMING_HINT}`
+    : !serverRunsTests
+      ? "This server cannot run tests"
+      : !canControl
+        ? "Only the member with control can run tests"
+        : room.running
+          ? "A run is in progress"
+          : !isRunnablePath(room.activeFilePath)
+            ? `Open the solution (.cpp, .c, .py, .java or .kt) to run the tests next to it. ${TEST_NAMING_HINT}`
+            : !hasTests
+              ? `No tests next to ${room.activeFilePath} yet. ${TEST_NAMING_HINT}`
+              : "Not connected";
 
   function openFile(path: string) {
     if (canControl) {
@@ -269,7 +331,12 @@ export function RoomView({
 
   function showRun(run: RunSummary) {
     const inline = inlineRunRecord(room, run.id);
-    const shown = { status: run.status, runner: run.runner, receivedAt: Date.now() };
+    const shown = {
+      status: run.status,
+      runner: run.runner,
+      receivedAt: Date.now(),
+      ...(run.stopped ? { stopped: true } : {}),
+    };
 
     if (inline) {
       connection.showRunOutput({ ...shown, text: inline.output || NO_SAVED_OUTPUT });
@@ -496,27 +563,67 @@ export function RoomView({
 
               <span className="editor-header-spacer" />
 
+              {availability.canStopRun ? (
+                // While anything runs (a run or a test run), Run turns into
+                // Stop for whoever holds control, in the same place.
+                <button
+                  type="button"
+                  className="button danger small run-button"
+                  disabled={stopSent}
+                  onClick={stopRun}
+                  title={
+                    stopSent
+                      ? "Stopping the run…"
+                      : room.testRun?.state === "running"
+                        ? "Stop the tests: the test that is running is killed, and the rest are not run"
+                        : "Stop the program that is running, or waiting for a free runner"
+                  }
+                >
+                  <StopIcon /> {stopSent ? "Stopping…" : "Stop"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="button primary small run-button"
+                  disabled={!canRun}
+                  onClick={run}
+                  title={
+                    canRun
+                      ? "Run the open file (Ctrl+Enter)"
+                      : !canControl
+                        ? "Only the member with control can run code"
+                        : room.running
+                          ? "A run is in progress"
+                          : !room.activeFilePath
+                            ? "Open a file to run it"
+                            : !isRunnablePath(room.activeFilePath)
+                              ? "Only .cpp, .c, .py, .java and .kt files can be run"
+                              : "Not connected"
+                  }
+                >
+                  <PlayIcon /> {room.running && room.testRun?.state !== "running" ? "Running…" : "Run"}
+                </button>
+              )}
               <button
                 type="button"
-                className="button primary small run-button"
-                disabled={!canRun}
-                onClick={run}
-                title={
-                  canRun
-                    ? "Run the open file (Ctrl+Enter)"
-                    : !canControl
-                      ? "Only the member with control can run code"
-                      : room.running
-                        ? "A run is in progress"
-                        : !room.activeFilePath
-                          ? "Open a file to run it"
-                          : !isRunnablePath(room.activeFilePath)
-                            ? "Only .cpp, .c, .py, .java and .kt files can be run"
-                            : "Not connected"
-                }
+                className="button small run-tests-button"
+                disabled={!canRunTests}
+                onClick={runTests}
+                title={runTestsTitle}
               >
-                <PlayIcon /> {room.running ? "Running…" : "Run"}
+                <TestsIcon /> {room.testRun?.state === "running" ? "Testing…" : "Run tests"}
               </button>
+              {serverStressTests ? (
+                <button
+                  type="button"
+                  className="button small stress-button"
+                  disabled={!canStress}
+                  onClick={() => setDialog({ kind: "stress" })}
+                  title={stressTitle}
+                >
+                  <StressIcon /> {room.stressRun?.outcome === "running" ? "Stress testing…" : "Stress test"}
+                </button>
+              ) : null}
             </header>
 
             <div className="editor-body">
@@ -531,6 +638,7 @@ export function RoomView({
                     prefs={editorPrefs}
                     onChange={connection.editFile}
                     onRun={run}
+                    onRunTests={runTests}
                     onVimError={(message) => addNotice("error", message)}
                     remoteCursor={remoteCursor}
                     pointers={editorPointers}
@@ -579,10 +687,15 @@ export function RoomView({
             running={room.running}
             runs={runs}
             controlTimeline={room.controlTimeline}
+            testRun={room.testRun}
+            stressRun={room.stressRun}
+            showStress={serverStressTests}
+            files={room.files}
             onConsoleInput={connection.setConsoleInput}
             onStdinMode={(stdinMode) => send({ type: "update_stdin_mode", stdinMode })}
             onShowRun={showRun}
             onReuseInput={reuseInput}
+            onOpenFile={openFile}
           />
         </div>
       </div>
@@ -665,6 +778,28 @@ export function RoomView({
           prefs={editorPrefs}
           onChange={setEditorPrefs}
           onClose={() => setDialog(null)}
+        />
+      ) : null}
+
+      {dialog?.kind === "stress" ? (
+        <StressDialog
+          files={room.files}
+          solutionPath={room.activeFilePath}
+          onCancel={() => setDialog(null)}
+          onStart={(message) => {
+            setDialog(null);
+
+            // Control, the open file or the room's run may have changed while
+            // the dialog was open.
+            if (canStress && message.solutionPath === room.activeFilePath) {
+              send(message);
+            } else {
+              addNotice(
+                "error",
+                "The stress test was not started: control, the open file or the room's run changed meanwhile."
+              );
+            }
+          }}
         />
       ) : null}
 

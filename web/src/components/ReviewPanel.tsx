@@ -284,7 +284,7 @@ function ReviewBody({
                       <td className="review-file">{run.filePath}</td>
                       <td>{run.runner}</td>
                       <td>
-                        <StatusBadge status={run.status} />
+                        <StatusBadge status={run.status} stopped={run.stopped} />
                       </td>
                       <td>{run.cpuTimeMs !== undefined ? `${run.cpuTimeMs} ms` : ""}</td>
                       <td>

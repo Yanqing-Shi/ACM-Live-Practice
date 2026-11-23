@@ -10,7 +10,9 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **One controller.** The server enforces it: observers cannot edit, run, or change input. Control passes on request, or the controller hands it to a teammate by clicking their name. A request does not wait forever on a controller who walked away: if they do nothing for a minute while someone asks (and at least 10 seconds after the request), control passes to whoever asked first. Both see the countdown; typing, running code or declining keeps the keyboard.
 - **Shared editing.** Monaco editor, live for everyone. Each member picks their own font size, tab size, line wrapping and Vim keys (room menu, **Editor settings**); these stay in their browser.
 - **See where the controller is, and point.** Observers see the controller's cursor and selection, and their editor scrolls along when the cursor leaves the view (scrolling by hand pauses that until Follow). Anyone, a coach too, can highlight lines for everyone for a few seconds: click a line number, or use **Point Here for Everyone** in the editor's right-click menu (in VS Code, **ICPC Live: Point Here**).
-- **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
+- **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on. While something runs, the controller's Run button turns into **Stop**: it ends a program that hangs, or a run still waiting for a free runner, and everyone sees who stopped it.
+- **Sample tests.** Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests, then press **Run tests** (`Ctrl+Shift+Enter`). The solution is compiled once and run on every test; everyone sees a verdict per test and the expected output beside the actual one. Outputs are compared token by token; letter case and numbers within 1e-6 pass as "approximately".
+- **Stress testing.** Put a generator (`gen.py` or `gen.cpp`, …, printing one random input from the seed given as its first argument) and a brute force (`brute.py`, …, a simple solution you trust) next to the solution and press **Stress test**. The server runs the generator with seed after seed and feeds both solutions until their outputs differ, for up to 10 seconds by default; everyone watches the progress in the Stress tab. The failing case is saved as `stress.in`, `stress.ans` and `stress.out`, which makes it a sample test for Run tests.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented, and rows dragged onto a folder to move them. Text files can be uploaded or dropped in from your computer (up to 256 KiB each, never overwriting), and files and folders can be duplicated; anyone can download a file.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it. While it runs, the browser tab shows the time left, and each member is alerted at 60, 15, 5 and 1 minutes left and when time is up (also as a desktop notification if they turn on **Notify me** in the clock).
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
@@ -60,11 +62,11 @@ The end-to-end tests run in Chromium, Firefox and WebKit, one after another. `np
 
 | Suite | Where | What it covers |
 | --- | --- | --- |
-| Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, limits, persistence |
-| Web | `web/src/lib/*.test.ts` | File tree, permissions, room state merging, run history, review layout, contest clock, session storage, editor settings, cursor positions and pointers |
-| Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, Competitive Companion's data and listener, run details and the review report, and the client against the real server |
-| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Run History, a run's source and restore, the review, Join Room, samples from Competitive Companion, cursors and pointing |
-| End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, run history, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, editor settings, the controller's cursor and pointing, review and restore, refresh, typing under load, server restart |
+| Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, sample tests, stress tests, limits, persistence |
+| Web | `web/src/lib/*.test.ts` | File tree, permissions, room state merging, run history, test and stress results, review layout, contest clock, session storage, editor settings, cursor positions and pointers |
+| Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, Competitive Companion's data and listener, run details and the review report, test and stress results, and the client against the real server |
+| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Run Tests, Stop, Stress Test, Run History, a run's source and restore, the review, Join Room, samples from Competitive Companion, cursors and pointing |
+| End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, stop, sample tests, stress test, run history, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, editor settings, the controller's cursor and pointing, review and restore, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container, as the CI `sandbox` job does. |
 
 ## Layout
@@ -94,7 +96,9 @@ All settings are environment variables read by the backend.
 | `RUN_MEMORY_LIMIT_MB` | `256` | Memory per run (sandbox only) |
 | `RUN_OUTPUT_LIMIT_BYTES` | `65536` | Output kept per stream before the run is stopped |
 | `RUN_MAX_CONCURRENT` | `2` | Runs at once across all rooms; others queue |
+| `STRESS_MAX_BUDGET_MS` | `30000` | The longest a stress test may search (1000 to 600000); a team asks for 10 seconds by default |
 | `ENABLE_KOTLIN` | off | Allow Kotlin in the sandbox (needs about 1 GB to compile) |
+| `ICPC_PCH_DIR` | `/usr/local/lib/icpc-pch` | Where C++ compiles look for a precompiled `bits/stdc++.h`. The Docker image builds one; elsewhere, build it with `node backend/dist/sandbox/buildPch.js <folder>` and point this at the folder. With the sandbox it must be under `/usr`. |
 | `ICPC_MAX_ROOM_MEMBERS` | `6` | Team seats per room |
 | `ICPC_MAX_ROOM_COACHES` | `2` | Coach seats per room, on top of the team's (`0` allows no coaches) |
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |

@@ -12,13 +12,39 @@ export class RunQueueTimeoutError extends Error {
   }
 }
 
+/** The caller's signal fired: it left the queue, or never joined it. */
+export class RunQueueAbortedError extends Error {
+  constructor() {
+    super("Stopped while waiting for a free runner.");
+    this.name = "RunQueueAbortedError";
+  }
+}
+
+export type AcquireOptions = {
+  /**
+   * False to wait as long as it takes. For a job that held a slot and gave it
+   * up between two steps so a waiting room could go first: it must not fail
+   * for having been polite.
+   */
+  timeout?: boolean;
+  /**
+   * Leave the queue when this fires: the wait ends with RunQueueAbortedError
+   * and no slot is taken. Once the slot is granted, the signal no longer
+   * matters here.
+   */
+  signal?: AbortSignal;
+};
+
 export type RunQueue = {
   /**
    * Wait for a free slot. `onQueued` is called once, with the 1-based queue
    * position, only when the caller actually has to wait. The returned function
    * frees the slot and must be called exactly once.
    */
-  acquire: (onQueued?: (position: number) => void) => Promise<() => void>;
+  acquire: (
+    onQueued?: (position: number) => void,
+    options?: AcquireOptions
+  ) => Promise<() => void>;
   readonly active: number;
   readonly waiting: number;
 };
@@ -32,7 +58,7 @@ export function createRunQueue(options: {
   let active = 0;
   const waiters: Array<{
     start: (release: () => void) => void;
-    timer: ReturnType<typeof setTimeout>;
+    timer?: ReturnType<typeof setTimeout>;
   }> = [];
 
   function createRelease(): () => void {
@@ -63,7 +89,11 @@ export function createRunQueue(options: {
     get waiting() {
       return waiters.length;
     },
-    acquire(onQueued) {
+    acquire(onQueued, { timeout = true, signal } = {}) {
+      if (signal?.aborted) {
+        return Promise.reject(new RunQueueAbortedError());
+      }
+
       if (active < options.maxConcurrent) {
         active += 1;
         return Promise.resolve(createRelease());
@@ -74,18 +104,29 @@ export function createRunQueue(options: {
       }
 
       return new Promise((resolve, reject) => {
-        const waiter = {
-          start: resolve,
-          timer: setTimeout(() => {
-            const index = waiters.indexOf(waiter);
+        const leave = (error: Error): void => {
+          const index = waiters.indexOf(waiter);
 
-            if (index >= 0) {
-              waiters.splice(index, 1);
-              reject(new RunQueueTimeoutError());
-            }
-          }, options.queueTimeoutMs),
+          if (index < 0) return;
+
+          waiters.splice(index, 1);
+          clearTimeout(waiter.timer);
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        };
+        const onAbort = (): void => leave(new RunQueueAbortedError());
+        const waiter: (typeof waiters)[number] = {
+          start: (release) => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(release);
+          },
         };
 
+        if (timeout) {
+          waiter.timer = setTimeout(() => leave(new RunQueueTimeoutError()), options.queueTimeoutMs);
+        }
+
+        signal?.addEventListener("abort", onAbort, { once: true });
         waiters.push(waiter);
         onQueued?.(waiters.length);
       });

@@ -9,10 +9,28 @@ import { findRunDetails } from "../runDetails";
 import { runCodeInRoom } from "../runner";
 import type { FileItem, Room, RunResultMessage } from "../types";
 import { mergeSyncedFilesIntoRoom, scanWorkspace } from "../workspace";
+import { buildProgram, isCFamilyPath, parseDependencyFile } from "./build";
+import {
+  createBuildCache,
+  hashContent,
+  sweepBuildCacheBase,
+  watchedPaths,
+  type BuildCache,
+  type KeptBuild,
+} from "./buildCache";
+import { buildPrecompiledHeader } from "./buildPch";
 import { DirectExecutor } from "./directExecutor";
-import type { ExecRequest, ExecResult, Executor } from "./executor";
+import type { ExecDirs, ExecRequest, ExecResult, Executor } from "./executor";
 import { createExecutorFromEnv, isKotlinEnabled, resolveRunnerMode } from "./index";
-import { compileCommand, runCommand, type LanguageContext } from "./languages";
+import {
+  compileCommand,
+  CPP_PROFILE,
+  findPrecompiledHeader,
+  pchRoot,
+  precompileCommand,
+  runCommand,
+  type LanguageContext,
+} from "./languages";
 import { loadRunnerLimits, type RunnerLimits } from "./limits";
 import {
   buildNsjailArgs,
@@ -21,7 +39,12 @@ import {
   parseCgroupKeyValues,
   type ClassifyInput,
 } from "./nsjailExecutor";
-import { createRunQueue, RunQueueFullError, RunQueueTimeoutError } from "./runQueue";
+import {
+  createRunQueue,
+  RunQueueAbortedError,
+  RunQueueFullError,
+  RunQueueTimeoutError,
+} from "./runQueue";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-sandbox-test-"));
 
@@ -130,6 +153,20 @@ test("sandboxed commands use absolute tools and keep binaries out of the workspa
     "-Wall",
     "-o",
     "/build/program",
+    "-MMD",
+    "-MF",
+    "/build/program.d",
+  ]);
+  assert.deepEqual(compileCommand(context({ language: "c", sourcePath: "/box/a.c" }))?.argv, [
+    "/usr/bin/gcc",
+    "/box/a.c",
+    "-O2",
+    "-Wall",
+    "-o",
+    "/build/program",
+    "-MMD",
+    "-MF",
+    "/build/program.d",
   ]);
   assert.deepEqual(runCommand(context({}), "").argv, ["/build/program"]);
 
@@ -154,6 +191,58 @@ test("sandboxed commands use absolute tools and keep binaries out of the workspa
   const kotlin = context({ language: "kotlin", sourcePath: "/box/a.kt" });
   assert.equal(compileCommand(kotlin)?.argv[0], "/opt/kotlinc/bin/kotlinc");
   assert.deepEqual(runCommand(kotlin, "").argv.slice(-2), ["-jar", "/build/program.jar"]);
+});
+
+test("a precompiled header is offered to g++ with the compile's own flags", () => {
+  const pchDir = "/usr/local/lib/icpc-pch/cpp17-release";
+
+  assert.deepEqual(compileCommand(context({ pchDir }))?.argv, [
+    "/usr/bin/g++",
+    "/box/A/main.cpp",
+    "-std=c++17",
+    "-O2",
+    "-Wall",
+    "-I",
+    pchDir,
+    "-Winvalid-pch",
+    "-o",
+    "/build/program",
+    "-MMD",
+    "-MF",
+    "/build/program.d",
+  ]);
+  // GCC ignores a header built with other flags, so both use one list.
+  assert.deepEqual(precompileCommand(CPP_PROFILE, "/h/bits/stdc++.h", "/h/bits/stdc++.h.gch"), [
+    "g++",
+    ...CPP_PROFILE.flags,
+    "-x",
+    "c++-header",
+    "/h/bits/stdc++.h",
+    "-o",
+    "/h/bits/stdc++.h.gch",
+  ]);
+  assert.deepEqual(compileCommand(context({ pchDir }))?.argv.slice(2, 5), [...CPP_PROFILE.flags]);
+  // C has no precompiled header.
+  assert.equal(
+    compileCommand(context({ language: "c", sourcePath: "/box/a.c", pchDir }))?.argv.includes("-I"),
+    false
+  );
+});
+
+test("the precompiled header is looked for under ICPC_PCH_DIR, one folder per profile", () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-lookup-"));
+  const gch = path.join(dir, "cpp17-release", "bits", "stdc++.h.gch");
+
+  assert.equal(pchRoot({}), "/usr/local/lib/icpc-pch");
+  assert.equal(findPrecompiledHeader(CPP_PROFILE, { ICPC_PCH_DIR: dir }), null);
+
+  fs.mkdirSync(path.dirname(gch), { recursive: true });
+  fs.writeFileSync(gch, "");
+
+  assert.equal(
+    findPrecompiledHeader(CPP_PROFILE, { ICPC_PCH_DIR: dir }),
+    path.join(dir, "cpp17-release")
+  );
 });
 
 test("direct commands follow the host platform", () => {
@@ -186,13 +275,19 @@ const nsjailOptions = {
   cgroupRoot: "/sys/fs/cgroup/svc/runs",
 };
 
+const jobDir = "/run/icpc/icpc-run-abc";
+const keptBuildDir = "/run/icpc/icpc-build-cache/7/build-xyz";
+const logPath = `${jobDir}/nsjail-1-run.log`;
+
 function request(overrides: Partial<ExecRequest>): ExecRequest {
   return {
     step: "run",
     argv: ["/build/program"],
     cwd: "/box/A",
     limits: limits.run,
-    runDir: "/run/icpc/icpc-run-abc",
+    workspaceDir: `${jobDir}/ws`,
+    buildDir: keptBuildDir,
+    logDir: jobDir,
     ...overrides,
   };
 }
@@ -202,10 +297,15 @@ function valueAfter(args: string[], flag: string): string {
 }
 
 test("nsjail run step: workspace writable, build read-only, limits applied", () => {
-  const args = buildNsjailArgs(nsjailOptions, request({}), "/sys/fs/cgroup/svc/runs/run-1");
+  const args = buildNsjailArgs(
+    nsjailOptions,
+    request({}),
+    "/sys/fs/cgroup/svc/runs/run-1",
+    logPath
+  );
 
-  assert.equal(valueAfter(args, "--bindmount"), "/run/icpc/icpc-run-abc/ws:/box");
-  assert.equal(valueAfter(args, "--bindmount_ro"), "/run/icpc/icpc-run-abc/build:/build");
+  assert.equal(valueAfter(args, "--bindmount"), `${jobDir}/ws:/box`);
+  assert.equal(valueAfter(args, "--bindmount_ro"), `${keptBuildDir}:/build`);
   assert.equal(valueAfter(args, "--cgroup_mem_max"), String(256 * 1024 * 1024));
   assert.equal(valueAfter(args, "--cgroup_mem_swap_max"), "0");
   assert.equal(valueAfter(args, "--cgroup_pids_max"), "64");
@@ -214,7 +314,7 @@ test("nsjail run step: workspace writable, build read-only, limits applied", () 
   assert.equal(valueAfter(args, "--time_limit"), "8");
   assert.equal(valueAfter(args, "--rlimit_as"), "inf");
   assert.equal(valueAfter(args, "--cwd"), "/box/A");
-  assert.equal(valueAfter(args, "--log"), "/run/icpc/icpc-run-abc/nsjail-run.log");
+  assert.equal(valueAfter(args, "--log"), logPath);
   assert.deepEqual(args.slice(args.indexOf("--")), ["--", "/build/program"]);
 });
 
@@ -227,26 +327,88 @@ test("nsjail compile step: workspace read-only, build writable", () => {
       cwd: "/box",
       env: { JAVA_OPTS: "-Xmx512m" },
       limits: limits.compile,
+      buildDir: `${keptBuildDir}-new`,
     }),
-    "/cg"
+    "/cg",
+    logPath
   );
 
-  assert.equal(valueAfter(args, "--bindmount_ro"), "/run/icpc/icpc-run-abc/ws:/box");
-  assert.equal(valueAfter(args, "--bindmount"), "/run/icpc/icpc-run-abc/build:/build");
+  assert.equal(valueAfter(args, "--bindmount_ro"), `${jobDir}/ws:/box`);
+  assert.equal(valueAfter(args, "--bindmount"), `${keptBuildDir}-new:/build`);
   assert.equal(valueAfter(args, "--env"), "JAVA_OPTS=-Xmx512m");
 });
 
-test("nsjail arguments never mount a host path outside the run directory", () => {
+test("nsjail arguments never mount a host path outside the run directory or the cache", () => {
   for (const step of ["compile", "run"] as const) {
-    const args = buildNsjailArgs(nsjailOptions, request({ step }), "/cg");
+    const args = buildNsjailArgs(nsjailOptions, request({ step }), "/cg", logPath);
+    const mounts: string[] = [];
 
     for (let index = 0; index < args.length; index++) {
       if (args[index] === "--bindmount" || args[index] === "--bindmount_ro") {
-        assert.match(args[index + 1], /^\/run\/icpc\/icpc-run-abc\/(ws|build):/);
+        mounts.push(args[index + 1]);
       }
     }
+
+    // Exactly the job's workspace and the build; never the job directory
+    // itself, where nsjail's log is.
+    assert.deepEqual(mounts.sort(), [`${keptBuildDir}:/build`, `${jobDir}/ws:/box`].sort());
   }
 });
+
+test(
+  "each nsjail execution has its own log, so an earlier error is not inherited",
+  { skip: process.platform === "win32" },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, "fake-nsjail-"));
+    const nsjailPath = path.join(dir, "nsjail");
+    const cgroupRoot = path.join(dir, "cgroups");
+    const job = path.join(dir, "job");
+
+    // Stands in for nsjail: `fail` is a sandbox setup failure that nsjail
+    // reports in its log; `exit255` is a program that exits 255 by itself.
+    fs.writeFileSync(
+      nsjailPath,
+      [
+        "#!/bin/sh",
+        'log=""',
+        'while [ $# -gt 0 ]; do',
+        '  case "$1" in',
+        '    --log) log="$2"; shift 2 ;;',
+        "    --) shift; break ;;",
+        "    *) shift ;;",
+        "  esac",
+        "done",
+        'if [ "$1" = fail ]; then echo "[E] mount failed" >> "$log"; exit 255; fi',
+        'if [ "$1" = exit255 ]; then exit 255; fi',
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 }
+    );
+    fs.mkdirSync(cgroupRoot);
+    fs.mkdirSync(job);
+
+    const executor = new NsjailExecutor({ ...nsjailOptions, nsjailPath, cgroupRoot });
+    const step = (argv: string[]) =>
+      executor.exec({
+        step: "run",
+        argv,
+        cwd: "/box",
+        limits: limits.run,
+        workspaceDir: job,
+        buildDir: job,
+        logDir: job,
+      });
+
+    const broken = await step(["fail"]);
+    const later = await step(["exit255"]);
+
+    assert.equal(broken.verdict, "system_error");
+    assert.match(broken.systemError || "", /mount failed/);
+    assert.equal(later.verdict, "runtime_error", later.systemError);
+    assert.deepEqual(fs.readdirSync(job), [], "logs are removed once read");
+  }
+);
 
 // --- verdicts ---------------------------------------------------------------
 
@@ -285,6 +447,11 @@ test("verdict classification covers every outcome in priority order", () => {
     verdict({ exitCode: 137, outputTruncated: true, oomKills: 1, wallTimedOut: true }),
     "output_limit"
   );
+  // A step the server killed on request says nothing about the program,
+  // whatever its counters show, and is not a sandbox failure either.
+  assert.equal(verdict({ exitCode: null, signal: "SIGKILL", stopped: true }), "runtime_error");
+  assert.equal(verdict({ exitCode: 137, stopped: true, cpuTimeMs: 3001, oomKills: 1 }), "runtime_error");
+  assert.equal(verdict({ exitCode: 255, nsjailReportedError: true, stopped: true }), "runtime_error");
 });
 
 test("cgroup stat files are parsed", () => {
@@ -352,6 +519,44 @@ test("a waiter gives up after the queue timeout without leaking a slot", async (
   again();
 });
 
+test("a stopped waiter leaves the queue without taking a slot", async () => {
+  const queue = createRunQueue({ maxConcurrent: 1, queueMax: 5, queueTimeoutMs: 5000 });
+  const release = await queue.acquire();
+  const stopB = new AbortController();
+  const order: string[] = [];
+  const waitB = queue.acquire(undefined, { signal: stopB.signal });
+  const waitC = queue.acquire().then((releaseC) => {
+    order.push("C");
+    return releaseC;
+  });
+
+  assert.equal(queue.waiting, 2);
+  stopB.abort();
+  await assert.rejects(waitB, RunQueueAbortedError);
+  assert.equal(queue.waiting, 1, "B is out of the line");
+
+  // The slot goes to C, the next one still waiting.
+  release();
+  const releaseC = await waitC;
+
+  assert.deepEqual(order, ["C"]);
+  releaseC();
+  assert.equal(queue.active, 0);
+
+  // A signal that has already fired does not take even a free slot.
+  await assert.rejects(queue.acquire(undefined, { signal: stopB.signal }), RunQueueAbortedError);
+  assert.equal(queue.active, 0);
+
+  // Once the slot is granted, a later stop is the holder's business.
+  const stopD = new AbortController();
+  const releaseD = await queue.acquire(undefined, { signal: stopD.signal });
+
+  stopD.abort();
+  assert.equal(queue.active, 1);
+  releaseD();
+  assert.equal(queue.active, 0);
+});
+
 // --- workspace sync-back --------------------------------------------------------
 
 test("sync-back never follows symlinks and respects its caps", { skip: process.platform === "win32" }, () => {
@@ -414,18 +619,72 @@ test("sync-back merges only what the run changed", () => {
 
 // --- runner with a fake executor --------------------------------------------------
 
+type FakeOptions = {
+  /** Behave like the direct executor: the program sees host paths. */
+  unsandboxed?: boolean;
+  /** Written instead of the dependency file a C or C++ compile would write. */
+  dependencyFile?: string;
+};
+
+/**
+ * The source and every workspace file it includes with quotes, as paths the
+ * compiler sees: what GCC lists with -MMD.
+ */
+function filesRead(view: string, host: string, viewPath: string, seen = new Set<string>()): string[] {
+  const hostPath = path.join(host, path.posix.relative(view, viewPath));
+
+  // Not in the workspace: a quoted include that falls back to a system header.
+  if (seen.has(viewPath) || !fs.existsSync(hostPath)) return [];
+
+  seen.add(viewPath);
+
+  const read = [viewPath];
+
+  for (const [, name] of fs.readFileSync(hostPath, "utf8").matchAll(/#include\s+"([^"]+)"/g)) {
+    read.push(...filesRead(view, host, path.posix.join(path.posix.dirname(viewPath), name), seen));
+  }
+
+  return read;
+}
+
+/** Leave in the build directory what a real compiler would. */
+function writeFakeBuild(executor: Executor, req: ExecRequest, options: FakeOptions): void {
+  const view = executor.paths(req);
+  const source = req.argv.find((arg) => arg.startsWith(`${view.ws}/`)) || "";
+  const baseName = path.posix.basename(source).replace(/\.[^.]+$/, "");
+
+  if (source.endsWith(".java")) {
+    fs.writeFileSync(path.join(req.buildDir, `${baseName}.class`), "fake class");
+    return;
+  }
+
+  fs.writeFileSync(path.join(req.buildDir, "program"), "fake binary");
+
+  if (/\.(c|cpp)$/.test(source)) {
+    fs.writeFileSync(
+      path.join(req.buildDir, "program.d"),
+      options.dependencyFile ??
+        `${view.build}/program: ${filesRead(view.ws, req.workspaceDir, source).join(" \\\n ")}\n`
+    );
+  }
+}
+
 function fakeExecutor(
   results: Partial<Record<"compile" | "run", Partial<ExecResult>>>,
-  seen: ExecRequest[] = []
+  seen: ExecRequest[] = [],
+  options: FakeOptions = {}
 ): Executor {
-  return {
-    mode: "nsjail",
-    sandboxed: true,
-    paths: () => ({ ws: "/box", build: "/build" }),
+  const executor: Executor = {
+    mode: options.unsandboxed ? "direct" : "nsjail",
+    sandboxed: !options.unsandboxed,
+    paths: (dirs: ExecDirs) =>
+      options.unsandboxed
+        ? { ws: dirs.workspaceDir, build: dirs.buildDir }
+        : { ws: "/box", build: "/build" },
     exec: async (req) => {
       seen.push(req);
 
-      return {
+      const result: ExecResult = {
         stdout: "",
         stderr: "",
         exitCode: 0,
@@ -437,27 +696,65 @@ function fakeExecutor(
         outputTruncated: false,
         ...results[req.step],
       };
+
+      if (req.step === "compile" && result.verdict === "ok") {
+        writeFakeBuild(executor, req, options);
+      }
+
+      return result;
     },
   };
+
+  return executor;
 }
 
-function deps(executor: Executor, runnerLimits: RunnerLimits = limits) {
+const testCache = createBuildCache({ root: path.join(scratch, "build-cache") });
+
+function deps(
+  executor: Executor,
+  runnerLimits: RunnerLimits = limits,
+  buildCache: BuildCache = testCache
+) {
   return {
     executor,
     limits: runnerLimits,
     queue: createRunQueue(runnerLimits),
     workDir: scratch,
+    buildCache,
   };
 }
 
-async function run(room: Room, executor: Executor): Promise<{
+async function run(
+  room: Room,
+  executor: Executor,
+  buildCache: BuildCache = testCache
+): Promise<{
   result: RunResultMessage;
   progress: RunResultMessage[];
 }> {
   const progress: RunResultMessage[] = [];
-  const result = await runCodeInRoom(room, "Alice", (m) => progress.push(m), deps(executor));
+  const result = await runCodeInRoom(
+    room,
+    "Alice",
+    (m) => progress.push(m),
+    deps(executor, limits, buildCache)
+  );
 
   return { result, progress };
+}
+
+function steps(seen: ExecRequest[]): string[] {
+  return seen.map((req) => req.step);
+}
+
+function edit(room: Room, filePath: string, content: string): void {
+  const file = room.files.find((f) => f.path === filePath);
+
+  if (file) {
+    file.content = content;
+  } else {
+    room.files.push({ path: filePath, content });
+  }
 }
 
 const cppRoom = () => roomWith([{ path: "A/main.cpp", content: "int main(){}" }], "A/main.cpp");
@@ -523,14 +820,24 @@ test("the runner hands the sandbox jail paths, the right cwd and stdin", async (
 
   await run(room, fakeExecutor({}, seen));
 
-  assert.deepEqual(seen.map((req) => req.step), ["compile", "run"]);
+  assert.deepEqual(steps(seen), ["compile", "run"]);
   assert.equal(seen[0].argv.includes("/box/A/main.cpp"), true);
   assert.equal(seen[0].cwd, "/box");
   assert.equal(seen[1].cwd, "/box/A");
   assert.equal(seen[1].stdin, "5\n");
   assert.deepEqual(seen[1].argv, ["/build/program"]);
-  assert.equal(seen[1].runDir.startsWith(scratch), true);
-  assert.equal(fs.existsSync(seen[1].runDir), false, "run directory is removed afterwards");
+
+  // One workspace for the job; the build is compiled straight into the cache
+  // and run from there.
+  const [compile, execution] = seen;
+
+  assert.equal(execution.workspaceDir, compile.workspaceDir);
+  assert.equal(execution.buildDir, compile.buildDir);
+  assert.equal(execution.workspaceDir.startsWith(scratch), true);
+  assert.equal(path.dirname(execution.buildDir), testCache.root);
+  assert.equal(execution.logDir, path.dirname(execution.workspaceDir));
+  assert.equal(fs.existsSync(execution.logDir), false, "run directory is removed afterwards");
+  assert.equal(fs.existsSync(execution.buildDir), true, "the build is kept");
 });
 
 test("a full queue rejects the run without touching history", async () => {
@@ -544,6 +851,7 @@ test("a full queue rejects the run without touching history", async () => {
     limits: busy,
     queue,
     workDir: scratch,
+    buildCache: testCache,
   });
 
   release();
@@ -564,6 +872,7 @@ test("a queued run announces its position, then runs", async () => {
     limits: one,
     queue,
     workDir: scratch,
+    buildCache: testCache,
   });
 
   await new Promise((resolve) => setTimeout(resolve, 20));
@@ -596,6 +905,571 @@ test("run history keeps a shortened copy of large output", async () => {
   assert.match(stored?.stdout ?? "", /truncated for history/);
 });
 
+// --- stopping ------------------------------------------------------------------
+
+/**
+ * Like `fakeExecutor`, except that the given step runs until it is stopped
+ * and then comes back as a killed program with what it printed so far.
+ */
+function stoppableExecutor(
+  blockOn: "compile" | "run",
+  seen: ExecRequest[] = [],
+  onStart: () => void = () => {}
+): Executor {
+  const base = fakeExecutor({}, seen);
+
+  return {
+    ...base,
+    exec: async (req) => {
+      if (req.step !== blockOn) return base.exec(req);
+
+      seen.push(req);
+      onStart();
+      await new Promise<void>((resolve) => {
+        if (req.signal?.aborted) resolve();
+        req.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+
+      return {
+        stdout: "partial\n",
+        stderr: "",
+        exitCode: null,
+        signal: "SIGKILL",
+        verdict: "runtime_error",
+        wallTimeMs: 1500,
+        outputTruncated: false,
+        stopped: true,
+      };
+    },
+  };
+}
+
+test("a stopped program says who stopped it, keeps its output so far, and is in the history", async () => {
+  const room = cppRoom();
+  const stop = new AbortController();
+  let started: () => void = () => {};
+  const running = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const executor = stoppableExecutor("run", [], () => started());
+  const pending = runCodeInRoom(room, "Alice", () => {}, deps(executor), stop.signal);
+
+  await running;
+  stop.abort({ stoppedBy: "Bob" });
+
+  const result = await pending;
+
+  assert.equal(result.status, "runtime_error", "the frozen list of statuses has no stopped");
+  assert.equal(result.stopped, true);
+  assert.equal(result.timedOut, false);
+  assert.equal(result.stdout, "partial\n");
+  assert.match(
+    result.output,
+    /^\[Stopped by Bob\]\nThe program was stopped after 1\.5 seconds\.\n\n\[Input mode: Console\]\n\nstdout:\npartial\n/
+  );
+  assert.equal(room.runHistory.length, 1);
+  assert.equal(room.runHistory[0].status, "runtime_error");
+  assert.equal(room.runHistory[0].stopped, true);
+});
+
+test("a run stopped while it waits for a runner never starts and leaves no history", async () => {
+  const room = cppRoom();
+  const seen: ExecRequest[] = [];
+  const one = { ...limits, maxConcurrent: 1, queueMax: 4 };
+  const queue = createRunQueue(one);
+  const release = await queue.acquire();
+  const stop = new AbortController();
+  const progress: RunResultMessage[] = [];
+  const pending = runCodeInRoom(
+    room,
+    "Alice",
+    (message) => progress.push(message),
+    { executor: fakeExecutor({}, seen), limits: one, queue, workDir: scratch, buildCache: testCache },
+    stop.signal
+  );
+
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(progress.map((message) => message.status), ["queued"]);
+
+  stop.abort({ stoppedBy: "Alice" });
+
+  const result = await pending;
+
+  assert.equal(result.status, "rejected");
+  assert.equal(result.stopped, true);
+  assert.equal(
+    result.output,
+    "[Stopped by Alice]\nThe run was stopped while it waited for a free runner.\n"
+  );
+  assert.deepEqual(seen, [], "nothing was compiled or run");
+  assert.equal(room.runHistory.length, 0);
+  assert.equal(queue.waiting, 0, "it left the line");
+
+  release();
+  assert.equal(queue.active, 0);
+});
+
+test("a compile that is stopped is reported as stopped and never kept", async () => {
+  const room = cppRoom();
+  const stop = new AbortController();
+  let started: () => void = () => {};
+  const compiling = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const buildCache = createBuildCache({ root: path.join(scratch, "stopped-compile-cache") });
+  const pending = runCodeInRoom(
+    room,
+    "Alice",
+    () => {},
+    deps(stoppableExecutor("compile", [], () => started()), limits, buildCache),
+    stop.signal
+  );
+
+  await compiling;
+  stop.abort({ roomEmptied: true });
+
+  const result = await pending;
+
+  assert.equal(result.status, "runtime_error");
+  assert.equal(result.stopped, true);
+  assert.equal(result.stderr, "");
+  assert.equal(
+    result.output,
+    "[Stopped because everyone left the room]\nThe run was stopped while the program was compiling.\n"
+  );
+
+  // The next run compiles from scratch.
+  const seen: ExecRequest[] = [];
+
+  await run(room, fakeExecutor({}, seen), buildCache);
+  assert.deepEqual(steps(seen), ["compile", "run"]);
+  buildCache.clear();
+});
+
+// --- compile cache ------------------------------------------------------------
+
+const cachedLine = /\[Compile skipped: code unchanged since the last build\]/;
+
+const headerRoom = (overrides: Partial<Room> = {}) =>
+  roomWith(
+    [
+      { path: "A/main.cpp", content: '#include <bits/stdc++.h>\n#include "x.h"\nint main(){}\n' },
+      { path: "A/x.h", content: "const int X = 1;\n" },
+    ],
+    "A/main.cpp",
+    overrides
+  );
+
+test("an unchanged source is compiled once and run twice", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const executor = fakeExecutor({ run: { stdout: "7\n" } }, seen);
+
+  const first = await run(room, executor);
+  const second = await run(room, executor);
+
+  assert.deepEqual(steps(seen), ["compile", "run", "run"]);
+  assert.equal(seen[2].buildDir, seen[1].buildDir, "the kept build is mounted as it is");
+  assert.equal(first.result.compileCached, false);
+  assert.doesNotMatch(first.result.output, cachedLine);
+  assert.equal(second.result.compileCached, true);
+  assert.equal(second.result.status, "ok");
+  assert.match(second.result.output, cachedLine);
+  assert.match(second.result.output, /stdout:\n7\n/);
+  assert.deepEqual(
+    room.runHistory.map((record) => record.compileCached),
+    [false, true]
+  );
+});
+
+test("editing the input does not recompile, in console or file mode", async () => {
+  for (const stdinMode of ["console", "file"] as const) {
+    const seen: ExecRequest[] = [];
+    const room = cppRoom();
+    const executor = fakeExecutor({}, seen);
+
+    room.stdinMode = stdinMode;
+    edit(room, "A/input.in", "1\n");
+    room.consoleInput = "1\n";
+    await run(room, executor);
+
+    edit(room, "A/input.in", "2\n");
+    room.consoleInput = "2\n";
+    // A new data file is not something a compile could read.
+    edit(room, "A/2.in", "3\n");
+    await run(room, executor);
+
+    assert.deepEqual(steps(seen), ["compile", "run", "run"], stdinMode);
+    assert.equal(seen[2].stdin, "2\n");
+  }
+});
+
+test("editing an included header, adding a header, or another source recompiles", async () => {
+  const seen: ExecRequest[] = [];
+  const room = headerRoom();
+  const executor = fakeExecutor({}, seen);
+  const compiled = async (): Promise<boolean> => {
+    const before = seen.length;
+
+    await run(room, executor);
+    return seen[before].step === "compile";
+  };
+
+  assert.equal(await compiled(), true);
+  assert.equal(await compiled(), false);
+
+  edit(room, "A/x.h", "const int X = 2;\n");
+  assert.equal(await compiled(), true, "an included header changed");
+  assert.equal(await compiled(), false);
+
+  // Not included now, but a new header could shadow an include.
+  edit(room, "A/y.h", "\n");
+  assert.equal(await compiled(), true, "a header was added");
+  assert.equal(await compiled(), false);
+
+  room.files = room.files.filter((file) => file.path !== "A/y.h");
+  assert.equal(await compiled(), true, "a header was removed");
+
+  // The same code under another path is another build, kept beside the first.
+  edit(room, "B/main.cpp", room.files[0].content);
+  edit(room, "B/x.h", "const int X = 2;\n");
+  assert.equal(await compiled(), true, "sources were added");
+  room.activeFilePath = "B/main.cpp";
+  assert.equal(await compiled(), true, "another source");
+  room.activeFilePath = "A/main.cpp";
+  assert.equal(await compiled(), false, "back to the first source");
+});
+
+test("a different compile command recompiles; per-run directories do not", async () => {
+  const seen: ExecRequest[] = [];
+  const room = headerRoom();
+
+  await run(room, fakeExecutor({}, seen));
+  // Unsandboxed, g++ comes from PATH, so the command differs.
+  await run(room, fakeExecutor({}, seen, { unsandboxed: true }));
+  // There every job's workspace has a new host path, which is not a change.
+  await run(room, fakeExecutor({}, seen, { unsandboxed: true }));
+
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run"]);
+  assert.notEqual(seen[3].workspaceDir, seen[4].workspaceDir);
+  assert.equal(seen[4].argv[0], path.join(seen[3].buildDir, "program"));
+});
+
+async function withPchDir<T>(dir: string, body: () => Promise<T>): Promise<T> {
+  const previous = process.env.ICPC_PCH_DIR;
+
+  process.env.ICPC_PCH_DIR = dir;
+
+  try {
+    return await body();
+  } finally {
+    if (previous === undefined) {
+      delete process.env.ICPC_PCH_DIR;
+    } else {
+      process.env.ICPC_PCH_DIR = previous;
+    }
+  }
+}
+
+test("a precompiled header that appears changes the flags, so the build is not reused", async () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-appears-"));
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const executor = fakeExecutor({}, seen);
+
+  await withPchDir(dir, async () => {
+    await run(room, executor);
+    fs.mkdirSync(path.join(dir, "cpp17-release", "bits"), { recursive: true });
+    fs.writeFileSync(path.join(dir, "cpp17-release", "bits", "stdc++.h.gch"), "");
+    await run(room, executor);
+    await run(room, executor);
+  });
+
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run"]);
+  assert.equal(seen[0].argv.includes("-Winvalid-pch"), false);
+  assert.equal(seen[2].argv.includes("-Winvalid-pch"), true);
+});
+
+test("a build that read the copy of bits/stdc++.h beside the precompiled one is kept", async () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-fallback-"));
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  // What GCC lists when it cannot use the precompiled header.
+  const executor = fakeExecutor({}, seen, {
+    dependencyFile: `/build/program: /box/A/main.cpp ${dir}/cpp17-release/bits/stdc++.h\n`,
+  });
+
+  await withPchDir(dir, async () => {
+    await run(room, executor);
+    await run(room, executor);
+  });
+
+  assert.deepEqual(steps(seen), ["compile", "run", "run"]);
+});
+
+test("a failed compile is not kept", async () => {
+  const seen: ExecRequest[] = [];
+  const cache = createBuildCache({ root: path.join(scratch, "failed-cache") });
+  const room = cppRoom();
+  const executor = fakeExecutor({ compile: { verdict: "runtime_error", exitCode: 1 } }, seen);
+
+  const first = await run(room, executor, cache);
+  await run(room, executor, cache);
+
+  assert.equal(first.result.status, "compile_error");
+  assert.equal(first.result.compileCached, false);
+  assert.deepEqual(steps(seen), ["compile", "compile"]);
+  assert.equal(cache.entryCount, 0);
+  assert.deepEqual(fs.readdirSync(cache.root), [], "the failed build directories are deleted");
+});
+
+test("a dependency file that cannot be parsed, or a file outside the workspace, disables the cache", async () => {
+  const cases: Array<[string, boolean]> = [
+    ["not a make rule\n", false],
+    ["/build/program: /box/A/main.cpp\n/box/A/main.cpp:\n", false],
+    ["/build/program: /box/A/main.cpp /etc/hostname\n", false],
+    ["/build/program: /box/A/missing.h\n", false],
+    // System headers cannot change while the server runs.
+    ["/build/program: /box/A/main.cpp \\\n /usr/include/stdio.h\n", true],
+  ];
+
+  for (const [dependencyFile, kept] of cases) {
+    const seen: ExecRequest[] = [];
+    const room = cppRoom();
+    const executor = fakeExecutor({}, seen, { dependencyFile });
+
+    await run(room, executor);
+    await run(room, executor);
+
+    assert.deepEqual(
+      steps(seen),
+      kept ? ["compile", "run", "run"] : ["compile", "run", "compile", "run"],
+      dependencyFile
+    );
+
+    if (!kept) {
+      assert.equal(fs.existsSync(seen[1].buildDir), false, "an unkept build is deleted");
+    }
+  }
+});
+
+test("Java builds are reused until any Java source changes", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith(
+    [
+      { path: "Main.java", content: "class Main {}" },
+      { path: "Helper.java", content: "class Helper {}" },
+    ],
+    "Main.java"
+  );
+  const executor = fakeExecutor({}, seen);
+
+  await run(room, executor);
+  edit(room, "notes.txt", "not code");
+  const cached = await run(room, executor);
+  edit(room, "Helper.java", "class Helper { int x; }");
+  await run(room, executor);
+
+  assert.deepEqual(steps(seen), ["compile", "run", "run", "compile", "run"]);
+  assert.equal(cached.result.compileCached, true);
+  assert.deepEqual(seen[2].argv.slice(-3), ["-cp", "/build", "Main"]);
+});
+
+test("Python has no compile step to cache", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith([{ path: "a.py", content: "print(1)" }], "a.py");
+  const executor = fakeExecutor({}, seen);
+
+  const { result } = await run(room, executor);
+  await run(room, executor);
+
+  assert.deepEqual(steps(seen), ["run", "run"]);
+  assert.equal(result.compileCached, undefined);
+  assert.doesNotMatch(result.output, cachedLine);
+});
+
+test("dropping a room deletes its kept builds", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const executor = fakeExecutor({}, seen);
+
+  await run(room, executor);
+  assert.equal(fs.existsSync(seen[1].buildDir), true);
+
+  testCache.dropRoom(room);
+  assert.equal(fs.existsSync(seen[1].buildDir), false);
+
+  await run(room, executor);
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run"]);
+});
+
+test("builds are never shared between rooms", async () => {
+  const seen: ExecRequest[] = [];
+  const executor = fakeExecutor({}, seen);
+
+  await run(cppRoom(), executor);
+  await run(cppRoom(), executor);
+
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run"]);
+});
+
+test("buildProgram hands back a program to run as often as needed", async () => {
+  const workspaceDir = fs.mkdtempSync(path.join(scratch, "ws-"));
+  const job = fs.mkdtempSync(path.join(scratch, "job-"));
+  const files = [{ path: "main.cpp", content: "int main(){}" }];
+  const cache = createBuildCache({ root: path.join(scratch, "program-cache") });
+  const room = {};
+
+  fs.writeFileSync(path.join(workspaceDir, "main.cpp"), files[0].content);
+
+  const request = {
+    executor: fakeExecutor({}),
+    limits,
+    language: "cpp" as const,
+    sourcePath: "main.cpp",
+    files,
+    workspaceDir,
+    jobDir: job,
+    cache: { store: cache, room },
+  };
+  const first = await buildProgram(request);
+  const second = await buildProgram(request);
+
+  assert.equal(first.ok && first.program.compile, "compiled");
+  assert.equal(second.ok && second.program.compile, "cached");
+  assert.ok(first.ok && second.ok);
+  assert.deepEqual(second.program.run.argv, ["/build/program"]);
+
+  // While a program is in use, dropping the room keeps its directory.
+  cache.dropRoom(room);
+  assert.equal(fs.existsSync(second.program.buildDir), true);
+  first.program.release();
+  second.program.release();
+  second.program.release();
+  assert.equal(fs.existsSync(second.program.buildDir), false);
+});
+
+test("dependency files are parsed as GCC writes them", () => {
+  assert.deepEqual(
+    parseDependencyFile(
+      "/build/program: /box/A/main.cpp \\\n /box/A/x.h \\\n /box/A/sub\\ dir/y\\#1$$z.h \\\n /box/A/../inc/z.h\n"
+    ),
+    ["/box/A/main.cpp", "/box/A/x.h", "/box/A/sub dir/y#1$z.h", "/box/A/../inc/z.h"]
+  );
+  assert.deepEqual(parseDependencyFile("/build/program: /box/a.c\r\n\r\n"), ["/box/a.c"]);
+
+  for (const unreadable of [
+    "",
+    "/build/program:\n",
+    "/build/program /box/a.c\n",
+    "/build/program: /box/a$b.h\n",
+    "/build/program: /box/a\\b.h\n",
+    "/build/program: /box/a.c # comment\n",
+    "/build/program: /box/a.c\n/box/a.c:\n",
+  ]) {
+    assert.equal(parseDependencyFile(unreadable), null, JSON.stringify(unreadable));
+  }
+});
+
+test("only names a compile could pick up count as C and C++ files", () => {
+  for (const name of ["A/x.h", "A/X.HPP", "main.cpp", "a.c", "lib/t.tcc", "A/vector"]) {
+    assert.equal(isCFamilyPath(name), true, name);
+  }
+
+  for (const name of ["A/2.in", "A/1.ans", "notes.txt", "Main.java", "a.py"]) {
+    assert.equal(isCFamilyPath(name), false, name);
+  }
+});
+
+function keptBuild(files: FileItem[]): KeptBuild {
+  return {
+    inputs: {
+      hashes: new Map(files.map((file) => [file.path, hashContent(file.content)])),
+      watches: isCFamilyPath,
+      watchedPaths: watchedPaths(files, isCFamilyPath),
+    },
+    javaClassName: "",
+  };
+}
+
+function buildDirOf(cache: BuildCache, bytes: number): string {
+  const dir = cache.createDir();
+
+  fs.writeFileSync(path.join(dir, "program"), Buffer.alloc(bytes));
+  return dir;
+}
+
+test("the cache keeps a few builds per room and a bounded total size", () => {
+  const cache = createBuildCache({
+    root: path.join(scratch, "capped-cache"),
+    maxEntriesPerRoom: 2,
+    maxBytes: 1000,
+  });
+  const files = [{ path: "a.cpp", content: "int main(){}" }];
+  const roomA = {};
+  const roomB = {};
+  const keep = (room: object, key: string, bytes: number) => {
+    const lease = cache.store(room, key, buildDirOf(cache, bytes), keptBuild(files));
+
+    lease?.release();
+    return lease;
+  };
+
+  const a1 = keep(roomA, "a1", 100);
+  keep(roomA, "a2", 100);
+  keep(roomA, "a3", 100);
+
+  assert.equal(cache.lookup(roomA, "a1", files), null, "the room's oldest build made way");
+  assert.equal(fs.existsSync(a1?.dir || ""), false);
+  assert.equal(cache.lookup(roomB, "a2", files), null, "another room sees nothing");
+
+  const a2 = cache.lookup(roomA, "a2", files);
+
+  assert.ok(a2, "still kept");
+  // a2 is older than a3 now, but in use: the size cap must remove a3 instead.
+  keep(roomB, "b1", 850);
+  assert.equal(cache.lookup(roomA, "a3", files), null);
+  assert.equal(fs.existsSync(a2.dir), true);
+  a2.release();
+  assert.equal(cache.totalBytes, 950);
+
+  assert.equal(keep(roomB, "huge", 1001), null, "larger than the whole cache");
+  assert.equal(cache.totalBytes, 950, "and nothing was removed for it");
+});
+
+test("a kept build is checked against the current files", () => {
+  const cache = createBuildCache({ root: path.join(scratch, "checked-cache") });
+  const room = {};
+  const files = [
+    { path: "main.cpp", content: "#include \"x.h\"" },
+    { path: "x.h", content: "int x;" },
+  ];
+
+  cache.store(room, "k", buildDirOf(cache, 10), keptBuild(files))?.release();
+
+  const hit = cache.lookup(room, "k", [...files, { path: "1.in", content: "5" }]);
+
+  assert.ok(hit);
+  hit.release();
+  assert.equal(cache.lookup(room, "k", [files[0], { path: "x.h", content: "int y;" }]), null);
+  assert.equal(cache.entryCount, 0, "a stale build is removed when found");
+  assert.equal(fs.existsSync(hit.dir), false);
+});
+
+test("startup removes builds of servers that are gone, not of running ones", () => {
+  const base = fs.mkdtempSync(path.join(scratch, "cache-base-"));
+  const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+  const live = String(process.ppid);
+
+  for (const name of [String(process.pid), String(exited), live, "junk"]) {
+    fs.mkdirSync(path.join(base, name, "build-1"), { recursive: true });
+  }
+
+  sweepBuildCacheBase(base);
+
+  assert.deepEqual(fs.readdirSync(base), [live]);
+});
+
 // --- direct executor with real processes ------------------------------------------
 
 const direct = new DirectExecutor();
@@ -611,7 +1485,9 @@ function directRequest(code: string, overrides: Partial<ExecRequest> = {}): Exec
     argv: [python, file],
     cwd: runDir,
     limits: { ...limits.run, cpuMs: 1000, wallMs: 1000 },
-    runDir,
+    workspaceDir: runDir,
+    buildDir: runDir,
+    logDir: runDir,
     ...overrides,
   };
 }
@@ -644,13 +1520,61 @@ test("a program that ignores a large stdin does not crash the server", { skip: !
   assert.match(result.stdout, /done/);
 });
 
+test("direct executor stops a sleeping program and its children within a second", { skip: !hasPython }, async () => {
+  const request = directRequest(
+    [
+      "import subprocess, sys, time",
+      // A child that would keep the output pipe open if it outlived the stop.
+      "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])",
+      "print('started', flush=True)",
+      "open('ready', 'w').close()",
+      "time.sleep(30)",
+    ].join("\n"),
+    { limits: { ...limits.run, cpuMs: 30_000, wallMs: 30_000 } }
+  );
+  const stop = new AbortController();
+  const pending = direct.exec({ ...request, signal: stop.signal });
+  const ready = path.join(request.cwd, "ready");
+
+  for (let waited = 0; !fs.existsSync(ready); waited += 20) {
+    assert.ok(waited < 15_000, "the program started");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+
+  const stoppedAt = Date.now();
+
+  stop.abort();
+
+  const result = await pending;
+
+  assert.ok(Date.now() - stoppedAt < 1000, `stopped after ${Date.now() - stoppedAt} ms`);
+  assert.equal(result.stopped, true);
+  assert.equal(result.verdict, "runtime_error");
+  assert.equal(result.stdout, "started\n", "what it printed before the stop is kept");
+});
+
+test("direct executor starts nothing for a request that is already stopped", { skip: !hasPython }, async () => {
+  const request = directRequest("open('ran', 'w').close()\n");
+  const stop = new AbortController();
+
+  stop.abort();
+
+  const result = await direct.exec({ ...request, signal: stop.signal });
+
+  assert.equal(result.stopped, true);
+  assert.equal(result.wallTimeMs, 0);
+  assert.equal(fs.existsSync(path.join(request.cwd, "ran")), false);
+});
+
 test("direct executor reports a missing command as a system error", async () => {
   const result = await direct.exec({
     step: "compile",
     argv: ["definitely-not-a-real-compiler-xyz"],
     cwd: scratch,
     limits: limits.compile,
-    runDir: scratch,
+    workspaceDir: scratch,
+    buildDir: scratch,
+    logDir: scratch,
   });
 
   assert.equal(result.verdict, "system_error");
@@ -674,3 +1598,54 @@ test("a real run writes output files back but never the compiled binary", { skip
   assert.equal(room.files.find((f) => f.path === "A/answer.out")?.content, "99\n");
   assert.deepEqual(room.files.map((f) => f.path).sort(), ["A/answer.out", "A/main.cpp"]);
 });
+
+test(
+  "a precompiled bits/stdc++.h is built with the compile's flags, and compiles use it",
+  { skip: !hasCommand("g++") || process.platform === "win32", timeout: 180_000 },
+  async () => {
+    const dir = fs.mkdtempSync(path.join(scratch, "real-pch-"));
+    const source =
+      "#include <bits/stdc++.h>\nint main() { long long a, b; std::cin >> a >> b; std::cout << a + b << '\\n'; }\n";
+
+    try {
+      const gch = buildPrecompiledHeader(dir);
+
+      assert.equal(gch, path.join(dir, "cpp17-release", "bits", "stdc++.h.gch"));
+
+      await withPchDir(dir, async () => {
+        const ws = fs.mkdtempSync(path.join(scratch, "pch-ws-"));
+        const command = compileCommand({
+          ...context({ sandboxed: false, join: path.join }),
+          sourcePath: path.join(ws, "main.cpp"),
+          buildDir: ws,
+          pchDir: findPrecompiledHeader(CPP_PROFILE),
+        });
+        const [compiler, ...args] = command?.argv || [];
+
+        fs.writeFileSync(path.join(ws, "main.cpp"), source);
+
+        // -H lists the headers a compile reads; "!" marks a precompiled one it used.
+        const compiled = spawnSync(compiler, [...args, "-H"], { encoding: "utf8" });
+
+        assert.equal(compiled.status, 0, compiled.stderr);
+        assert.equal(
+          compiled.stderr.split("\n").includes(`! ${gch}`),
+          true,
+          compiled.stderr.slice(0, 2000)
+        );
+
+        // Through the runner, and the build is still kept.
+        const room = roomWith([{ path: "main.cpp", content: source }], "main.cpp", {
+          consoleInput: "2 5\n",
+        });
+        const first = await run(room, direct);
+        const second = await run(room, direct);
+
+        assert.equal(first.result.stdout.trim(), "7", first.result.output);
+        assert.equal(second.result.compileCached, true, second.result.output);
+      });
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+);

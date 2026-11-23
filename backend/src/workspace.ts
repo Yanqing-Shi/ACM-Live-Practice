@@ -122,7 +122,7 @@ function decodeUtf8(buffer: Buffer): string | null {
 }
 
 /** Read a regular file without ever following a symlink at the final step. */
-function readRegularFile(fullPath: string, maxBytes: number): Buffer | null {
+export function readRegularFile(fullPath: string, maxBytes: number): Buffer | null {
   let fd: number | null = null;
 
   try {

@@ -12,6 +12,7 @@ import { createRateLimiter, type RateLimiter } from "./rateLimit";
 import { broadcastRoomStateMessage } from "./roomBroadcast";
 import { registerRoomHttpRoutes } from "./roomHttpRoutes";
 import { registerRoomWebSocket } from "./roomWebSocket";
+import type { RunnerDeps } from "./runJob";
 import { getDefaultExecutor } from "./sandbox";
 import type { Room } from "./types";
 
@@ -42,6 +43,11 @@ export type IcpcServerOptions = {
   pointLimiter?: RateLimiter;
   heartbeatMs?: number;
   log?: (message: string) => void;
+  /**
+   * How submitted code runs: executor, limits, queue, scratch directory and
+   * compile cache. Each defaults to the process-wide one; tests inject fakes.
+   */
+  runner?: RunnerDeps;
 };
 
 export type IcpcServer = {
@@ -164,7 +170,7 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
     capabilities: offeredCapabilities(options.idleHandoverMs ?? ROOM_LIMITS.idleHandoverMs),
     describeExecutor: () => {
       try {
-        const executor = getDefaultExecutor();
+        const executor = options.runner?.executor || getDefaultExecutor();
         return { mode: executor.mode, sandboxed: executor.sandboxed, ok: true };
       } catch (error) {
         return {
@@ -211,6 +217,7 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
     pointLimiter: options.pointLimiter,
     heartbeatMs: options.heartbeatMs,
     log,
+    runner: options.runner,
   }).roomChanged;
 
   purge();

@@ -1,4 +1,5 @@
 import { getDefaultExecutor } from "./sandbox";
+import { getDefaultBuildCache } from "./sandbox/buildCache";
 import { createIcpcServer } from "./server";
 
 const PORT = Number(process.env.PORT || 3001);
@@ -17,6 +18,9 @@ try {
     `[RUNNER] mode=${executor.mode} sandboxed=${executor.sandboxed}` +
       (executor.sandboxed ? "" : " (development only: no isolation)")
   );
+
+  // Created now so that builds left by an earlier server are removed at startup.
+  console.log(`[RUNNER] compile cache in ${getDefaultBuildCache().root}`);
 } catch (error) {
   console.error(
     "[STARTUP FAILED]",

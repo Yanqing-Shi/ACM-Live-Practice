@@ -34,6 +34,7 @@ import type {
   RoomStateMessage,
   RunDetails,
   RunRecord,
+  RunSummary,
 } from "./types";
 
 /** A connected member of `room` with a seat; a coach when `role` says so. */
@@ -630,6 +631,107 @@ test("restored and loaded run histories give every run its own id", () => {
   } finally {
     deleteRoomFromDisk(roomId);
   }
+});
+
+test("compileCached and stopped survive saving and snapshot import; malformed values are dropped", () => {
+  const roomId = uniqueRoomId("compile-cached");
+  const room = createDefaultRoom();
+  const malformed = { ...createRunRecord({ id: "run-2" }), compileCached: "yes", stopped: 1 };
+
+  recordRun(room, createRunRecord({ compileCached: true, stopped: true }));
+  room.runHistory.push(malformed as unknown as RunSummary);
+  // The way to stop the room's job exists only while it runs.
+  room.runStop = new AbortController();
+
+  try {
+    saveRoomToDisk(roomId, room);
+
+    const saved = fs.readFileSync(roomFilePath(roomId), "utf8");
+    const loaded = loadRoomFromDisk(roomId) as Room;
+
+    assert.equal(saved.includes("runStop"), false);
+    assert.equal(loaded.runHistory[0].compileCached, true);
+    assert.equal(loaded.runHistory[0].stopped, true);
+    assert.equal("compileCached" in loaded.runHistory[1], false);
+    assert.equal("stopped" in loaded.runHistory[1], false);
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
+
+  const restored = createDefaultRoom();
+
+  restoreRoomFromSnapshot(restored, {
+    files: [],
+    runHistory: JSON.parse(JSON.stringify(room.runHistory)),
+  });
+  assert.equal(restored.runHistory[0].compileCached, true);
+  assert.equal(restored.runHistory[0].stopped, true);
+  assert.equal("compileCached" in restored.runHistory[1], false);
+  assert.equal("stopped" in restored.runHistory[1], false);
+});
+
+test("a test run's history entry keeps its kind and summary; the live results are not saved", () => {
+  const roomId = uniqueRoomId("test-run");
+  const room = createDefaultRoom();
+  const malformed = { ...createRunRecord({ id: "run-2" }), kind: "fuzz", summary: 3 };
+
+  recordRun(room, createRunRecord({ kind: "tests", summary: "3/4 passed" }));
+  room.runHistory.push(malformed as unknown as RunSummary);
+  recordRun(room, createRunRecord({ id: "run-3", kind: "stress", summary: "difference at seed 42" }));
+  room.testRun = {
+    id: "tests_1",
+    runner: "Alice",
+    solutionPath: "src/main.py",
+    startedAt: "2026-05-15T00:00:00.000Z",
+    state: "finished",
+    passed: 0,
+    total: 0,
+    cases: [],
+  };
+  room.stressRun = {
+    id: "stress_1",
+    runner: "Alice",
+    solutionPath: "src/main.py",
+    generatorPath: "src/gen.py",
+    brutePath: "src/brute.py",
+    startedAt: "2026-05-15T00:00:00.000Z",
+    outcome: "no_difference",
+    seed: 1,
+    iterations: 10,
+    elapsedMs: 1000,
+    budgetMs: 1000,
+  };
+
+  try {
+    saveRoomToDisk(roomId, room);
+
+    const saved = fs.readFileSync(roomFilePath(roomId), "utf8");
+    const loaded = loadRoomFromDisk(roomId) as Room;
+
+    assert.equal(saved.includes("tests_1"), false, "test results stay in memory");
+    assert.equal(saved.includes("stress_1"), false, "so do stress tests");
+    assert.equal(loaded.testRun, undefined);
+    assert.equal(loaded.stressRun, undefined);
+    assert.equal(loaded.runHistory[0].kind, "tests");
+    assert.equal(loaded.runHistory[0].summary, "3/4 passed");
+    assert.equal("kind" in loaded.runHistory[1], false);
+    assert.equal("summary" in loaded.runHistory[1], false);
+    assert.equal(loaded.runHistory[2].kind, "stress");
+    assert.equal(loaded.runHistory[2].summary, "difference at seed 42");
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
+
+  const restored = createDefaultRoom();
+
+  restoreRoomFromSnapshot(restored, {
+    files: [],
+    runHistory: JSON.parse(JSON.stringify(room.runHistory)),
+  });
+  assert.equal(restored.runHistory[0].kind, "tests");
+  assert.equal(restored.runHistory[0].summary, "3/4 passed");
+  assert.equal("kind" in restored.runHistory[1], false);
+  assert.equal(restored.runHistory[2].kind, "stress");
 });
 
 test("a persisted room saves and loads its state", () => {

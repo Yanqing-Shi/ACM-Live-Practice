@@ -502,6 +502,157 @@ export async function run(): Promise<void> {
     assert.match(report, /run\.py +Alice +finished/);
     step("Show Review opens a report of keyboard time and runs");
 
+    // --- Sample tests --------------------------------------------------------------------------
+    await fs.writeFile(at("T/sol.py"), text("print(sum(map(int, input().split())))\n"));
+    await fs.writeFile(at("T/1.in"), text("1 2\n"));
+    await fs.writeFile(at("T/1.ans"), text("3\n"));
+    await fs.writeFile(at("T/2.in"), text("2 2\n"));
+    // Wrong on purpose: the solution prints 4.
+    await fs.writeFile(at("T/2.ans"), text("5\n"));
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("T/sol.py")));
+    await until("the room to switch to the solution", () => client.state?.activeFilePath === "T/sol.py");
+    assert.equal(client.can("tests"), true, "the server runs tests");
+    await vscode.commands.executeCommand("icpcLive.runTests");
+
+    const items = await until(
+      "the Tests view to show the results",
+      () => {
+        const view = api.testViewItems();
+
+        return view[0]?.label === "1 of 2 passed" ? view : undefined;
+      },
+      30_000
+    );
+
+    assert.deepEqual(
+      items.map((item) => [item.label, item.description.split(" · ")[0]]),
+      [
+        ["1 of 2 passed", "T/sol.py"],
+        ["Test 1", "accepted"],
+        ["Test 2", "wrong answer"],
+      ]
+    );
+
+    // Bob's client predates tests: it gets the summary, not each test.
+    const summary = await until("the teammate to get the summary", () =>
+      bob.messages.find(
+        (message): message is RunResultMessage =>
+          message.type === "run_result" && message.kind === "tests" && message.status === "ok"
+      )
+    );
+
+    assert.match(summary.output, /1 of 2 passed/);
+    assert.equal(bob.messages.some((message) => message.type === "test_case_result"), false);
+
+    // Clicking the failing test compares the expected and the actual output.
+    const failing = items[2];
+
+    assert.ok(failing.kind === "test");
+    await vscode.commands.executeCommand("icpcLive.showTestResult", failing.runId, failing.index);
+
+    const diff = await until("the comparison to open", () => {
+      const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+
+      return input instanceof vscode.TabInputTextDiff ? input : undefined;
+    });
+
+    assert.equal(diff.original.toString(), at("T/2.ans").toString());
+    assert.equal(diff.modified.scheme, "icpc-test-output");
+    assert.equal((await vscode.workspace.openTextDocument(diff.modified)).getText(), "4\n");
+    step("Run Tests runs every sample test; the Tests view shows each verdict and opens a comparison");
+
+    // --- Stop ----------------------------------------------------------------------------------
+    await fs.writeFile(at("loop.py"), text("while True:\n    pass\n"));
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("loop.py")));
+    await until("the room to switch to the endless program", () => client.state?.activeFilePath === "loop.py");
+    assert.equal(client.can("stop"), true, "the server can stop a run");
+
+    const seenBefore = bob.messages.length;
+
+    await vscode.commands.executeCommand("icpcLive.runCode");
+    await until("the program to be running", () => client.state?.running === true);
+    // Long enough for Python to start, well within the time limit.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await vscode.commands.executeCommand("icpcLive.stopRun");
+
+    const stopped = await until(
+      "the stopped run's result",
+      () =>
+        bob.messages
+          .slice(seenBefore)
+          .find(
+            (message): message is RunResultMessage =>
+              message.type === "run_result" && message.status !== "running" && message.status !== "queued"
+          ),
+      15_000
+    );
+
+    assert.equal(stopped.stopped, true, stopped.output);
+    assert.match(stopped.output, /^\[Stopped by Alice\]/);
+    await until("the room to show that nothing runs", () => client.state?.running === false);
+    // This window announced "runs", so its room updates list summaries.
+    assert.equal(client.state?.runs?.at(-1)?.stopped, true);
+    step("Stop Run ends an endless program; the teammate sees that it was stopped");
+
+    // --- Stress test ---------------------------------------------------------------------------
+    // The generator prints its seed modulo 7; the solution is wrong from 3 on.
+    await fs.writeFile(at("S/gen.py"), text("import sys\nprint(int(sys.argv[1]) % 7)\n"));
+    await fs.writeFile(at("S/brute.py"), text("print(int(input()) * 2)\n"));
+    await fs.writeFile(at("S/sol.py"), text("n = int(input())\nprint(n * 2 if n < 3 else n * 2 + 1)\n"));
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("S/sol.py")));
+    await until("the room to switch to the solution", () => client.state?.activeFilePath === "S/sol.py");
+    assert.equal(client.can("stress"), true, "the server runs stress tests");
+
+    const beforeStress = bob.messages.length;
+
+    await vscode.commands.executeCommand("icpcLive.stressTest");
+
+    const found = await until(
+      "the stress test to end",
+      () => {
+        const run = client.stressRun;
+
+        return run && run.solutionPath === "S/sol.py" && run.outcome !== "running" ? run : undefined;
+      },
+      30_000
+    );
+
+    assert.equal(found.outcome, "difference", found.detail);
+    assert.deepEqual([found.generatorPath, found.brutePath], ["S/gen.py", "S/brute.py"]);
+    assert.deepEqual(found.savedPaths, ["S/stress.in", "S/stress.ans", "S/stress.out"]);
+    await until("the teammate to see the saved case", () => bob.content("S/stress.in") !== undefined);
+
+    const seedInput = Number(bob.content("S/stress.in"));
+
+    assert.ok(seedInput >= 3, `the saved input ${seedInput} is one the solution gets wrong`);
+    assert.equal(bob.content("S/stress.ans"), `${seedInput * 2}\n`);
+
+    // Bob's client predates stress tests: it gets the summary only.
+    const stressSummary = await until("the teammate to get the summary", () =>
+      bob.messages
+        .slice(beforeStress)
+        .find(
+          (message): message is RunResultMessage =>
+            message.type === "run_result" && message.kind === "stress" && message.status === "ok"
+        )
+    );
+
+    assert.match(stressSummary.output, /^\[Stress test by Alice: the outputs differ on seed \d+\]/);
+    assert.equal(bob.messages.some((message) => message.type === "stress_progress"), false);
+
+    await vscode.commands.executeCommand("icpcLive.showStressCase");
+
+    const stressDiff = await until("the stress case comparison to open", () => {
+      const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+
+      return input instanceof vscode.TabInputTextDiff && input.original.toString() === at("S/stress.ans").toString()
+        ? input
+        : undefined;
+    });
+
+    assert.equal(stressDiff.modified.toString(), at("S/stress.out").toString());
+    step("Stress Test finds the failing input, saves it next to the solution and opens a comparison");
+
     // --- Giving control without being asked ----------------------------------------------
     assert.equal(client.can("handoff"), true, "the server can hand control over directly");
 

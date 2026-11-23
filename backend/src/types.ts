@@ -9,6 +9,8 @@ import type {
   RunSource,
   RunSummary,
   StdinMode,
+  StressRun,
+  TestRun,
 } from "./protocol";
 
 export * from "./protocol";
@@ -101,6 +103,15 @@ export type Room = {
   controllerCursor?: SharedCursor;
   /** Runtime only: run details not saved yet, and recently read ones. */
   runDetails?: RunDetailsMemory;
+  /**
+   * Runtime only: stops the room's current job, set for as long as
+   * `runInProgress` is. Aborted with a `StopReason` (see `runJob.ts`).
+   */
+  runStop?: AbortController;
+  /** Runtime only: the latest test run, for members who join after it. */
+  testRun?: TestRun;
+  /** Runtime only: the latest stress test, for members who join after it. */
+  stressRun?: StressRun;
 };
 
 /** A member's cursor in one file, as `cursor_updated` carries it. */

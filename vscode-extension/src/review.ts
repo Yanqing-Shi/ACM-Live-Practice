@@ -110,7 +110,8 @@ export function formatReviewReport(
   for (const run of review.runs) {
     lines.push(
       `  ${pad(time(run.startedAt), 7)}${pad(run.filePath, fileWidth)}${pad(run.runner, runnerWidth)}${pad(
-        STATUS_WORDS[run.status] ?? run.status,
+        // A stopped run keeps an existing status for older clients.
+        run.stopped ? "stopped" : (STATUS_WORDS[run.status] ?? run.status),
         15
       )}${run.cpuTimeMs !== undefined ? `${run.cpuTimeMs} ms` : ""}`.trimEnd()
     );

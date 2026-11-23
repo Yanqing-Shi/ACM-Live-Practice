@@ -160,6 +160,11 @@ textarea {
   color: #fff;
 }
 
+.button.danger:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+}
+
 .button.small {
   padding: 3px 10px;
   font-size: 13px;
@@ -658,8 +663,17 @@ select {
   min-width: 0;
   min-height: 0;
   display: grid;
-  grid-template-rows: minmax(0, 1fr) 240px;
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 8px;
+}
+
+.bottom-panel {
+  height: 240px;
+}
+
+/* Test results need room for a side-by-side comparison. */
+.bottom-panel.expanded {
+  height: min(400px, 55vh);
 }
 
 .panel {
@@ -1212,6 +1226,251 @@ select {
   white-space: nowrap;
 }
 
+.history-kind {
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* --- stress tests ----------------------------------------------------------- */
+
+.stress-tab {
+  display: flex;
+  flex-direction: column;
+}
+
+.stress-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+  font-size: 13px;
+}
+
+.stress-progress {
+  font-variant-numeric: tabular-nums;
+}
+
+.stress-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+  max-width: 420px;
+}
+
+.stress-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+
+.stress-detail {
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stress-warning {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.stress-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.stress-programs {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 4px 0 0;
+}
+
+.stress-programs dt {
+  color: var(--muted);
+}
+
+.stress-programs dd {
+  margin: 0;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.stress-numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--mono);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+/* --- sample tests ----------------------------------------------------------- */
+
+.tests-tab {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tests-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 6px;
+  font-size: 13px;
+  flex: none;
+  min-width: 0;
+}
+
+.tests-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tests-note {
+  padding: 0 12px 6px;
+  color: var(--muted);
+  font-size: 13px;
+  flex: none;
+}
+
+.tests-tab .console-output {
+  overflow: auto;
+}
+
+.tests-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(220px, 340px) minmax(0, 1fr);
+  border-top: 1px solid var(--border);
+}
+
+.tests-list {
+  overflow: auto;
+  border-right: 1px solid var(--border);
+}
+
+.test-row {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 52px 56px;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-size: 13px;
+}
+
+.tests-list.no-memory .test-row {
+  grid-template-columns: minmax(0, 1fr) auto 52px;
+}
+
+.test-row:hover {
+  background: var(--surface-2);
+}
+
+.test-row.selected {
+  background: var(--accent-soft);
+}
+
+.test-name {
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.test-stat {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.test-pending {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.test-pending .spinner {
+  margin: 0 4px 0 0;
+}
+
+.test-details {
+  min-width: 0;
+  overflow: auto;
+  padding: 8px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.test-verdict-line {
+  font-size: 13px;
+}
+
+.test-block h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.test-diff-titles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.output-diff {
+  height: 180px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.test-text {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 160px;
+  overflow: auto;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 12px/1.45 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* --- contest clock --------------------------------------------------------- */
 
 .clock {
@@ -1534,7 +1793,26 @@ select {
   }
 
   .center {
-    grid-template-rows: 60vh 260px;
+    grid-template-rows: 60vh auto;
+  }
+
+  .bottom-panel {
+    height: 260px;
+  }
+
+  .bottom-panel.expanded {
+    height: 440px;
+  }
+
+  .tests-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+
+  .tests-list {
+    max-height: 120px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
   }
 
   .clock-popover {

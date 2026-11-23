@@ -8,6 +8,7 @@ import type {
   Executor,
   ExecutorPaths,
 } from "./executor";
+import { stoppedBeforeStart, supervise } from "./supervise";
 
 // NOTE: this executor has unit tests for its pure parts (argument building,
 // verdict classification, cgroup stat parsing) but has not yet been run
@@ -26,18 +27,18 @@ const BOX_DIR = "/box";
 const BUILD_DIR = "/build";
 const NSJAIL_SETUP_FAILURE_EXIT_CODE = 255;
 
-/** Translate a host path under the run directory into the jail's view. */
-function hostRunDirs(runDir: string): { ws: string; build: string } {
-  return { ws: path.join(runDir, "ws"), build: path.join(runDir, "build") };
-}
-
+/**
+ * @param cgroupDir the parent cgroup created for this execution
+ * @param logPath nsjail's log for this execution only, so that error lines of
+ *   an earlier execution are never mistaken for this one's
+ */
 export function buildNsjailArgs(
   options: NsjailOptions,
   request: ExecRequest,
-  cgroupDir: string
+  cgroupDir: string,
+  logPath: string
 ): string[] {
   const { limits } = request;
-  const host = hostRunDirs(request.runDir);
   const isCompile = request.step === "compile";
   const args = [
     "--config",
@@ -46,7 +47,7 @@ export function buildNsjailArgs(
     options.seccompPolicyPath,
     // nsjail logs to stderr by default, which would mix into program output.
     "--log",
-    path.join(request.runDir, `nsjail-${request.step}.log`),
+    logPath,
     "--quiet",
     "--time_limit",
     String(Math.ceil(limits.wallMs / 1000) + 1),
@@ -78,11 +79,12 @@ export function buildNsjailArgs(
     "--cgroup_cpu_ms_per_sec",
     "1000",
     // Compiling may read the sources but only write build output; running may
-    // write the workspace but can never alter the program it is running.
+    // write the workspace but can never alter the program it is running,
+    // which may be a cached build that later runs reuse.
     isCompile ? "--bindmount_ro" : "--bindmount",
-    `${host.ws}:${BOX_DIR}`,
+    `${request.workspaceDir}:${BOX_DIR}`,
     isCompile ? "--bindmount" : "--bindmount_ro",
-    `${host.build}:${BUILD_DIR}`,
+    `${request.buildDir}:${BUILD_DIR}`,
     "--cwd",
     request.cwd,
   ];
@@ -117,6 +119,8 @@ export type ClassifyInput = {
   signal: string | null;
   wallTimedOut: boolean;
   outputTruncated: boolean;
+  /** The server killed the step because it was stopped. */
+  stopped?: boolean;
   oomKills: number;
   cpuTimeMs: number | undefined;
   cpuLimitMs: number;
@@ -136,11 +140,14 @@ export function classify(input: ClassifyInput): ExecVerdict {
     input.exitCode === NSJAIL_SETUP_FAILURE_EXIT_CODE &&
     input.nsjailReportedError &&
     !input.wallTimedOut &&
-    !input.outputTruncated
+    !input.outputTruncated &&
+    !input.stopped
   ) {
     return "system_error";
   }
 
+  // Killed on request: how it died says nothing about the program.
+  if (input.stopped) return "runtime_error";
   if (input.outputTruncated) return "output_limit";
   if (input.oomKills > 0) return "memory_limit";
 
@@ -162,6 +169,13 @@ function readFileIfPresent(filePath: string): string {
   } catch {
     return "";
   }
+}
+
+function readAndRemove(filePath: string): string {
+  const content = readFileIfPresent(filePath);
+
+  fs.rmSync(filePath, { force: true });
+  return content;
 }
 
 function removeCgroup(cgroupDir: string): void {
@@ -194,6 +208,7 @@ export class NsjailExecutor implements Executor {
 
   constructor(private readonly options: NsjailOptions) {}
 
+  /** Inside the jail the two directories are always mounted at the same places. */
   paths(): ExecutorPaths {
     return { ws: BOX_DIR, build: BUILD_DIR };
   }
@@ -216,12 +231,13 @@ export class NsjailExecutor implements Executor {
     }
   }
 
-  exec(request: ExecRequest): Promise<ExecResult> {
+  async exec(request: ExecRequest): Promise<ExecResult> {
+    if (request.signal?.aborted) return stoppedBeforeStart();
+
     const startedAt = Date.now();
-    const cgroupDir = path.join(
-      this.options.cgroupRoot,
-      `run-${process.pid}-${Date.now()}-${this.sequence++}`
-    );
+    const id = `${process.pid}-${Date.now()}-${this.sequence++}`;
+    const cgroupDir = path.join(this.options.cgroupRoot, `run-${id}`);
+    const logPath = path.join(request.logDir, `nsjail-${id}-${request.step}.log`);
 
     try {
       // Our own parent cgroup per step: nsjail deletes the child it creates,
@@ -234,7 +250,7 @@ export class NsjailExecutor implements Executor {
       );
     } catch (error) {
       removeCgroup(cgroupDir);
-      return Promise.resolve({
+      return {
         stdout: "",
         stderr: "",
         exitCode: null,
@@ -245,128 +261,83 @@ export class NsjailExecutor implements Executor {
         systemError: `Could not prepare the sandbox cgroup: ${
           error instanceof Error ? error.message : String(error)
         }`,
-      });
+      };
     }
 
-    return new Promise((resolve) => {
-      const child = spawn(
-        this.options.nsjailPath,
-        buildNsjailArgs(this.options, request, cgroupDir),
-        { shell: false, env: {} }
-      );
-      const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
-      const sizes = { stdout: 0, stderr: 0 };
-      let finished = false;
-      let wallTimedOut = false;
-      let outputTruncated = false;
-
-      const stop = (): void => {
+    const child = spawn(
+      this.options.nsjailPath,
+      buildNsjailArgs(this.options, request, cgroupDir, logPath),
+      { shell: false, env: {} }
+    );
+    const exit = await supervise(child, {
+      // cgroup.kill reaches every process of the jail, including ones a fork
+      // bomb is still creating; nsjail itself runs outside it.
+      kill: () => {
         killCgroup(cgroupDir);
         child.kill("SIGKILL");
-      };
-
-      const timer = setTimeout(() => {
-        if (finished) return;
-
-        wallTimedOut = true;
-        stop();
-      }, request.limits.wallMs);
-
-      const collect = (stream: "stdout" | "stderr", chunk: Buffer): void => {
-        const room = request.limits.outputBytes - sizes[stream];
-
-        if (room <= 0) return;
-
-        if (chunk.length > room) {
-          chunks[stream].push(chunk.subarray(0, room));
-          sizes[stream] += room;
-          outputTruncated = true;
-          stop();
-          return;
-        }
-
-        chunks[stream].push(chunk);
-        sizes[stream] += chunk.length;
-      };
-
-      const finish = (
-        exitCode: number | null,
-        signal: string | null,
-        spawnError?: string
-      ): void => {
-        if (finished) return;
-
-        finished = true;
-        clearTimeout(timer);
-        // Nothing of this run may outlive it, whatever way it ended.
-        killCgroup(cgroupDir);
-
-        const memoryEvents = parseCgroupKeyValues(
-          readFileIfPresent(path.join(cgroupDir, "memory.events"))
-        );
-        const cpuStat = parseCgroupKeyValues(
-          readFileIfPresent(path.join(cgroupDir, "cpu.stat"))
-        );
-        const memoryPeak = Number(
-          readFileIfPresent(path.join(cgroupDir, "memory.peak")).trim()
-        );
-        const cpuTimeMs =
-          cpuStat.usage_usec !== undefined
-            ? Math.round(cpuStat.usage_usec / 1000)
-            : undefined;
-        const nsjailLog = readFileIfPresent(
-          path.join(request.runDir, `nsjail-${request.step}.log`)
-        );
-
-        removeCgroup(cgroupDir);
-
-        const verdict = classify({
-          spawnError,
-          exitCode,
-          signal,
-          wallTimedOut,
-          outputTruncated,
-          oomKills: memoryEvents.oom_kill || 0,
-          cpuTimeMs,
-          cpuLimitMs: request.limits.cpuMs,
-          nsjailReportedError: /\[(E|F)\]/.test(nsjailLog),
-        });
-
-        resolve({
-          stdout: Buffer.concat(chunks.stdout).toString("utf8"),
-          stderr: Buffer.concat(chunks.stderr).toString("utf8"),
-          exitCode,
-          signal,
-          verdict,
-          wallTimeMs: Date.now() - startedAt,
-          cpuTimeMs,
-          memoryKb:
-            Number.isFinite(memoryPeak) && memoryPeak > 0
-              ? Math.round(memoryPeak / 1024)
-              : undefined,
-          outputTruncated,
-          systemError:
-            verdict === "system_error"
-              ? spawnError || nsjailLog.trim().slice(-2000) || "The sandbox failed to start"
-              : undefined,
-        });
-      };
-
-      child.stdout.on("data", (chunk: Buffer) => collect("stdout", chunk));
-      child.stderr.on("data", (chunk: Buffer) => collect("stderr", chunk));
-      child.on("error", (error) => {
-        finish(null, null, `Failed to start nsjail: ${error.message}`);
-      });
-      child.on("close", (code, signal) => {
-        finish(code, signal);
-      });
-      child.stdin.on("error", () => {});
-
-      if (request.stdin) {
-        child.stdin.write(request.stdin);
-      }
-
-      child.stdin.end();
+      },
+      timeoutMs: request.limits.wallMs,
+      outputBytes: request.limits.outputBytes,
+      stdin: request.stdin,
+      signal: request.signal,
+      startedAt,
     });
+    const spawnError = exit.spawnError
+      ? `Failed to start nsjail: ${exit.spawnError.message}`
+      : undefined;
+
+    // Nothing of this run may outlive it, whatever way it ended.
+    killCgroup(cgroupDir);
+
+    const memoryEvents = parseCgroupKeyValues(
+      readFileIfPresent(path.join(cgroupDir, "memory.events"))
+    );
+    const cpuStat = parseCgroupKeyValues(
+      readFileIfPresent(path.join(cgroupDir, "cpu.stat"))
+    );
+    const memoryPeak = Number(
+      readFileIfPresent(path.join(cgroupDir, "memory.peak")).trim()
+    );
+    const cpuTimeMs =
+      cpuStat.usage_usec !== undefined
+        ? Math.round(cpuStat.usage_usec / 1000)
+        : undefined;
+    // Removed once read, so a job that runs many steps leaves no trail.
+    const nsjailLog = readAndRemove(logPath);
+
+    removeCgroup(cgroupDir);
+
+    const verdict = classify({
+      spawnError,
+      exitCode: exit.exitCode,
+      signal: exit.signal,
+      wallTimedOut: exit.timedOut,
+      outputTruncated: exit.outputTruncated,
+      stopped: exit.stopped,
+      oomKills: memoryEvents.oom_kill || 0,
+      cpuTimeMs,
+      cpuLimitMs: request.limits.cpuMs,
+      nsjailReportedError: /\[(E|F)\]/.test(nsjailLog),
+    });
+
+    return {
+      stdout: exit.stdout,
+      stderr: exit.stderr,
+      exitCode: exit.exitCode,
+      signal: exit.signal,
+      verdict,
+      wallTimeMs: exit.wallTimeMs,
+      cpuTimeMs,
+      memoryKb:
+        Number.isFinite(memoryPeak) && memoryPeak > 0
+          ? Math.round(memoryPeak / 1024)
+          : undefined,
+      outputTruncated: exit.outputTruncated,
+      ...(exit.stopped && verdict !== "system_error" ? { stopped: true } : {}),
+      systemError:
+        verdict === "system_error"
+          ? spawnError || nsjailLog.trim().slice(-2000) || "The sandbox failed to start"
+          : undefined,
+    };
   }
 }

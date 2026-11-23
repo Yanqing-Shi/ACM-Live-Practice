@@ -55,6 +55,11 @@ export type ContestState = {
  *   `GET /rooms/:roomId/runs/:runId`.
  * - "restore": the server accepts `restore_run_file`.
  * - "review": the server answers `GET /rooms/:roomId/review` (`RoomReview`).
+ * - "tests": sample tests as files (`run_tests`, `test_case_result`,
+ *   `room_state.testRun`).
+ * - "stop": stopping the room's run (`stop_run`; `stopped` on results).
+ * - "stress": stress testing (`stress_start`, `stress_progress`,
+ *   `room_state.stressRun`).
  *
  * `GET /health` lists the same features as `caps`, so a client can find out
  * before joining, for example whether to offer joining as a coach.
@@ -67,7 +72,10 @@ export type Capability =
   | "presence"
   | "runs"
   | "restore"
-  | "review";
+  | "review"
+  | "tests"
+  | "stop"
+  | "stress";
 
 /**
  * A seat's role, when it is not a team member's. A coach watches: never
@@ -208,6 +216,48 @@ export type RunCodeMessage = {
   activeFileContent?: string;
 };
 
+/**
+ * Run the solution against every sample test next to it: each `<name>.in`
+ * in its folder is a test, and `<name>.ans` there its expected output.
+ * Capability `tests`.
+ */
+export type RunTestsMessage = {
+  type: "run_tests";
+  /** The solution; the room's active file switches to it first, as with `run_code`. */
+  activeFilePath?: string;
+};
+
+/**
+ * Stop the room's run, test run or other job, whether it is running or still
+ * waiting for a runner. Its result says so with `stopped`. Ignored when
+ * nothing is running. Capability `stop`.
+ */
+export type StopRunMessage = {
+  type: "stop_run";
+};
+
+/**
+ * Look for an input on which the solution and a brute-force solution
+ * disagree. The server runs the generator with a seed as its first argument,
+ * feeds what it prints to both programs and compares their outputs, again
+ * and again with the next seed, until they differ, a program fails, the time
+ * budget is spent or the run is stopped. Each program runs in its own
+ * folder. Capability `stress`.
+ */
+export type StressStartMessage = {
+  type: "stress_start";
+  /** The room's active file when omitted; it becomes the active file. */
+  solutionPath?: string;
+  /** `gen.*` next to the solution when omitted (any language that runs). */
+  generatorPath?: string;
+  /** `brute.*` next to the solution when omitted. */
+  brutePath?: string;
+  /** The first seed, an integer; a random one when omitted. */
+  seed?: number;
+  /** How long to look, in ms: 10 s when omitted, at most the server's maximum. */
+  budgetMs?: number;
+};
+
 export type UpdateConsoleInputMessage = {
   type: "update_console_input";
   consoleInput: string;
@@ -295,6 +345,9 @@ export type ClientMessage =
   | UpdateFileMessage
   | SwitchFileMessage
   | RunCodeMessage
+  | RunTestsMessage
+  | StopRunMessage
+  | StressStartMessage
   | CreateFileMessage
   | CreateFolderMessage
   | RenameItemMessage
@@ -326,6 +379,12 @@ export type RunStatus =
   | "rejected"
   | "system_error";
 
+/**
+ * What kind of job a result or history entry belongs to: "tests" for a run
+ * of the sample tests, "stress" for a stress test; absent for an ordinary run.
+ */
+export type RunKind = "tests" | "stress";
+
 export type RunRecord = {
   id: string;
   runner: string;
@@ -345,6 +404,189 @@ export type RunRecord = {
   wallTimeMs?: number;
   memoryKb?: number;
   outputTruncated?: boolean;
+  /**
+   * True when the compile was skipped because the room's previous build of
+   * the same code was reused; false when it compiled. Absent for languages
+   * without a compile step and from older servers.
+   */
+  compileCached?: boolean;
+  /** Absent for an ordinary run; see `RunKind`. */
+  kind?: RunKind;
+  /**
+   * For a test run, how many tests passed, such as "3/4 passed"; for a
+   * stress test, what it found, such as "difference at seed 42".
+   */
+  summary?: string;
+  /**
+   * True when the run was stopped before it ended by itself (Stop, or
+   * everyone left the room). The status is then "runtime_error", or
+   * "rejected" when it was stopped before it started.
+   */
+  stopped?: boolean;
+};
+
+// ---------------------------------------------------------------------------
+// Sample tests (capability `tests`)
+// ---------------------------------------------------------------------------
+
+/**
+ * The outcome of one test. "accepted" and "wrong_answer" compare the output
+ * with the `.ans` file; "no_answer" means the program finished normally but
+ * there is no `.ans` file to compare with; "not_run" means the run ended
+ * before this test finished, for example after a sandbox failure or a stop.
+ */
+export type TestVerdict =
+  | "accepted"
+  | "wrong_answer"
+  | "no_answer"
+  | "runtime_error"
+  | "time_limit"
+  | "memory_limit"
+  | "output_limit"
+  | "not_run";
+
+/** Where the program's output first parts from the expected output. */
+export type TestDifference = {
+  /**
+   * "different": a token differs. "missing": the output ends where the
+   * answer goes on. "extra": the output goes on after the answer ends.
+   */
+  kind: "different" | "missing" | "extra";
+  /**
+   * 1-based line in the program's output: of the differing or extra token,
+   * or of the last token printed when output is missing (1 if none).
+   */
+  line: number;
+  /** The same place in the `.ans` file, as a 1-based line. */
+  expectedLine: number;
+  /** The answer's token there; absent for extra output. Long tokens are shortened. */
+  expected?: string;
+  /** The program's token there; absent when output is missing. */
+  actual?: string;
+};
+
+export type TestCaseResult = {
+  /** The test's name: its input file's name without `.in`, such as "1". */
+  name: string;
+  inputPath: string;
+  /** The expected output's path, when the `.ans` file exists. */
+  answerPath?: string;
+  verdict: TestVerdict;
+  /** Accepted only after ignoring letter case or a numeric difference up to 1e-6. */
+  approximate?: boolean;
+  cpuTimeMs?: number;
+  wallTimeMs?: number;
+  memoryKb?: number;
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  /** Set with "wrong_answer". */
+  firstDifference?: TestDifference;
+};
+
+export type TestRunState =
+  | "running"
+  /** The run is over; with `stopped`, it was stopped before the last test. */
+  | "finished"
+  | "compile_error"
+  | "system_error"
+  /** The server was too busy to start it, or it was stopped before it started. */
+  | "rejected";
+
+/**
+ * The room's latest test run, kept in memory only. Outputs here are
+ * shortened (stdout to about 2 KiB, stderr to about 1 KiB) because the room
+ * state is sent often; `test_case_result` carries them in full.
+ */
+export type TestRun = {
+  id: string;
+  runner: string;
+  solutionPath: string;
+  startedAt: string;
+  finishedAt?: string;
+  state: TestRunState;
+  /** The compiler's output, with "compile_error". */
+  compileOutput?: string;
+  /**
+   * Why the run failed, was refused or was stopped, with "system_error",
+   * "rejected" and `stopped`.
+   */
+  message?: string;
+  /**
+   * True when the run was stopped (capability `stop`): the tests it did not
+   * finish are "not_run". The state is "finished", or "rejected" when it was
+   * stopped before it started.
+   */
+  stopped?: boolean;
+  /** Tests accepted so far. */
+  passed: number;
+  /** Tests this run covers. */
+  total: number;
+  /** Tests in the folder beyond the limit that were left out. */
+  omitted?: number;
+  /** As in `RunRecord`. */
+  compileCached?: boolean;
+  /**
+   * In test order, as far as the run got; every test once it has ended
+   * (tests it did not get to are "not_run").
+   */
+  cases: TestCaseResult[];
+};
+
+// ---------------------------------------------------------------------------
+// Stress testing (capability `stress`)
+// ---------------------------------------------------------------------------
+
+/**
+ * How a stress test went. "difference": the outputs differed. The program
+ * outcomes say which program failed (crashed or hit a limit) on the seed:
+ * the solution's failure is a finding like a difference, the generator's and
+ * the brute force's are not. "no_difference": the time budget ran out first.
+ * "rejected": the server was too busy to start it. "system_error": the
+ * sandbox failed.
+ */
+export type StressOutcome =
+  | "running"
+  | "no_difference"
+  | "difference"
+  | "solution_failed"
+  | "generator_failed"
+  | "brute_failed"
+  | "compile_error"
+  | "stopped"
+  | "rejected"
+  | "system_error";
+
+/** The room's latest stress test, kept in memory only. */
+export type StressRun = {
+  id: string;
+  runner: string;
+  /** The three programs, as used. */
+  solutionPath: string;
+  generatorPath: string;
+  brutePath: string;
+  startedAt: string;
+  finishedAt?: string;
+  outcome: StressOutcome;
+  /** The first seed; iteration n gets seed + n. */
+  seed: number;
+  /** Iterations so far: each ran the generator, then both programs, and compared. */
+  iterations: number;
+  /** Time spent on iterations so far, without waiting for a runner or compiling. */
+  elapsedMs: number;
+  budgetMs: number;
+  /** The seed of the iteration that found the difference or failed. */
+  failingSeed?: number;
+  /**
+   * Where the failing case was saved, next to the solution: `stress.in` (the
+   * input), `stress.ans` (the brute force's output) and `stress.out` (the
+   * solution's output). Together the first two are a sample test.
+   */
+  savedPaths?: string[];
+  /** One or two sentences: the difference, how a program failed, why nothing was saved. */
+  detail?: string;
+  /** Something that looks wrong, such as a generator that ignores its seed. */
+  warning?: string;
 };
 
 /**
@@ -489,6 +731,10 @@ export type RoomStateMessage = {
    * contents here are behind its own and must not replace them.
    */
   ackSeq?: number;
+  /** The latest test run since the room was loaded. Capability `tests`. */
+  testRun?: TestRun;
+  /** The latest stress test since the room was loaded. Capability `stress`. */
+  stressRun?: StressRun;
 };
 
 /** Sent to everyone except the editor after an `update_file`. */
@@ -585,6 +831,43 @@ export type RunResultMessage = {
   wallTimeMs?: number;
   memoryKb?: number;
   outputTruncated?: boolean;
+  /** As in `RunRecord`. */
+  compileCached?: boolean;
+  /**
+   * "tests" or "stress" on every result of such a job, including its
+   * progress (see `RunKind`). Its `output` then summarises the job for
+   * clients without the feature.
+   */
+  kind?: RunKind;
+  /** As in `RunRecord`; the output then starts with "[Stopped by <name>]". */
+  stopped?: boolean;
+};
+
+/**
+ * One test of a test run has finished. Sent, in test order, only to
+ * connections that announced capability `tests`, with stdout and stderr up
+ * to the run output limit.
+ */
+export type TestCaseResultMessage = {
+  type: "test_case_result";
+  /** `TestRun.id`. */
+  runId: string;
+  /** 0-based position of this test in the run. */
+  index: number;
+  total: number;
+  case: TestCaseResult;
+};
+
+/**
+ * How far the room's stress test has got, a few times a second while it
+ * runs. Sent only to connections that announced capability `stress`.
+ */
+export type StressProgressMessage = {
+  type: "stress_progress";
+  /** `StressRun.id`. */
+  runId: string;
+  iterations: number;
+  elapsedMs: number;
 };
 
 export type ServerMessage =
@@ -596,4 +879,6 @@ export type ServerMessage =
   | RunResultMessage
   | ControlCountdownMessage
   | CursorUpdatedMessage
-  | PointedMessage;
+  | PointedMessage
+  | TestCaseResultMessage
+  | StressProgressMessage;

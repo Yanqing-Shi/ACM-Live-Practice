@@ -120,3 +120,24 @@ test("without the server feature, or without control, nothing can be given", () 
   assert.equal(observer.some((run) => run.startsWith("give:")), false);
   assert.equal(observer.includes("icpcLive.requestControl"), true);
 });
+
+test("the controller can stop a run, run tests and stress test where the server can", () => {
+  const all: Capability[] = ["tests", "stop", "stress"];
+
+  assert.deepEqual(runs(roomMenuItems(state({ running: true }), viewer("Ada", all))).slice(0, 4), [
+    "icpcLive.stopRun",
+    "icpcLive.runCode",
+    "icpcLive.runTests",
+    "icpcLive.stressTest",
+  ]);
+  // Stop only while something runs; nothing the server cannot do.
+  assert.equal(runs(roomMenuItems(state(), viewer("Ada", all))).includes("icpcLive.stopRun"), false);
+  assert.deepEqual(
+    runs(roomMenuItems(state({ running: true }), viewer("Ada"))).filter((run) =>
+      ["icpcLive.stopRun", "icpcLive.runTests", "icpcLive.stressTest"].includes(run)
+    ),
+    []
+  );
+  // Only the controller runs anything.
+  assert.equal(runs(roomMenuItems(state({ running: true }), viewer("Grace", all))).includes("icpcLive.stopRun"), false);
+});

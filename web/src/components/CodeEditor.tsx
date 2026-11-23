@@ -1,5 +1,4 @@
 import * as monaco from "monaco-editor";
-import EditorWorker from "monaco-editor/editor/editor.worker?worker";
 import { useEffect, useRef } from "react";
 import type { EditorPrefs } from "../lib/editorPrefs";
 import {
@@ -12,15 +11,7 @@ import {
 } from "../lib/presence";
 import { minimalEdit } from "../lib/textDiff";
 import type { CursorSelection } from "../protocol";
-
-// Only syntax colouring is used, which needs just the base editor worker.
-self.MonacoEnvironment = {
-  getWorker: () => new EditorWorker(),
-};
-
-function prefersDark(): boolean {
-  return window.matchMedia("(prefers-color-scheme: dark)").matches;
-}
+import { currentTheme, followColorScheme } from "./monacoSetup";
 
 /** Tab size belongs to each model (file), not to the editor. */
 function indentOptions(tabSize: number): monaco.editor.ITextModelUpdateOptions {
@@ -62,6 +53,7 @@ type Props = {
   prefs: EditorPrefs;
   onChange: (path: string, content: string) => void;
   onRun: () => void;
+  onRunTests: () => void;
   /** Vim keys could not be loaded; the editor carries on without them. */
   onVimError: (message: string) => void;
   /** The controller's cursor in this file, drawn for everyone else. */
@@ -197,6 +189,7 @@ export default function CodeEditor({
   prefs,
   onChange,
   onRun,
+  onRunTests,
   onVimError,
   remoteCursor = null,
   pointers,
@@ -226,6 +219,7 @@ export default function CodeEditor({
   const latest = useRef({
     onChange,
     onRun,
+    onRunTests,
     onVimError,
     readOnly,
     tabSize,
@@ -238,6 +232,7 @@ export default function CodeEditor({
   latest.current = {
     onChange,
     onRun,
+    onRunTests,
     onVimError,
     readOnly,
     tabSize,
@@ -253,7 +248,7 @@ export default function CodeEditor({
 
     const editor = monaco.editor.create(host, {
       model: null,
-      theme: prefersDark() ? "vs-dark" : "vs",
+      theme: currentTheme(),
       automaticLayout: true,
       minimap: { enabled: false },
       // The member's tab size applies as chosen, instead of being guessed
@@ -345,20 +340,20 @@ export default function CodeEditor({
     editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       latest.current.onRun();
     });
+    // Takes the place of Monaco's "insert line above" in this editor.
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => {
+      latest.current.onRunTests();
+    });
 
-    const scheme = window.matchMedia("(prefers-color-scheme: dark)");
-    const onSchemeChange = () => monaco.editor.setTheme(scheme.matches ? "vs-dark" : "vs");
-
-    scheme.addEventListener("change", onSchemeChange);
-
+    const stopFollowing = followColorScheme();
     const modelMap = models.current;
 
     return () => {
-      scheme.removeEventListener("change", onSchemeChange);
       host.removeEventListener("wheel", markInput, { capture: true });
       host.removeEventListener("keydown", markInput, true);
       host.removeEventListener("pointerdown", onPointerDown, true);
       window.removeEventListener("pointerup", onPointerUp, true);
+      stopFollowing();
       changeListener.dispose();
       selectionListener.dispose();
       mouseDownListener.dispose();

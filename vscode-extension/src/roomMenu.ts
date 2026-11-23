@@ -31,7 +31,27 @@ export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): Room
   const items: RoomMenuItem[] = [];
 
   if (me.isController) {
+    if (state.running && me.can("stop")) {
+      items.push({ label: "$(debug-stop) Stop the run", run: "icpcLive.stopRun" });
+    }
+
     items.push({ label: "$(play) Run the open file", description: "Ctrl+Enter", run: "icpcLive.runCode" });
+
+    if (me.can("tests")) {
+      items.push({
+        label: "$(beaker) Run the tests next to the open file",
+        description: "Ctrl+Shift+Enter",
+        run: "icpcLive.runTests",
+      });
+    }
+
+    if (me.can("stress")) {
+      items.push({
+        label: "$(zap) Stress test the open file",
+        description: "with gen.* and brute.* next to it",
+        run: "icpcLive.stressTest",
+      });
+    }
 
     for (const name of state.controlRequests) {
       items.push({ label: `$(check) Give control to ${name}`, run: `approve:${name}` });

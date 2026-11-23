@@ -24,6 +24,9 @@ In the room window:
 | Ask for control | Click **Request Control** in the **ICPC Live** section under the file tree, the key button in the Explorer's folder header, or the **Request Control** button at the top right of a read-only editor. If the teammate with control stays idle, control passes to you by itself; the time left is shown next to the section's title. |
 | Give control away | Answer the notification, or use the buttons on the request in the **ICPC Live** section under the file tree. To give it to someone who has not asked, click the key button next to their name in the **Members** view. While someone is asking, doing nothing for a while also gives it to them (a minute by default); typing, running code or **Decline** keeps it. |
 | Run the open file | `Ctrl+Enter`, the ▶ button in the editor title, or **ICPC Live: Run File**. Output appears in the **ICPC Live** output panel. |
+| Stop a run | While something runs, the ▶ button in the editor title becomes a stop button: click it, or use **ICPC Live: Stop Run**. It stops the program or the test run for the whole room, whoever started it. Needs control. |
+| Run the sample tests | Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests. Then `Ctrl+Shift+Enter`, **Run Tests** in the editor title's Run menu, or **ICPC Live: Run Tests**. The **Tests** view in the ICPC Live side bar shows a verdict per test to everyone; click a test to compare the expected and the actual output. |
+| Stress test the solution | Put `gen.py` (or `gen.cpp`, …: prints one random input and uses its first argument as the random seed) and `brute.py` (a simple, slow solution you trust) next to the solution. Then **Stress Test** in the editor title's Run menu, or **ICPC Live: Stress Test**. The server tries seed after seed for 10 seconds; cancelling the notification stops it. A failing case is saved as `stress.in`, `stress.ans` and `stress.out` next to the solution, so Run Tests checks a fix; **ICPC Live: Compare the Stress Test Case** shows both outputs side by side. Budget and first seed can be set in the web app. |
 | Type the program's input | **ICPC Live: Edit Program Input** opens it as a tab beside the code. |
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
@@ -118,11 +121,13 @@ The Release workflow (`.github/workflows/release.yml`) checks that the tag is `v
 | `src/views.ts` | Side-bar views and status bar. |
 | `src/companion.ts` | Reads what Competitive Companion sends and plans the `1.in` and `1.ans` files. No VS Code dependency. |
 | `src/companionListener.ts` | The HTTP listener on `127.0.0.1` that Competitive Companion sends problems to. No VS Code dependency. |
+| `src/testResults.ts` | Sample test results: merging the server's messages, and the lines of the Tests view. No VS Code dependency. |
+| `src/stressResults.ts` | Stress tests: finding `gen.*` and `brute.*`, merging progress, the texts shown. No VS Code dependency. |
 | `src/protocol.ts` | Copy of `backend/src/protocol.ts`; a test fails if they differ. |
 
 ## Not verified
 
-Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, cursors and pointing (what the extension knows, not how it is drawn), Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
+Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, Run Tests with the Tests view and its comparison, Stop Run, Stress Test with its comparison, cursors and pointing (what the extension knows, not how it is drawn), Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
 
 - how the teammate's cursor, selection and pointers look in the editor, and the **Show** notification;
 - the input prompts of **Join Room** and **Create Room**, the clock menu, and the room menu;

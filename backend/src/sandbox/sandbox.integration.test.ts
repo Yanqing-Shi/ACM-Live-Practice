@@ -1,11 +1,15 @@
 import assert from "assert/strict";
 import fs from "fs";
+import os from "os";
 import path from "path";
 import test from "node:test";
 import { createDefaultRoom } from "../roomActions";
 import { runCodeInRoom } from "../runner";
+import { prepareStressRun } from "../stressTest";
 import type { FileItem, Room, RunResultMessage } from "../types";
+import type { Executor } from "./executor";
 import { createExecutorFromEnv } from "./index";
+import { compileCommand, CPP_PROFILE, findPrecompiledHeader } from "./languages";
 import { loadRunnerLimits } from "./limits";
 import { createRunQueue } from "./runQueue";
 
@@ -134,6 +138,113 @@ test("sandbox: a fork bomb is contained and leaves nothing behind", options, asy
   );
 });
 
+test("sandbox: a stopped fork bomb and a stopped sleep end within a second and leave nothing behind", options, async () => {
+  assert.ok(executor);
+
+  const sandbox = executor;
+  const cgroupRoot = process.env.RUNNER_CGROUP_ROOT || "/sys/fs/cgroup/svc/runs";
+
+  for (const body of ["  while (1) fork();", "  sleep(100);"]) {
+    const stop = new AbortController();
+    let started: () => void = () => {};
+    const running = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    // Tells when the program itself, not its compile, is running.
+    const watched: Executor = {
+      mode: sandbox.mode,
+      sandboxed: sandbox.sandboxed,
+      paths: (dirs) => sandbox.paths(dirs),
+      exec: (request) => {
+        if (request.step === "run") started();
+        return sandbox.exec(request);
+      },
+    };
+    const pending = runCodeInRoom(
+      room([{ path: "main.c", content: c(body) }], "main.c"),
+      "tester",
+      () => {},
+      { executor: watched, limits, queue },
+      stop.signal
+    );
+
+    await running;
+    // Long enough for the bomb to fill its process limit.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    const stoppedAt = Date.now();
+
+    stop.abort({ stoppedBy: "tester" });
+
+    const result = await pending;
+    const took = Date.now() - stoppedAt;
+
+    assert.equal(result.stopped, true, result.output);
+    assert.equal(result.status, "runtime_error", result.output);
+    assert.match(result.output, /^\[Stopped by tester\]/);
+    assert.ok(took < 1000, `${body.trim()}: stopped after ${took} ms`);
+    assert.deepEqual(
+      fs.readdirSync(cgroupRoot).filter((name) => name.startsWith("run-")),
+      [],
+      "per-run cgroups are removed"
+    );
+  }
+});
+
+test("sandbox: stress test iterations per second (benchmark)", options, async (t) => {
+  assert.ok(executor);
+
+  // Each iteration starts three jails: generator, brute force, solution.
+  const sumOfList = "#include <stdio.h>\nint main(void) { int n, x; long s = 0; scanf(\"%d\", &n); while (n-- > 0 && scanf(\"%d\", &x) == 1) s += x; printf(\"%ld\\n\", s); return 0; }\n";
+  const sets: Array<[string, FileItem[], string]> = [
+    [
+      "C",
+      [
+        {
+          path: "gen.c",
+          content:
+            "#include <stdio.h>\n#include <stdlib.h>\nint main(int argc, char **argv) { srand(atoi(argv[1])); int n = rand() % 10 + 1; printf(\"%d\\n\", n); for (int i = 0; i < n; i++) printf(\"%d \", rand() % 100); puts(\"\"); return 0; }\n",
+        },
+        { path: "brute.c", content: sumOfList },
+        { path: "sol.c", content: sumOfList },
+      ],
+      "sol.c",
+    ],
+    [
+      "Python",
+      [
+        {
+          path: "gen.py",
+          content:
+            "import random, sys\nrandom.seed(int(sys.argv[1]))\nn = random.randint(1, 10)\nprint(n)\nprint(*[random.randint(0, 99) for _ in range(n)])\n",
+        },
+        { path: "brute.py", content: "input()\nprint(sum(map(int, input().split())))\n" },
+        { path: "sol.py", content: "input()\nprint(sum(map(int, input().split())))\n" },
+      ],
+      "sol.py",
+    ],
+  ];
+
+  for (const [language, files, solution] of sets) {
+    const target = room(files, solution);
+    const prepared = prepareStressRun(target, "tester", { seed: 1, budgetMs: 5000 }, { executor, limits, queue });
+
+    assert.ok(prepared.ok, prepared.ok ? "" : prepared.reason);
+
+    const result = await prepared.start();
+    const run = target.stressRun;
+
+    assert.equal(run?.outcome, "no_difference", result.output);
+    assert.ok((run?.iterations ?? 0) > 0, result.output);
+    t.diagnostic(
+      `${language} in the sandbox: ${run?.iterations} iterations in ${run?.elapsedMs} ms (${(
+        ((run?.iterations ?? 0) * 1000) /
+        (run?.elapsedMs || 1)
+      ).toFixed(1)} per second)`
+    );
+  }
+});
+
 test("sandbox: memory above the limit is a memory-limit verdict", options, async () => {
   const result = await runC(
     "  size_t n = 1024UL * 1024 * 1024;\n  char *p = malloc(n);\n  if (!p) return 3;\n  memset(p, 1, n);\n  printf(\"%d\\n\", p[n - 1]);"
@@ -250,6 +361,69 @@ test("sandbox: the program cannot overwrite the binary it runs from", options, a
   );
 
   assert.doesNotMatch(result.stdout, /WRITABLE/, result.output);
+});
+
+test("sandbox: a reused build is still read-only to the program", options, async () => {
+  const target = room(
+    [{ path: "main.c", content: c('  FILE *f = fopen("/build/program", "w"); puts(f ? "WRITABLE" : "read-only");') }],
+    "main.c"
+  );
+  const first = await run(target);
+  const second = await run(target);
+
+  assert.equal(first.compileCached, false, first.output);
+  assert.equal(second.compileCached, true, second.output);
+  assert.match(second.stdout, /read-only/, second.output);
+});
+
+test("sandbox: C++ compiles use the image's precompiled bits/stdc++.h", options, async () => {
+  assert.ok(executor);
+
+  const pchDir = findPrecompiledHeader(CPP_PROFILE);
+
+  assert.ok(pchDir, "the image has a precompiled header");
+
+  const job = fs.mkdtempSync(path.join(process.env.RUNNER_WORK_DIR || os.tmpdir(), "pch-check-"));
+  const workspaceDir = path.join(job, "ws");
+  const buildDir = path.join(job, "build");
+
+  fs.mkdirSync(workspaceDir);
+  fs.mkdirSync(buildDir);
+  fs.writeFileSync(path.join(workspaceDir, "main.cpp"), "#include <bits/stdc++.h>\nint main() {}\n");
+
+  try {
+    const command = compileCommand({
+      language: "cpp",
+      sourcePath: "/box/main.cpp",
+      buildDir: "/build",
+      join: path.posix.join,
+      sandboxed: true,
+      platform: "linux",
+      runMemoryMb: limits.run.memoryMb,
+      pchDir,
+    });
+
+    assert.ok(command);
+
+    // -H lists the headers read; "!" marks a precompiled one that was used.
+    const result = await executor.exec({
+      step: "compile",
+      argv: [...command.argv, "-H"],
+      cwd: "/box",
+      limits: limits.compile,
+      workspaceDir,
+      buildDir,
+      logDir: job,
+    });
+
+    assert.equal(result.verdict, "ok", result.systemError || result.stderr);
+    assert.ok(
+      result.stderr.split("\n").includes(`! ${pchDir}/bits/stdc++.h.gch`),
+      result.stderr.slice(0, 2000)
+    );
+  } finally {
+    fs.rmSync(job, { recursive: true, force: true });
+  }
 });
 
 test("sandbox: namespace and tracing syscalls are refused", options, async () => {

@@ -46,6 +46,7 @@ import type {
   RunRecord,
   RunSource,
   RunSummary,
+  StressRun,
 } from "./protocol";
 import { fetchReview, formatReviewReport, localTime, runSourcePath } from "./review";
 import { JoinError, RoomClient } from "./roomClient";
@@ -74,11 +75,32 @@ import {
   type SessionRegistry,
 } from "./sessionRegistry";
 import {
+  findStressProgram,
+  runnableFiles,
+  STRESS_HINT,
+  stressCaseFiles,
+  stressFoundCase,
+  stressOutcomeMessage,
+  stressProgressText,
+} from "./stressResults";
+import { TestOutputProvider, testOutputUri } from "./testOutputProvider";
+import {
+  describeTest,
+  hasSampleTests,
+  programFailed,
+  TEST_NAMING_HINT,
+  TEST_OUTPUT_SCHEME,
+  testResultText,
+  testViewItems,
+  type TestViewItem,
+} from "./testResults";
+import {
   ControlViewProvider,
   createStatusBar,
   MembersViewProvider,
   RoomViewProvider,
   RunHistoryViewProvider,
+  TestsViewProvider,
   type MemberNode,
 } from "./views";
 
@@ -96,6 +118,9 @@ const CAPABILITIES: Capability[] = [
   "runs",
   "restore",
   "review",
+  "tests",
+  "stop",
+  "stress",
 ];
 /** Read-only documents that commands open: a run's file, a review. */
 const VIEW_SCHEME = "icpc-live-view";
@@ -205,6 +230,8 @@ export type ExtensionApi = {
    * VS Code cannot read decorations back, so tests look here.
    */
   presence: () => PresenceSnapshot;
+  /** The lines of the Tests view, as it shows them now. */
+  testViewItems: () => TestViewItem[];
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
@@ -227,6 +254,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
 
   const roomView = new RoomViewProvider(client);
   const membersView = new MembersViewProvider(client);
+  const testsView = new TestsViewProvider(client);
   const runHistoryView = new RunHistoryViewProvider(client);
   const controlProvider = new ControlViewProvider(client);
   const controlView = vscode.window.createTreeView("icpcLive.control", {
@@ -246,6 +274,12 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("isCoach", state !== null && client.isCoach);
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
     set("locked", state?.locked === true);
+    set("testsSupported", client.can("tests"));
+    set("running", Boolean(state?.running));
+    // Run turns into Stop in the editor title while something runs.
+    set("canStop", client.canEdit && Boolean(state?.running) && client.can("stop"));
+    set("stressSupported", client.can("stress"));
+    set("stressCaseSaved", Boolean(client.stressRun && stressCaseFiles(client.stressRun)));
 
     // Which optional features this room's server has, e.g. `icpcLive.server.handoff`
     // or `icpcLive.server.presence`.
@@ -282,11 +316,17 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       new InputFileSystemProvider(client),
       { isCaseSensitive: true }
     ),
+    vscode.workspace.registerTextDocumentContentProvider(
+      TEST_OUTPUT_SCHEME,
+      new TestOutputProvider(client)
+    ),
     vscode.window.registerTreeDataProvider("icpcLive.room", roomView),
     vscode.window.registerTreeDataProvider("icpcLive.members", membersView),
+    vscode.window.registerTreeDataProvider("icpcLive.tests", testsView),
     vscode.window.registerTreeDataProvider("icpcLive.runHistory", runHistoryView),
     controlView,
     client.onDidChangeStatus(updateContext),
+    client.onDidChangeStressRun(updateContext),
     client.onDidChangeStatus(syncFileSystemAccess),
     client.onDidChangeCountdown(() => {
       updateCountdown();
@@ -334,6 +374,11 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.lockRoom", () => setRoomLock(true)),
     command("icpcLive.unlockRoom", () => setRoomLock(false)),
     command("icpcLive.runCode", runCode),
+    command("icpcLive.runTests", runTests),
+    command("icpcLive.stopRun", stopRun),
+    command("icpcLive.stressTest", stressTest),
+    command("icpcLive.showStressCase", showStressCase),
+    command("icpcLive.showTestResult", showTestResult),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
     command("icpcLive.clockMenu", clockMenu),
@@ -396,6 +441,24 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     }
   });
 
+  // Everyone watches a test run that starts, in the Tests view.
+  let shownTestRunId = "";
+
+  client.onDidChangeTestRun((run) => {
+    if (!run || run.id === shownTestRunId) return;
+
+    const firstSeen = shownTestRunId === "" && run.state !== "running";
+
+    shownTestRunId = run.id;
+
+    // A run that was already over when this window joined is not news.
+    if (firstSeen) return;
+
+    void vscode.commands
+      .executeCommand("icpcLive.tests.focus", { preserveFocus: true })
+      .then(undefined, () => undefined);
+  });
+
   client.onDidReceiveError(({ message }) => {
     void vscode.window.showErrorMessage(`ICPC Live: ${message}`);
   });
@@ -434,6 +497,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
       prompts: companionPrompts,
     },
     presence: () => client.presence.snapshot(Date.now()),
+    testViewItems: () => testViewItems(client.testRun),
   };
 }
 
@@ -1001,8 +1065,7 @@ function runCode(): void {
     );
   }
 
-  const open = roomPathOf(vscode.window.activeTextEditor?.document.uri);
-  const target = open && RUNNABLE.test(open) ? open : state.activeFilePath;
+  const target = runTarget(state);
 
   if (!target || !findFile(state, target)) {
     throw new Error("Open a file to run it.");
@@ -1202,6 +1265,285 @@ async function showReview(): Promise<vscode.TextDocument> {
   const code = formatRoomCode(state.roomId);
 
   return showViewDocument(`/ICPC Live review ${code}.txt`, formatReviewReport(review, code));
+}
+
+/** The file to run or test: the open room file when it is a program, else the active file. */
+function runTarget(state: NonNullable<RoomClient["state"]>): string {
+  const open = roomPathOf(vscode.window.activeTextEditor?.document.uri);
+
+  return open && RUNNABLE.test(open) ? open : state.activeFilePath;
+}
+
+function runTests(): void {
+  const state = requireRoom();
+
+  if (!client.can("tests")) {
+    throw new Error("This ICPC Live server cannot run tests. It needs a newer server.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Running resumes when the connection is back."
+        : "Only the member with control can run tests."
+    );
+  }
+
+  const target = runTarget(state);
+
+  if (!target || !findFile(state, target) || !RUNNABLE.test(target)) {
+    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to run the tests next to it.");
+  }
+
+  if (!hasSampleTests(state.files, target)) {
+    void vscode.window.showInformationMessage(
+      `ICPC Live: no tests next to ${target} yet. ${TEST_NAMING_HINT}`
+    );
+    return;
+  }
+
+  // The server runs what it has, so what was just typed goes first.
+  flushTyping();
+  client.send({ type: "run_tests", activeFilePath: target });
+}
+
+/** Stop the room's run or test run, whoever started it. */
+function stopRun(): void {
+  const state = requireRoom();
+
+  if (!client.can("stop")) {
+    throw new Error("This ICPC Live server cannot stop a run. It needs a newer server.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Stopping works again when the connection is back."
+        : "Only the member with control can stop a run."
+    );
+  }
+
+  if (!state.running) {
+    void vscode.window.showInformationMessage("ICPC Live: nothing is running.");
+    return;
+  }
+
+  client.send({ type: "stop_run" });
+  vscode.window.setStatusBarMessage("ICPC Live: stopping the run…", 5000);
+}
+
+/** Let the member choose the generator or brute force when there is none by its usual name. */
+async function pickStressProgram(
+  state: NonNullable<RoomClient["state"]>,
+  solution: string,
+  role: "generator" | "brute force"
+): Promise<string | undefined> {
+  const choices = runnableFiles(state.files, solution);
+
+  if (choices.length === 0) {
+    void vscode.window.showInformationMessage(`ICPC Live: no ${role} next to ${solution}. ${STRESS_HINT}`);
+    return undefined;
+  }
+
+  return vscode.window.showQuickPick(choices, {
+    title: `ICPC Live: choose the ${role} for ${solution}`,
+    placeHolder:
+      role === "generator"
+        ? "It prints one random input and uses its first argument as the random seed"
+        : "A simple, slow solution you trust",
+  });
+}
+
+/**
+ * Stress test the open solution with `gen.*` and `brute.*` next to it (or
+ * programs chosen here), with the server's default budget and a random
+ * first seed. A notification follows the search; cancelling it stops it.
+ */
+async function stressTest(): Promise<void> {
+  const state = requireRoom();
+
+  if (!client.can("stress")) {
+    throw new Error("This ICPC Live server cannot run stress tests. It needs a newer server.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Running resumes when the connection is back."
+        : "Only the member with control can run a stress test."
+    );
+  }
+
+  if (state.running) {
+    throw new Error("A run is in progress. Stop it, or wait until it ends.");
+  }
+
+  const solution = runTarget(state);
+
+  if (!solution || !findFile(state, solution) || !RUNNABLE.test(solution)) {
+    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to stress test it.");
+  }
+
+  const generator =
+    findStressProgram(state.files, solution, "gen") ?? (await pickStressProgram(state, solution, "generator"));
+
+  if (!generator) return;
+
+  const brute =
+    findStressProgram(state.files, solution, "brute") ?? (await pickStressProgram(state, solution, "brute force"));
+
+  if (!brute) return;
+
+  if (generator === brute) {
+    throw new Error("The generator and the brute force must be different files.");
+  }
+
+  // The server runs what it has, so what was just typed goes first.
+  flushTyping();
+  client.send({ type: "stress_start", solutionPath: solution, generatorPath: generator, brutePath: brute });
+  followStressTest(solution);
+}
+
+/** A notification with the search's progress until it ends; cancelling it stops the search. */
+function followStressTest(solution: string): void {
+  const earlier = client.stressRun?.id;
+
+  void vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `ICPC Live: stress testing ${solution}`,
+      cancellable: client.can("stop"),
+    },
+    (progress, token) =>
+      new Promise<void>((resolve) => {
+        let shown = 0;
+
+        const done = (run?: StressRun): void => {
+          subscriptions.forEach((subscription) => subscription.dispose());
+          resolve();
+
+          if (run) void showStressOutcome(run);
+        };
+        const update = (run: StressRun | null): void => {
+          if (!run || run.id === earlier) return;
+
+          if (run.outcome !== "running") {
+            done(run);
+            return;
+          }
+
+          const share = run.budgetMs > 0 ? Math.min(100, (run.elapsedMs / run.budgetMs) * 100) : 0;
+
+          progress.report({ message: stressProgressText(run), increment: Math.max(0, share - shown) });
+          shown = Math.max(shown, share);
+        };
+        const subscriptions = [
+          client.onDidChangeStressRun(update),
+          // Refused before it started: the reason is in the output panel.
+          client.onDidReceiveRunResult((result) => {
+            if (result.kind === "stress" && result.status === "rejected" && client.stressRun?.id === earlier) {
+              done();
+            }
+          }),
+          client.onDidChangeStatus((status) => {
+            if (status === "ended" || status === "idle") done();
+          }),
+          token.onCancellationRequested(() => {
+            try {
+              client.send({ type: "stop_run" });
+            } catch {
+              done();
+            }
+          }),
+        ];
+
+        update(client.stressRun);
+      })
+  );
+}
+
+async function showStressOutcome(run: StressRun): Promise<void> {
+  const message = `ICPC Live: ${stressOutcomeMessage(run)}`;
+
+  if (stressFoundCase(run)) {
+    const choice = await vscode.window.showWarningMessage(message, "Compare Outputs", "Open Input");
+    const files = stressCaseFiles(run);
+    const seat = client.identity;
+
+    if (choice === "Compare Outputs") {
+      await showStressCase();
+    } else if (choice === "Open Input" && files && seat) {
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(roomUri(seat, files.input)));
+    }
+
+    return;
+  }
+
+  if (run.outcome === "no_difference" || run.outcome === "stopped") {
+    void vscode.window.showInformationMessage(message);
+  } else {
+    void vscode.window.showWarningMessage(message);
+  }
+}
+
+/** Compare the brute force's and the solution's output on the saved failing case. */
+async function showStressCase(): Promise<void> {
+  const run = client.stressRun;
+  const files = run && stressCaseFiles(run);
+  const seat = client.identity;
+
+  if (!run || !files || !seat || !findFile(client.state, files.answer) || !findFile(client.state, files.output)) {
+    void vscode.window.showInformationMessage("ICPC Live: no stress test case has been saved yet.");
+    return;
+  }
+
+  await vscode.commands.executeCommand(
+    "vscode.diff",
+    roomUri(seat, files.answer),
+    roomUri(seat, files.output),
+    `Stress test, seed ${run.failingSeed}: brute force ↔ solution`,
+    { preview: true }
+  );
+
+  if (run.detail) vscode.window.setStatusBarMessage(run.detail.split("\n")[0], 10_000);
+}
+
+/** Compare a test's expected and actual output, or show what it printed. */
+async function showTestResult(runId?: string, index?: number): Promise<void> {
+  const run = client.testRun;
+  const seat = client.identity;
+  const testCase = run && run.id === runId && index !== undefined ? run.cases[index] : undefined;
+
+  if (!run || !seat || !testCase || index === undefined) {
+    void vscode.window.showInformationMessage("ICPC Live: that test run has been replaced by a newer one.");
+    return;
+  }
+
+  if (testCase.verdict === "not_run") {
+    void vscode.window.showInformationMessage(`ICPC Live: test ${testCase.name} did not run.`);
+    return;
+  }
+
+  const hasAnswer = Boolean(testCase.answerPath && findFile(client.state, testCase.answerPath));
+
+  // Without an answer to compare with, or when the program crashed, the
+  // test's output and error output are shown in full.
+  if (!hasAnswer || programFailed(testCase.verdict) || testCase.stderr) {
+    output.clear();
+    output.append(testResultText(testCase));
+    output.show(true);
+  }
+
+  if (hasAnswer && testCase.answerPath) {
+    await vscode.commands.executeCommand(
+      "vscode.diff",
+      roomUri(seat, testCase.answerPath),
+      testOutputUri(run.id, index, testCase.name),
+      `Test ${testCase.name}: expected ↔ output`,
+      { preview: true }
+    );
+    vscode.window.setStatusBarMessage(`Test ${testCase.name}: ${describeTest(testCase)}`, 10_000);
+  }
 }
 
 async function editInput(): Promise<void> {

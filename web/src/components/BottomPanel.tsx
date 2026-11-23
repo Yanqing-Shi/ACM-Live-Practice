@@ -1,6 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { ControlEvent, RunStatus, RunSummary, StdinMode } from "../protocol";
+import type {
+  ControlEvent,
+  FileItem,
+  RunStatus,
+  RunSummary,
+  StdinMode,
+  StressRun,
+  TestRun,
+} from "../protocol";
 import type { RunOutput } from "../state/roomReducer";
+import { StressPanel } from "./StressPanel";
+import { TestsPanel } from "./TestsPanel";
 
 export const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "Queued",
@@ -22,8 +32,17 @@ function statusTone(status: RunStatus): string {
   return "bad";
 }
 
-export function StatusBadge({ status }: { status: RunStatus }) {
-  return <span className={`badge ${statusTone(status)}`}>{STATUS_LABELS[status]}</span>;
+/**
+ * A run's status. A stopped run carries an existing status for older
+ * clients ("runtime_error", or "rejected" before it started), but here it
+ * reads as what happened.
+ */
+export function StatusBadge({ status, stopped = false }: { status: RunStatus; stopped?: boolean }) {
+  return stopped ? (
+    <span className="badge neutral">Stopped</span>
+  ) : (
+    <span className={`badge ${statusTone(status)}`}>{STATUS_LABELS[status]}</span>
+  );
 }
 
 function formatTime(iso: string): string {
@@ -59,7 +78,7 @@ export function formatEvent(event: ControlEvent): string {
   }
 }
 
-type Tab = "input" | "output" | "history" | "activity";
+type Tab = "input" | "output" | "tests" | "stress" | "history" | "activity";
 
 export function BottomPanel({
   canControl,
@@ -71,10 +90,15 @@ export function BottomPanel({
   running,
   runs,
   controlTimeline,
+  testRun,
+  stressRun,
+  showStress = false,
+  files,
   onConsoleInput,
   onStdinMode,
   onShowRun,
   onReuseInput,
+  onOpenFile,
 }: {
   canControl: boolean;
   stdinMode: StdinMode;
@@ -87,24 +111,57 @@ export function BottomPanel({
   /** The run history, oldest first. */
   runs: RunSummary[];
   controlTimeline: ControlEvent[];
+  /** The room's latest test run. */
+  testRun: TestRun | undefined;
+  /** The room's latest stress test; its tab shows only when the server has them. */
+  stressRun: StressRun | undefined;
+  /** Whether the server stress tests, so the Stress tab is worth showing. */
+  showStress?: boolean;
+  files: FileItem[];
   onConsoleInput: (value: string) => void;
   onStdinMode: (mode: StdinMode) => void;
   onShowRun: (run: RunSummary) => void;
   /** Puts the run's input back in the input box; resolves to whether it did. */
   onReuseInput: (run: RunSummary) => Promise<boolean>;
+  /** Open a file in the editor, such as a stress test's saved case. */
+  onOpenFile: (path: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>("input");
   // The run whose input is being fetched for "Reuse input".
   const [reusing, setReusing] = useState<string | null>(null);
   const lastOutputAt = useRef(output?.receivedAt ?? 0);
+  const lastTestRunId = useRef(testRun?.id);
+  const lastStressRunId = useRef(stressRun?.id);
+  const testsRunning = testRun?.state === "running";
+  const stressRunning = stressRun?.outcome === "running";
 
-  // A new result is what people are waiting for: bring it to the front.
+  // A new result is what people are waiting for: bring it to the front. Test
+  // runs and stress tests have their own tabs, unless refused outright.
   useEffect(() => {
     if (output && output.receivedAt !== lastOutputAt.current) {
       lastOutputAt.current = output.receivedAt;
-      setTab("output");
+
+      if (output.kind === undefined || output.status === "rejected") setTab("output");
     }
   }, [output]);
+
+  // Everyone watches a test run that starts. (A run that was already there
+  // when this member joined is not news.) Its state is not checked: a quick
+  // run may have started and ended by the time this renders.
+  useEffect(() => {
+    if (testRun && testRun.id !== lastTestRunId.current) {
+      lastTestRunId.current = testRun.id;
+      setTab("tests");
+    }
+  }, [testRun]);
+
+  // The same for a stress test that starts.
+  useEffect(() => {
+    if (stressRun && stressRun.id !== lastStressRunId.current) {
+      lastStressRunId.current = stressRun.id;
+      setTab("stress");
+    }
+  }, [stressRun]);
 
   const history = runs.slice().reverse();
 
@@ -117,13 +174,23 @@ export function BottomPanel({
     if (reused) setTab("input");
   }
 
+  const testsLabel =
+    testRun && testRun.state === "finished" && !testRun.stopped
+      ? `Tests (${testRun.passed}/${testRun.total})`
+      : "Tests";
+
   return (
-    <section className="panel bottom-panel" aria-label="Console">
+    <section
+      className={tab === "tests" ? "panel bottom-panel expanded" : "panel bottom-panel"}
+      aria-label="Console"
+    >
       <header className="tabs" role="tablist">
         {(
           [
             ["input", "Input"],
             ["output", "Output"],
+            ["tests", testsLabel],
+            ...(showStress || stressRun ? ([["stress", "Stress"]] as const) : []),
             ["history", `History${history.length ? ` (${history.length})` : ""}`],
             ["activity", "Activity"],
           ] as const
@@ -137,7 +204,11 @@ export function BottomPanel({
             onClick={() => setTab(id)}
           >
             {label}
-            {id === "output" && running ? <span className="spinner" aria-label="running" /> : null}
+            {(id === "output" && running && !testsRunning && !stressRunning) ||
+            (id === "tests" && testsRunning) ||
+            (id === "stress" && stressRunning) ? (
+              <span className="spinner" aria-label="running" />
+            ) : null}
           </button>
         ))}
       </header>
@@ -195,7 +266,7 @@ export function BottomPanel({
           {output ? (
             <>
               <div className="output-meta">
-                <StatusBadge status={output.status} />
+                <StatusBadge status={output.status} stopped={output.stopped} />
                 <span className="muted">run by {output.runner}</span>
               </div>
               <pre className="console-output" data-testid="run-output">
@@ -209,6 +280,22 @@ export function BottomPanel({
             </p>
           )}
         </div>
+      ) : null}
+
+      {tab === "tests" ? (
+        <TestsPanel
+          run={testRun}
+          files={files}
+          waiting={testsRunning && output?.kind === "tests" && output.status === "queued"}
+        />
+      ) : null}
+
+      {tab === "stress" ? (
+        <StressPanel
+          run={stressRun}
+          waiting={stressRunning && output?.kind === "stress" && output.status === "queued"}
+          onOpenFile={onOpenFile}
+        />
       ) : null}
 
       {tab === "history" ? (
@@ -228,8 +315,14 @@ export function BottomPanel({
                     }}
                   >
                     <span className="history-time">{formatTime(run.finishedAt)}</span>
-                    <StatusBadge status={run.status} />
+                    <StatusBadge status={run.status} stopped={run.stopped} />
                     <span className="history-file">{run.filePath}</span>
+                    {run.kind ? (
+                      <span className="history-kind">
+                        {run.kind === "tests" ? "tests" : "stress test"}
+                        {run.summary ? `: ${run.summary}` : ""}
+                      </span>
+                    ) : null}
                     <span className="muted">{run.runner}</span>
                   </button>
                   {canControl && run.stdinMode === "console" ? (

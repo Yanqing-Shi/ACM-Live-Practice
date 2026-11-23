@@ -1,117 +1,23 @@
-import fs from "fs";
-import os from "os";
 import path from "path";
-import { ROOM_LIMITS } from "./limits";
-import type { ExecResult, Executor } from "./sandbox/executor";
-import { getDefaultExecutor, isKotlinEnabled } from "./sandbox";
 import {
-  compileCommand,
-  getLanguageFromPath,
-  runCommand,
-  type LanguageContext,
-} from "./sandbox/languages";
-import { createRunId, recordRun } from "./runDetails";
-import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
-import {
-  createRunQueue,
-  RunQueueFullError,
-  RunQueueTimeoutError,
-  type RunQueue,
-} from "./sandbox/runQueue";
-import type {
-  FileItem,
-  Room,
-  RunRecord,
-  RunResultMessage,
-  RunSource,
-  RunStatus,
-} from "./types";
-import {
-  mergeSyncedFilesIntoRoom,
-  scanWorkspace,
-  workspacePathToDiskPath,
-  writeWorkspaceToDisk,
-} from "./workspace";
+  appendRunRecord,
+  languageFor,
+  notStartedResult,
+  resolveRunner,
+  runJob,
+  runSource,
+  snapshotFiles,
+  stopLabel,
+  type RunnerDeps,
+} from "./runJob";
+import type { ExecResult } from "./sandbox/executor";
+import type { RunnerLimits } from "./sandbox/limits";
+import type { Room, RunResultMessage, RunStatus } from "./types";
 
 export { getLanguageFromPath } from "./sandbox/languages";
+export { forgetRoomBuilds, type RunnerDeps } from "./runJob";
 
-export type RunnerDeps = {
-  executor?: Executor;
-  limits?: RunnerLimits;
-  queue?: RunQueue;
-  /** Parent directory for per-run scratch directories. */
-  workDir?: string;
-};
-
-let defaultLimits: RunnerLimits | null = null;
-let defaultQueue: RunQueue | null = null;
-
-function getDefaultLimits(): RunnerLimits {
-  if (!defaultLimits) {
-    defaultLimits = loadRunnerLimits();
-  }
-
-  return defaultLimits;
-}
-
-function getDefaultQueue(limits: RunnerLimits): RunQueue {
-  if (!defaultQueue) {
-    defaultQueue = createRunQueue(limits);
-  }
-
-  return defaultQueue;
-}
-
-function getBaseNameWithoutExt(filePath: string): string {
-  const base = path.basename(filePath);
-  return base.replace(/\.[^.]+$/, "");
-}
-
-/** `javac` names classes after their declarations, not after the file. */
-function getJavaClassToRun(buildDir: string, fallbackClassName: string): string {
-  if (fs.existsSync(path.join(buildDir, `${fallbackClassName}.class`))) {
-    return fallbackClassName;
-  }
-
-  if (fs.existsSync(path.join(buildDir, "Main.class"))) {
-    return "Main";
-  }
-
-  return fallbackClassName;
-}
-
-function clip(value: string, maxLength: number): string {
-  if (value.length <= maxLength) {
-    return value;
-  }
-
-  return `${value.slice(0, maxLength)}\n[... truncated for history]\n`;
-}
-
-function appendRunRecord(
-  room: Room,
-  record: Omit<RunRecord, "id">,
-  source: RunSource | undefined
-): void {
-  const keep = ROOM_LIMITS.storedRunOutputSize;
-
-  // The history keeps a shorter copy of the output than the live result
-  // that was just shown; older clients still get it with room updates.
-  recordRun(
-    room,
-    {
-      id: createRunId(),
-      ...record,
-      output: clip(record.output, keep * 2),
-      stdout: clip(record.stdout, keep),
-      stderr: clip(record.stderr, keep),
-      stdinContent: clip(record.stdinContent, keep),
-    },
-    source
-  );
-}
-
-function seconds(ms: number): string {
+export function seconds(ms: number): string {
   const value = ms / 1000;
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
 }
@@ -132,24 +38,69 @@ function usageLine(result: ExecResult): string {
   return `[${parts.join(", ")}]\n`;
 }
 
-function rejectedResult(userName: string, reason: string): RunResultMessage {
-  return {
-    type: "run_result",
-    output: `[Run rejected]\n${reason}\n`,
-    stdout: "",
-    stderr: "",
-    exitCode: null,
-    timedOut: false,
-    runner: userName,
-    status: "rejected",
-  };
+/** The output of a compile that did not succeed (and was not a sandbox failure). */
+export function compileFailureOutput(compile: ExecResult): string {
+  const reason =
+    compile.verdict === "time_limit"
+      ? "Compilation timed out.\n\n"
+      : compile.verdict === "memory_limit"
+        ? "The compiler ran out of memory.\n\n"
+        : compile.verdict === "output_limit"
+          ? "The compiler produced too much output.\n\n"
+          : "";
+
+  return `[Compile failed]\n\n${reason}` + (compile.stderr || compile.stdout || "Compilation failed.");
 }
 
+/** Why a program stopped, as the header of its output. */
+export function verdictHeader(
+  result: ExecResult,
+  userName: string,
+  limits: RunnerLimits
+): string {
+  if (result.verdict === "time_limit") {
+    return `[Time limit exceeded by ${userName}]\nProgram timed out after ${seconds(
+      limits.run.cpuMs
+    )} seconds.\n\n`;
+  }
+
+  if (result.verdict === "memory_limit") {
+    return `[Memory limit exceeded by ${userName}]\nProgram used more than ${limits.run.memoryMb} MB.\n\n`;
+  }
+
+  if (result.verdict === "output_limit") {
+    return `[Output limit exceeded by ${userName}]\nOutput was cut off at ${Math.round(
+      limits.run.outputBytes / 1024
+    )} KiB.\n\n`;
+  }
+
+  return `[Finished by ${userName}]\nExit code: ${
+    result.exitCode ?? `none (${result.signal || "killed"})`
+  }\n\n`;
+}
+
+/** The first lines of the output of a program that was stopped. */
+function stoppedHeader(result: ExecResult, signal: AbortSignal): string {
+  // A program that was never started has neither an exit code nor a signal.
+  const started = result.exitCode !== null || result.signal !== null;
+  const ms = result.wallTimeMs;
+  const when = started
+    ? `The program was stopped after ${ms < 1000 ? `${ms} ms` : `${seconds(ms)} seconds`}.`
+    : "The program was stopped before it started.";
+
+  return `[${stopLabel(signal)}]\n${when}\n\n`;
+}
+
+/**
+ * Run the room's active file once, with the room's input. `signal` stops
+ * it: the result then has `stopped`, and the output says who stopped it.
+ */
 export async function runCodeInRoom(
   room: Room,
   userName: string,
   onProgress: (message: RunResultMessage) => void,
-  deps: RunnerDeps = {}
+  deps: RunnerDeps = {},
+  signal?: AbortSignal
 ): Promise<RunResultMessage> {
   const activeFile = room.files.find((f) => f.path === room.activeFilePath);
 
@@ -157,161 +108,101 @@ export async function runCodeInRoom(
     throw new Error("Active file not found");
   }
 
-  const language = getLanguageFromPath(activeFile.path);
-
-  if (!language) {
-    throw new Error("Only C, C++, Python, Java, and Kotlin files can be run for now");
-  }
-
-  const executor = deps.executor || getDefaultExecutor();
-  const limits = deps.limits || getDefaultLimits();
-  const queue = deps.queue || getDefaultQueue(limits);
-
-  if (language === "kotlin" && !isKotlinEnabled(executor)) {
-    throw new Error("Kotlin is not enabled on this server");
-  }
+  const runner = resolveRunner(deps);
+  const { limits } = runner;
+  const language = languageFor(activeFile.path, runner.executor);
 
   // Everything the run uses is captured now, so edits made while it waits in
   // the queue or executes cannot change what is being run.
-  const filesAtStart: FileItem[] = room.files.map((file) => ({ ...file }));
+  const files = snapshotFiles(room);
   const sourcePath = activeFile.path;
   // Kept with the run, so the file can be restored as it was run.
-  const source: RunSource = { path: sourcePath, content: activeFile.content };
+  const source = runSource(files, sourcePath);
   const activeDir = path.posix.dirname(sourcePath);
   const stdinMode = room.stdinMode || "console";
   const inputPath = activeDir === "." ? "input.in" : `${activeDir}/input.in`;
-  const inputFile = filesAtStart.find((f) => f.path === inputPath);
+  const inputFile = files.find((f) => f.path === inputPath);
   const stdin =
     stdinMode === "console" ? room.consoleInput || "" : inputFile?.content || "";
 
-  let release: () => void;
+  const outcome = await runJob(runner, { room, userName, files, onProgress, signal }, async (job) => {
+    // Known once the build step is done; absent for languages without a compile.
+    let compileCached: boolean | undefined;
 
-  try {
-    release = await queue.acquire((position) => {
-      onProgress({
+    const finish = (
+      status: RunStatus,
+      output: string,
+      result: Pick<
+        ExecResult,
+        | "stdout"
+        | "stderr"
+        | "exitCode"
+        | "cpuTimeMs"
+        | "wallTimeMs"
+        | "memoryKb"
+        | "outputTruncated"
+        | "stopped"
+      >
+    ): RunResultMessage => {
+      const message: RunResultMessage = {
         type: "run_result",
-        output: `[Queued, position ${position}]\nWaiting for a free runner...\n`,
-        stdout: "",
-        stderr: "",
-        exitCode: null,
-        timedOut: false,
+        output,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        exitCode: result.exitCode,
+        timedOut: status === "time_limit",
         runner: userName,
-        status: "queued",
-      });
-    });
-  } catch (error) {
-    if (error instanceof RunQueueFullError || error instanceof RunQueueTimeoutError) {
-      return rejectedResult(userName, error.message);
-    }
+        status,
+        cpuTimeMs: result.cpuTimeMs,
+        wallTimeMs: result.wallTimeMs,
+        memoryKb: result.memoryKb,
+        outputTruncated: result.outputTruncated,
+        compileCached,
+        ...(result.stopped ? { stopped: true } : {}),
+      };
 
-    throw error;
-  }
+      appendRunRecord(room, {
+        runner: userName,
+        filePath: sourcePath,
+        language,
+        startedAt: job.startedAt,
+        finishedAt: new Date().toISOString(),
+        output: message.output,
+        stdout: message.stdout,
+        stderr: message.stderr,
+        exitCode: message.exitCode,
+        timedOut: message.timedOut,
+        stdinMode,
+        stdinContent: stdin,
+        status,
+        cpuTimeMs: message.cpuTimeMs,
+        wallTimeMs: message.wallTimeMs,
+        memoryKb: message.memoryKb,
+        outputTruncated: message.outputTruncated,
+        compileCached,
+        ...(message.stopped ? { stopped: true } : {}),
+      }, source);
 
-  const workDir = deps.workDir || process.env.RUNNER_WORK_DIR || os.tmpdir();
-  let runDir = "";
-  const startedAt = new Date().toISOString();
-
-  const finish = (
-    status: RunStatus,
-    output: string,
-    result: Pick<
-      ExecResult,
-      "stdout" | "stderr" | "exitCode" | "cpuTimeMs" | "wallTimeMs" | "memoryKb" | "outputTruncated"
-    >
-  ): RunResultMessage => {
-    const message: RunResultMessage = {
-      type: "run_result",
-      output,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      exitCode: result.exitCode,
-      timedOut: status === "time_limit",
-      runner: userName,
-      status,
-      cpuTimeMs: result.cpuTimeMs,
-      wallTimeMs: result.wallTimeMs,
-      memoryKb: result.memoryKb,
-      outputTruncated: result.outputTruncated,
+      return message;
     };
 
-    appendRunRecord(room, {
-      runner: userName,
-      filePath: sourcePath,
-      language,
-      startedAt,
-      finishedAt: new Date().toISOString(),
-      output: message.output,
-      stdout: message.stdout,
-      stderr: message.stderr,
-      exitCode: message.exitCode,
-      timedOut: message.timedOut,
-      stdinMode,
-      stdinContent: stdin,
-      status,
-      cpuTimeMs: message.cpuTimeMs,
-      wallTimeMs: message.wallTimeMs,
-      memoryKb: message.memoryKb,
-      outputTruncated: message.outputTruncated,
-    }, source);
+    job.progress(`[Running by ${userName}...]\n`);
 
-    return message;
-  };
+    const build = await job.build(sourcePath, language);
 
-  try {
-    fs.mkdirSync(workDir, { recursive: true });
-    runDir = fs.mkdtempSync(path.join(workDir, "icpc-run-"));
+    if (!build.ok) {
+      const compileResult = build.compile;
 
-    // Sources and anything the program writes live in ws/. Compiled output
-    // goes to build/, which the running program cannot modify and which is
-    // never copied back into the room.
-    const hostWs = path.join(runDir, "ws");
-    const hostBuild = path.join(runDir, "build");
+      compileCached = false;
 
-    fs.mkdirSync(hostWs);
-    fs.mkdirSync(hostBuild);
-    writeWorkspaceToDisk(hostWs, filesAtStart);
-    fs.mkdirSync(
-      activeDir === "." ? hostWs : workspacePathToDiskPath(hostWs, activeDir),
-      { recursive: true }
-    );
-
-    onProgress({
-      type: "run_result",
-      output: `[Running by ${userName}...]\n`,
-      stdout: "",
-      stderr: "",
-      exitCode: null,
-      timedOut: false,
-      runner: userName,
-      status: "running",
-    });
-
-    const view = executor.paths(runDir);
-    // Inside the sandbox paths are always POSIX; on the host they follow the OS.
-    const join = executor.sandboxed ? path.posix.join : path.join;
-    const viewSource = join(view.ws, ...sourcePath.split("/"));
-    const viewCwd = activeDir === "." ? view.ws : join(view.ws, ...activeDir.split("/"));
-    const context: LanguageContext = {
-      language,
-      sourcePath: viewSource,
-      buildDir: view.build,
-      join,
-      sandboxed: executor.sandboxed,
-      platform: process.platform,
-      runMemoryMb: limits.run.memoryMb,
-    };
-
-    const compile = compileCommand(context);
-
-    if (compile) {
-      const compileResult = await executor.exec({
-        step: "compile",
-        argv: compile.argv,
-        env: compile.env,
-        cwd: view.ws,
-        limits: language === "kotlin" ? limits.kotlinCompile : limits.compile,
-        runDir,
-      });
+      if (compileResult.stopped) {
+        // What the compiler printed before it was killed is of no use.
+        return finish(
+          "runtime_error",
+          `[${stopLabel(job.signal)}]\nThe run was stopped while the program was compiling.\n`,
+          { ...compileResult, stdout: "", stderr: "", exitCode: null }
+        );
+      }
 
       if (compileResult.verdict === "system_error") {
         return finish(
@@ -321,39 +212,16 @@ export async function runCodeInRoom(
         );
       }
 
-      if (compileResult.verdict !== "ok") {
-        const reason =
-          compileResult.verdict === "time_limit"
-            ? "Compilation timed out.\n\n"
-            : compileResult.verdict === "memory_limit"
-              ? "The compiler ran out of memory.\n\n"
-              : compileResult.verdict === "output_limit"
-                ? "The compiler produced too much output.\n\n"
-                : "";
-
-        return finish(
-          "compile_error",
-          `[Compile failed]\n\n${reason}` +
-            (compileResult.stderr || compileResult.stdout || "Compilation failed."),
-          compileResult
-        );
-      }
+      return finish("compile_error", compileFailureOutput(compileResult), compileResult);
     }
 
-    const javaClassName =
-      language === "java"
-        ? getJavaClassToRun(hostBuild, getBaseNameWithoutExt(sourcePath))
-        : "";
-    const run = runCommand(context, javaClassName);
-    const runResult = await executor.exec({
-      step: "run",
-      argv: run.argv,
-      env: run.env,
-      cwd: viewCwd,
-      stdin,
-      limits: limits.run,
-      runDir,
-    });
+    const program = build.program;
+
+    if (program.compile !== "none") {
+      compileCached = program.compile === "cached";
+    }
+
+    const runResult = await job.execute(program, { dir: activeDir, stdin });
 
     if (runResult.verdict === "system_error") {
       return finish(
@@ -363,26 +231,12 @@ export async function runCodeInRoom(
       );
     }
 
-    const scan = scanWorkspace(hostWs);
-    const rejectedFiles = mergeSyncedFilesIntoRoom(room, scan.files, filesAtStart);
-
-    let output = "";
-
-    if (runResult.verdict === "time_limit") {
-      output += `[Time limit exceeded by ${userName}]\nProgram timed out after ${seconds(
-        limits.run.cpuMs
-      )} seconds.\n\n`;
-    } else if (runResult.verdict === "memory_limit") {
-      output += `[Memory limit exceeded by ${userName}]\nProgram used more than ${limits.run.memoryMb} MB.\n\n`;
-    } else if (runResult.verdict === "output_limit") {
-      output += `[Output limit exceeded by ${userName}]\nOutput was cut off at ${Math.round(
-        limits.run.outputBytes / 1024
-      )} KiB.\n\n`;
-    } else {
-      output += `[Finished by ${userName}]\nExit code: ${
-        runResult.exitCode ?? `none (${runResult.signal || "killed"})`
-      }\n\n`;
-    }
+    // A stopped program may still have written files, as one that ran out
+    // of time may: they are copied back, and its output so far is shown.
+    const sync = job.syncBack();
+    let output = runResult.stopped
+      ? stoppedHeader(runResult, job.signal)
+      : verdictHeader(runResult, userName, limits);
 
     output +=
       stdinMode === "console"
@@ -402,22 +256,30 @@ export async function runCodeInRoom(
     }
 
     output += `\n${usageLine(runResult)}`;
-    output += "[Workspace files synced]\n";
+    output += syncNotes(compileCached, sync.incomplete);
 
-    if (scan.skipped || rejectedFiles > 0) {
-      output +=
-        "[Some files written by the program were too large or too many and were not copied back]\n";
-    }
+    // The list of statuses is frozen for older clients: a stopped program
+    // reports as killed, and `stopped` says why.
+    return finish(runResult.stopped ? "runtime_error" : runResult.verdict, output, runResult);
+  });
 
-    return finish(runResult.verdict, output, runResult);
-  } finally {
-    release();
+  return outcome.ok ? outcome.value : notStartedResult(userName, outcome);
+}
 
-    if (runDir) {
-      fs.rmSync(runDir, {
-        recursive: true,
-        force: true,
-      });
-    }
+/** The closing lines of a job's output: cache use and copy-back. */
+export function syncNotes(compileCached: boolean | undefined, incomplete: boolean): string {
+  let notes = "";
+
+  if (compileCached) {
+    notes += "[Compile skipped: code unchanged since the last build]\n";
   }
+
+  notes += "[Workspace files synced]\n";
+
+  if (incomplete) {
+    notes +=
+      "[Some files written by the program were too large or too many and were not copied back]\n";
+  }
+
+  return notes;
 }

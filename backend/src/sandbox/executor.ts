@@ -8,7 +8,15 @@ export type ExecVerdict =
   | "output_limit"
   | "system_error";
 
-export type ExecRequest = {
+/** The two host directories a step works in. */
+export type ExecDirs = {
+  /** The room's files. Writable while running, read-only while compiling. */
+  workspaceDir: string;
+  /** Compiled output. Writable while compiling, read-only while running. */
+  buildDir: string;
+};
+
+export type ExecRequest = ExecDirs & {
   step: "compile" | "run";
   /** Command as the program sees it; paths come from `Executor.paths()`. */
   argv: string[];
@@ -17,8 +25,17 @@ export type ExecRequest = {
   stdin?: string;
   env?: Record<string, string>;
   limits: StepLimits;
-  /** Host directory for this run, containing `ws/` and `build/`. */
-  runDir: string;
+  /**
+   * Host directory for the executor's own files, such as nsjail's log. It is
+   * never visible to the program, so the program cannot forge what is there.
+   */
+  logDir: string;
+  /**
+   * Stops the step: when it fires, the program and everything it started are
+   * killed, and the result has `stopped`. When it has already fired, nothing
+   * is started.
+   */
+  signal?: AbortSignal;
 };
 
 export type ExecResult = {
@@ -33,12 +50,17 @@ export type ExecResult = {
   outputTruncated: boolean;
   /** Set with `system_error`: why the step could not be run at all. */
   systemError?: string;
+  /**
+   * The request's signal stopped the step before it ended by itself. The
+   * verdict is then "runtime_error", and the output is what it printed so far.
+   */
+  stopped?: boolean;
 };
 
 export type ExecutorPaths = {
-  /** Where the room workspace appears to the program. */
+  /** Where the workspace directory appears to the program. */
   ws: string;
-  /** Where compiled output appears to the program. */
+  /** Where the build directory appears to the program. */
   build: string;
 };
 
@@ -46,6 +68,7 @@ export interface Executor {
   readonly mode: "direct" | "nsjail";
   /** False means submitted code runs with the server's own privileges. */
   readonly sandboxed: boolean;
-  paths(runDir: string): ExecutorPaths;
+  /** Where the given host directories appear to the program. */
+  paths(dirs: ExecDirs): ExecutorPaths;
   exec(request: ExecRequest): Promise<ExecResult>;
 }

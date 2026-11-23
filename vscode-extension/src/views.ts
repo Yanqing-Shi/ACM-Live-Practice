@@ -5,6 +5,7 @@ import type { RunStatus, RunSummary } from "./protocol";
 import type { RoomClient } from "./roomClient";
 import { formatRoomCode } from "./roomUris";
 import { listRuns } from "./runDetails";
+import { testViewItems, type TestViewItem } from "./testResults";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "queued",
@@ -140,11 +141,17 @@ export class RoomViewProvider extends RoomTree<vscode.TreeItem> {
           command: "icpcLive.clockMenu",
         }
       ),
-      item("Run the open file", {
-        description: "Ctrl+Enter",
-        icon: "play",
-        command: "icpcLive.runCode",
-      }),
+      state.running && this.client.isController && this.client.can("stop")
+        ? item("Stop the run", {
+            description: "something is running",
+            icon: "debug-stop",
+            command: "icpcLive.stopRun",
+          })
+        : item("Run the open file", {
+            description: "Ctrl+Enter",
+            icon: "play",
+            command: "icpcLive.runCode",
+          }),
       item("Program input", {
         description:
           state.stdinMode === "console" ? "typed · click to edit" : "from input.in · click to change",
@@ -272,11 +279,13 @@ export class RunHistoryViewProvider extends RoomTree<RunSummary> {
   getTreeItem(run: RunSummary): vscode.TreeItem {
     const time = new Date(run.finishedAt);
 
+    // A stopped run keeps an existing status for older clients; here it
+    // reads as what happened.
     return item(run.filePath, {
-      description: `${STATUS_LABELS[run.status]} · ${run.runner} · ${
+      description: `${run.stopped ? "stopped" : STATUS_LABELS[run.status]} · ${run.runner} · ${
         Number.isNaN(time.getTime()) ? "" : time.toLocaleTimeString()
       }`,
-      icon: run.status === "ok" ? "pass" : "error",
+      icon: run.stopped ? "debug-stop" : run.status === "ok" ? "pass" : "error",
       command: "icpcLive.openRunOutput",
       args: [run],
       contextValue: "run",
@@ -286,6 +295,39 @@ export class RunHistoryViewProvider extends RoomTree<RunSummary> {
 
   getChildren(): RunSummary[] {
     return listRuns(this.client.state).slice().reverse();
+  }
+}
+
+/**
+ * The latest test run: a summary, then each test with its verdict. Clicking
+ * a test compares its expected and actual output. Empty before the first
+ * run, so the welcome text in package.json explains how to add tests.
+ */
+export class TestsViewProvider extends RoomTree<TestViewItem> {
+  constructor(client: RoomClient) {
+    super(client);
+    client.onDidChangeTestRun(() => this.refresh());
+  }
+
+  getTreeItem(element: TestViewItem): vscode.TreeItem {
+    const treeItem = item(element.label, {
+      description: element.description,
+      tooltip: element.tooltip,
+      ...(element.kind === "test"
+        ? { command: "icpcLive.showTestResult", args: [element.runId, element.index] }
+        : {}),
+    });
+
+    treeItem.iconPath = new vscode.ThemeIcon(
+      element.icon,
+      element.color ? new vscode.ThemeColor(element.color) : undefined
+    );
+
+    return treeItem;
+  }
+
+  getChildren(): TestViewItem[] {
+    return this.client.state ? testViewItems(this.client.testRun) : [];
   }
 }
 

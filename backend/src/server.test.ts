@@ -8,6 +8,11 @@ import WebSocket from "ws";
 import { SERVER_CAPABILITIES } from "./capabilities";
 import { ROOM_LIMITS } from "./limits";
 import { createRateLimiter } from "./rateLimit";
+import type { RunnerDeps } from "./runJob";
+import { getDefaultBuildCache } from "./sandbox/buildCache";
+import type { Executor } from "./sandbox/executor";
+import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
+import { createRunQueue } from "./sandbox/runQueue";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
 import type {
   Capability,
@@ -23,6 +28,8 @@ import type {
   RunResultMessage,
   ServerMessage,
   SessionMessage,
+  StressProgressMessage,
+  TestCaseResultMessage,
 } from "./types";
 
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-server-test-"));
@@ -1103,6 +1110,7 @@ test("the handshake: clients may announce features; old and new clients both joi
 
     // The server lists its own features, never the unknown one it was offered.
     assert.deepEqual(session.caps, [...SERVER_CAPABILITIES]);
+    assert.equal(session.caps?.includes("a-feature-from-the-future" as never), false);
     await modern.state((state) => state.members.includes("Modern"));
 
     // A malformed announcement is refused like any other malformed message.
@@ -1172,6 +1180,631 @@ test("rooms survive everyone leaving and a server restart", async () => {
     assert.equal(alice.state.currentController, "Alice");
     assert.equal(alice.state.files[0].content, "print(1)\n");
     assert.notEqual(alice.state.contest.startedAt, null);
+  });
+});
+
+const hasGcc =
+  process.platform !== "win32" && spawnSync("which", ["gcc"], { stdio: "ignore" }).status === 0;
+
+test("a room's compiled programs are deleted when the room unloads", { skip: !hasGcc }, async () => {
+  await withServer({}, async ({ icpc, createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice");
+    const cacheRoot = getDefaultBuildCache().root;
+
+    alice.client.send({ type: "create_file", path: "main.c", content: "int main(void) { return 0; }\n" });
+    await alice.client.state((state) => state.files.length === 1);
+    alice.client.send({ type: "run_code", activeFilePath: "main.c" });
+
+    const result = await alice.client.next<RunResultMessage>(
+      (message) =>
+        message.type === "run_result" && message.status !== "queued" && message.status !== "running",
+      "run_result"
+    );
+
+    assert.equal(result.status, "ok", result.output);
+    assert.equal(fs.readdirSync(cacheRoot).length, 1, "kept while the room is loaded");
+
+    await alice.client.close();
+
+    for (let waited = 0; icpc.rooms[roomId] && waited < 2000; waited += 20) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    assert.equal(icpc.rooms[roomId], undefined, "the room unloaded");
+    assert.deepEqual(fs.readdirSync(cacheRoot), []);
+  });
+});
+
+/** A runner that starts no process: every program prints the sum of the numbers it reads. */
+function summingRunner(): RunnerDeps {
+  const limits = loadRunnerLimits({});
+  const executor: Executor = {
+    mode: "nsjail",
+    sandboxed: true,
+    paths: () => ({ ws: "/box", build: "/build" }),
+    exec: async (req) => ({
+      stdout: `${(req.stdin || "")
+        .split(/\s+/)
+        .filter(Boolean)
+        .reduce((total, value) => total + Number(value), 0)}\n`,
+      stderr: "",
+      exitCode: 0,
+      signal: null,
+      verdict: "ok",
+      wallTimeMs: 5,
+      cpuTimeMs: 3,
+      memoryKb: 1024,
+      outputTruncated: false,
+    }),
+  };
+
+  return { executor, limits, queue: createRunQueue(limits), workDir: dataDir, buildCache: null };
+}
+
+const sampleFiles = [
+  { path: "A/sol.py", content: "print(sum(map(int, input().split())))\n" },
+  { path: "A/1.in", content: "1 2\n" },
+  { path: "A/1.ans", content: "3\n" },
+  { path: "A/2.in", content: "2 2\n" },
+  { path: "A/2.ans", content: "5\n" },
+];
+
+const isFinalResult = (message: ServerMessage) =>
+  message.type === "run_result" && message.status !== "queued" && message.status !== "running";
+
+test("only the controller can run the tests", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests"]);
+
+    for (const file of sampleFiles) alice.client.send({ type: "create_file", ...file });
+    await bob.client.state((state) => state.files.length === sampleFiles.length);
+
+    bob.client.send({ type: "run_tests", activeFilePath: "A/sol.py" });
+
+    const error = await bob.client.error();
+
+    assert.equal(error.code, "not_controller");
+    assert.equal(error.message, "Only controller can run tests");
+    assert.equal(bob.client.messages.some((message) => message.type === "test_case_result"), false);
+  });
+});
+
+test("everyone with the tests feature sees each test finish; older clients get the summary", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests"]);
+    // Carol's client announced nothing: it predates the feature.
+    const carol = await join(roomId, "Carol");
+
+    for (const file of sampleFiles) alice.client.send({ type: "create_file", ...file });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await carol.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "run_tests", activeFilePath: "A/sol.py" });
+
+    // The room shows the run, and its solution as the active file, as it starts.
+    const started = await carol.client.state((state) => state.running);
+
+    assert.equal(started.activeFilePath, "A/sol.py");
+    assert.equal(started.testRun?.state, "running");
+    assert.equal(started.testRun?.total, 2);
+    assert.deepEqual(started.testRun?.cases, []);
+
+    for (const member of [alice, bob]) {
+      const first = await member.client.next<TestCaseResultMessage>(
+        (message) => message.type === "test_case_result",
+        "the first test"
+      );
+      const second = await member.client.next<TestCaseResultMessage>(
+        (message) => message.type === "test_case_result",
+        "the second test"
+      );
+
+      assert.deepEqual(
+        [first.index, first.total, first.case.name, first.case.verdict],
+        [0, 2, "1", "accepted"]
+      );
+      assert.deepEqual(
+        [second.index, second.case.name, second.case.verdict, second.case.firstDifference?.actual],
+        [1, "2", "wrong_answer", "4"]
+      );
+      assert.equal(first.runId, started.testRun?.id);
+
+      // The summary comes after the tests.
+      const result = await member.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+      assert.equal(result.status, "ok");
+      assert.equal(result.kind, "tests");
+    }
+
+    const summary = await carol.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(summary.status, "ok");
+    assert.match(summary.output, /^\[Tests by Alice: 1 of 2 passed\]/);
+    assert.match(summary.output, /Line 1: expected "5", found "4"\./);
+
+    const finished = await carol.client.state((state) => !state.running);
+
+    assert.equal(finished.testRun?.state, "finished");
+    assert.deepEqual([finished.testRun?.passed, finished.testRun?.total], [1, 2]);
+    assert.deepEqual(
+      finished.testRun?.cases.map((testCase) => testCase.verdict),
+      ["accepted", "wrong_answer"]
+    );
+    assert.equal(finished.runHistory.length, 1);
+    assert.equal(finished.runHistory[0].kind, "tests");
+    assert.equal(finished.runHistory[0].summary, "1/2 passed");
+    assert.equal(
+      carol.client.messages.some((message) => message.type === "test_case_result"),
+      false,
+      "a client without the feature is sent none of its messages"
+    );
+
+    // Whoever joins later finds the latest results in the room state.
+    const dave = await join(roomId, "Dave", undefined, ["tests"]);
+
+    assert.equal(dave.state.testRun?.id, started.testRun?.id);
+    assert.equal(dave.state.testRun?.cases[1].firstDifference?.expected, "5");
+  });
+});
+
+test("without tests, only the sender is told why, and nothing changes", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests"]);
+
+    alice.client.send({ type: "create_file", path: "B/sol.py", content: "print(1)\n" });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await bob.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "run_tests", activeFilePath: "B/sol.py" });
+
+    const refused = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(refused.status, "rejected");
+    assert.equal(refused.kind, "tests");
+    assert.match(refused.output, /No tests next to B\/sol\.py\. Add tests to B: 1\.in/);
+    assert.deepEqual(await bob.client.quiet(), []);
+
+    // The active file did not move to the file that could not be tested.
+    bob.client.send({ type: "request_control" });
+
+    const state = await alice.client.state((message) => message.controlRequests.includes("Bob"));
+
+    assert.equal(state.activeFilePath, "notes.txt");
+    assert.equal(state.testRun, undefined);
+  });
+});
+
+/**
+ * A runner whose programs print the sum of their input, except where
+ * `blocks(stdin)` says so: those run until they are stopped and are then
+ * killed. `started` lists the input of every program that started.
+ */
+function stoppableRunner(blocks: (stdin: string) => boolean, overrides: Partial<RunnerLimits> = {}) {
+  const limits = { ...loadRunnerLimits({}), ...overrides };
+  const started: string[] = [];
+  const stopped: string[] = [];
+  const executor: Executor = {
+    mode: "nsjail",
+    sandboxed: true,
+    paths: () => ({ ws: "/box", build: "/build" }),
+    exec: async (req) => {
+      const stdin = req.stdin || "";
+
+      started.push(stdin);
+
+      if (!blocks(stdin)) {
+        const total = stdin
+          .split(/\s+/)
+          .filter(Boolean)
+          .reduce((sum, value) => sum + Number(value), 0);
+
+        return { stdout: `${total}\n`, stderr: "", exitCode: 0, signal: null, verdict: "ok", wallTimeMs: 5, outputTruncated: false };
+      }
+
+      await new Promise<void>((resolve) => {
+        if (req.signal?.aborted) resolve();
+        req.signal?.addEventListener("abort", () => resolve(), { once: true });
+      });
+      stopped.push(stdin);
+
+      return {
+        stdout: "so far\n",
+        stderr: "",
+        exitCode: null,
+        signal: "SIGKILL",
+        verdict: "runtime_error",
+        wallTimeMs: 1500,
+        outputTruncated: false,
+        stopped: true,
+      };
+    },
+  };
+
+  return {
+    runner: { executor, limits, queue: createRunQueue(limits), workDir: dataDir, buildCache: null } satisfies RunnerDeps,
+    started,
+    stopped,
+  };
+}
+
+const forever = "while True:\n    pass\n";
+
+test("the controller stops a run; an observer cannot; everyone sees it was stopped", async () => {
+  const { runner, stopped } = stoppableRunner((stdin) => stdin === "forever");
+
+  await withServer({ runner }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests", "stop"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests", "stop"]);
+    // Carol's client predates stopping: it only gets the result.
+    const carol = await join(roomId, "Carol");
+
+    assert.deepEqual(alice.state.currentController, "Alice");
+    alice.client.send({ type: "create_file", path: "loop.py", content: forever });
+    alice.client.send({ type: "update_console_input", consoleInput: "forever" });
+    await carol.client.next((message) => message.type === "console_input_updated", "the input");
+    alice.client.send({ type: "run_code", activeFilePath: "loop.py" });
+    await bob.client.state((state) => state.running);
+
+    bob.client.send({ type: "stop_run" });
+
+    const refused = await bob.client.error();
+
+    assert.equal(refused.code, "not_controller");
+    assert.equal(refused.message, "Only controller can stop a run");
+    assert.deepEqual(stopped, [], "the run goes on");
+
+    alice.client.send({ type: "stop_run" });
+
+    for (const member of [alice, bob, carol]) {
+      const result = await member.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+      assert.equal(result.status, "runtime_error");
+      assert.equal(result.stopped, true);
+      assert.equal(result.runner, "Alice");
+      assert.match(result.output, /^\[Stopped by Alice\]\nThe program was stopped after 1\.5 seconds\.\n/);
+      assert.match(result.output, /stdout:\nso far\n/);
+    }
+
+    const after = await carol.client.state((state) => !state.running);
+
+    assert.equal(after.runHistory.length, 1);
+    assert.equal(after.runHistory[0].stopped, true);
+    assert.equal(after.runHistory[0].status, "runtime_error");
+    assert.deepEqual(stopped, ["forever"]);
+
+    // A stop with nothing running has nothing to do and says nothing.
+    alice.client.send({ type: "stop_run" });
+    assert.deepEqual(await alice.client.quiet(), []);
+  });
+});
+
+test("a run stopped while it waits for a runner never starts; the run ahead goes on", async () => {
+  const { runner, started } = stoppableRunner((stdin) => stdin === "forever", {
+    maxConcurrent: 1,
+    queueMax: 4,
+  });
+
+  await withServer({ runner }, async ({ createRoom, join }) => {
+    const first = await createRoom();
+    const second = await createRoom();
+    const alice = await join(first, "Alice", undefined, ["stop"]);
+    const bob = await join(second, "Bob", undefined, ["stop"]);
+
+    alice.client.send({ type: "create_file", path: "loop.py", content: forever });
+    alice.client.send({ type: "update_console_input", consoleInput: "forever" });
+    await alice.client.state((state) => state.files.length === 1);
+    alice.client.send({ type: "run_code", activeFilePath: "loop.py" });
+    await alice.client.state((state) => state.running);
+
+    bob.client.send({ type: "create_file", path: "sum.py", content: "print(1)\n" });
+    await bob.client.state((state) => state.files.length === 1);
+    bob.client.send({ type: "run_code", activeFilePath: "sum.py" });
+    await bob.client.next<RunResultMessage>(
+      (message) => message.type === "run_result" && message.status === "queued",
+      "the queued run"
+    );
+
+    bob.client.send({ type: "stop_run" });
+
+    const refused = await bob.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(refused.status, "rejected");
+    assert.equal(refused.stopped, true);
+    assert.equal(
+      refused.output,
+      "[Stopped by Bob]\nThe run was stopped while it waited for a free runner.\n"
+    );
+    assert.equal((await bob.client.state((state) => !state.running)).runHistory.length, 0);
+    assert.deepEqual(started, ["forever"], "Bob's program never started");
+
+    alice.client.send({ type: "stop_run" });
+
+    const result = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.stopped, true);
+    assert.equal(runner.queue.active, 0);
+    assert.equal(runner.queue.waiting, 0);
+  });
+});
+
+test("stopping a test run keeps the tests that finished; the others are not run", async () => {
+  const { runner } = stoppableRunner((stdin) => stdin === "2 2\n");
+
+  await withServer({ runner }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests", "stop"]);
+
+    for (const file of sampleFiles) alice.client.send({ type: "create_file", ...file });
+    await alice.client.state((state) => state.files.length === sampleFiles.length);
+    alice.client.send({ type: "run_tests", activeFilePath: "A/sol.py" });
+
+    const first = await alice.client.next<TestCaseResultMessage>(
+      (message) => message.type === "test_case_result",
+      "the first test"
+    );
+
+    assert.equal(first.case.verdict, "accepted");
+    alice.client.send({ type: "stop_run" });
+
+    const result = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.kind, "tests");
+    assert.equal(result.status, "runtime_error");
+    assert.equal(result.stopped, true);
+    assert.match(result.output, /^\[Stopped by Alice\]\n1 of 2 tests ran, 1 passed\.\n/);
+
+    const finished = await alice.client.state((state) => !state.running);
+
+    assert.equal(finished.testRun?.state, "finished");
+    assert.equal(finished.testRun?.stopped, true);
+    assert.deepEqual(
+      finished.testRun?.cases.map((testCase) => testCase.verdict),
+      ["accepted", "not_run"]
+    );
+    assert.equal(
+      alice.client.messages.filter((message) => message.type === "test_case_result").length,
+      1
+    );
+  });
+});
+
+test("a run is stopped when everyone has left the room", async () => {
+  const { runner, stopped } = stoppableRunner((stdin) => stdin === "forever");
+  let roomId = "";
+  let token = "";
+
+  await withServer({ runner }, async ({ icpc, createRoom, join }) => {
+    roomId = await createRoom();
+
+    const alice = await join(roomId, "Alice", undefined, ["stop"]);
+
+    token = alice.token;
+    alice.client.send({ type: "create_file", path: "loop.py", content: forever });
+    alice.client.send({ type: "update_console_input", consoleInput: "forever" });
+    await alice.client.state((state) => state.files.length === 1);
+    alice.client.send({ type: "run_code", activeFilePath: "loop.py" });
+    await alice.client.state((state) => state.running);
+
+    // The connection drops; nobody is left to see the result.
+    alice.client.socket.terminate();
+
+    for (let waited = 0; icpc.rooms[roomId] && waited < 3000; waited += 20) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+
+    assert.deepEqual(stopped, ["forever"]);
+    assert.equal(icpc.rooms[roomId], undefined, "the room unloads once the run has ended");
+
+    // Coming back, the history says what happened.
+    const back = await join(roomId, "Alice", token);
+
+    assert.equal(back.state.running, false);
+    assert.equal(back.state.runHistory.length, 1);
+    assert.equal(back.state.runHistory[0].stopped, true);
+    assert.match(back.state.runHistory[0].output, /^\[Stopped because everyone left the room\]/);
+  });
+});
+
+/**
+ * A runner for stress tests: the generator prints its seed, the brute force
+ * doubles it, and the solution does too, except for `wrongFrom` and above.
+ * Each program takes `delayMs`, and the brute force waits for a stop on
+ * `blockOn`.
+ */
+function stressRunner(options: { wrongFrom?: number; delayMs?: number; blockOn?: number } = {}) {
+  const limits = loadRunnerLimits({});
+  const executor: Executor = {
+    mode: "nsjail",
+    sandboxed: true,
+    paths: () => ({ ws: "/box", build: "/build" }),
+    exec: async (req) => {
+      const name = path.posix.basename(req.argv[1] || "");
+      const stdin = Number(req.stdin || "");
+      const done = (stdout: string) => ({
+        stdout,
+        stderr: "",
+        exitCode: 0,
+        signal: null,
+        verdict: "ok" as const,
+        wallTimeMs: 5,
+        outputTruncated: false,
+      });
+
+      if (options.delayMs) await new Promise((resolve) => setTimeout(resolve, options.delayMs));
+
+      if (name === "gen.py") return done(`${req.argv[2]}\n`);
+
+      if (name === "brute.py" && stdin === options.blockOn) {
+        await new Promise<void>((resolve) => req.signal?.addEventListener("abort", () => resolve(), { once: true }));
+        return { ...done(""), verdict: "runtime_error" as const, exitCode: null, signal: "SIGKILL", stopped: true };
+      }
+
+      const wrong = name === "sol.py" && options.wrongFrom !== undefined && stdin >= options.wrongFrom;
+
+      return done(`${stdin * 2 + (wrong ? 1 : 0)}\n`);
+    },
+  };
+
+  return { executor, limits, queue: createRunQueue(limits), workDir: dataDir, buildCache: null } satisfies RunnerDeps;
+}
+
+const stressFiles = [
+  { path: "A/sol.py", content: "solution" },
+  { path: "A/gen.py", content: "generator" },
+  { path: "A/brute.py", content: "brute force" },
+];
+
+test("only the controller can start a stress test", async () => {
+  await withServer({ runner: stressRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["stress"]);
+    const bob = await join(roomId, "Bob", undefined, ["stress"]);
+
+    for (const file of stressFiles) alice.client.send({ type: "create_file", ...file });
+    await bob.client.state((state) => state.files.length === stressFiles.length);
+
+    bob.client.send({ type: "stress_start", solutionPath: "A/sol.py" });
+
+    const error = await bob.client.error();
+
+    assert.equal(error.code, "not_controller");
+    assert.equal(error.message, "Only controller can run a stress test");
+
+    // Malformed requests are refused before anything else.
+    alice.client.send({ type: "stress_start", seed: 1.5 });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+    alice.client.send({ type: "stress_start", budgetMs: -1 });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+  });
+});
+
+test("everyone with the stress feature follows a stress test; older clients get the summary", async () => {
+  await withServer({ runner: stressRunner({ wrongFrom: 140, delayMs: 3 }) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests", "stop", "stress"]);
+    const bob = await join(roomId, "Bob", undefined, ["stress"]);
+    // Carol's client predates stress tests.
+    const carol = await join(roomId, "Carol");
+
+    for (const file of stressFiles) alice.client.send({ type: "create_file", ...file });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await carol.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "stress_start", solutionPath: "A/sol.py", seed: 100, budgetMs: 25_000 });
+
+    // The room shows the search, and its solution as the active file, as it starts.
+    const started = await carol.client.state((state) => state.running);
+
+    assert.equal(started.activeFilePath, "A/sol.py");
+    assert.equal(started.stressRun?.outcome, "running");
+    assert.deepEqual(
+      [started.stressRun?.generatorPath, started.stressRun?.brutePath, started.stressRun?.seed],
+      ["A/gen.py", "A/brute.py", 100]
+    );
+
+    for (const member of [alice, bob]) {
+      const progress = await member.client.next<StressProgressMessage>(
+        (message) => message.type === "stress_progress",
+        "progress"
+      );
+
+      assert.equal(progress.runId, started.stressRun?.id);
+      assert.ok(progress.iterations > 0);
+
+      const result = await member.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+      assert.equal(result.kind, "stress");
+      assert.equal(result.status, "ok");
+    }
+
+    const summary = await carol.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.match(summary.output, /^\[Stress test by Alice: the outputs differ on seed 140\]\n/);
+    assert.equal(
+      carol.client.messages.some((message) => message.type === "stress_progress"),
+      false,
+      "a client without the feature is sent none of its messages"
+    );
+
+    const finished = await carol.client.state((state) => !state.running);
+    const run = finished.stressRun;
+
+    assert.equal(run?.outcome, "difference");
+    assert.equal(run?.failingSeed, 140);
+    assert.equal(run?.iterations, 41);
+    assert.deepEqual(run?.savedPaths, ["A/stress.in", "A/stress.ans", "A/stress.out"]);
+    assert.equal(finished.files.find((file) => file.path === "A/stress.in")?.content, "140\n");
+    assert.equal(finished.files.find((file) => file.path === "A/stress.ans")?.content, "280\n");
+    assert.equal(finished.runHistory[finished.runHistory.length - 1]?.kind, "stress");
+    assert.equal(finished.runHistory[finished.runHistory.length - 1]?.summary, "difference at seed 140");
+
+    // Whoever joins later finds the result in the room state.
+    const dave = await join(roomId, "Dave", undefined, ["stress"]);
+
+    assert.equal(dave.state.stressRun?.id, run?.id);
+  });
+});
+
+test("a stress test without a generator is refused to the sender only, and nothing changes", async () => {
+  await withServer({ runner: stressRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["stress"]);
+    const bob = await join(roomId, "Bob", undefined, ["stress"]);
+
+    alice.client.send({ type: "create_file", path: "B/sol.py", content: "print(1)\n" });
+    alice.client.send({ type: "create_file", path: "B/brute.py", content: "print(1)\n" });
+    alice.client.send({ type: "create_file", path: "notes.txt" });
+    await bob.client.state((state) => state.activeFilePath === "notes.txt");
+
+    alice.client.send({ type: "stress_start", solutionPath: "B/sol.py" });
+
+    const refused = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(refused.status, "rejected");
+    assert.equal(refused.kind, "stress");
+    assert.match(refused.output, /No generator next to B\/sol\.py\. Add one to B, such as gen\.py/);
+    assert.deepEqual(await bob.client.quiet(), []);
+
+    bob.client.send({ type: "request_control" });
+
+    const state = await alice.client.state((message) => message.controlRequests.includes("Bob"));
+
+    assert.equal(state.activeFilePath, "notes.txt");
+    assert.equal(state.stressRun, undefined);
+  });
+});
+
+test("Stop ends a stress test, and the room says how far it got", async () => {
+  await withServer({ runner: stressRunner({ blockOn: 103 }) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["stop", "stress"]);
+
+    for (const file of stressFiles) alice.client.send({ type: "create_file", ...file });
+    await alice.client.state((state) => state.files.length === stressFiles.length);
+    alice.client.send({ type: "stress_start", solutionPath: "A/sol.py", seed: 100 });
+    await alice.client.state((state) => state.running);
+
+    // Let it reach the seed it hangs on.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    alice.client.send({ type: "stop_run" });
+
+    const result = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.stopped, true);
+    assert.match(result.output, /^\[Stopped by Alice\]\nStress test: no difference in 3 runs before it was stopped\.\n/);
+
+    const finished = await alice.client.state((state) => !state.running);
+
+    assert.equal(finished.stressRun?.outcome, "stopped");
+    assert.equal(finished.stressRun?.iterations, 3);
   });
 });
 

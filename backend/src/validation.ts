@@ -177,6 +177,7 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
 
     case "leave_room":
     case "request_control":
+    case "stop_run":
     case "contest_start":
     case "contest_end":
     case "contest_reset":
@@ -255,6 +256,31 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
         typeof value.activeFileContent !== "string"
       ) {
         return invalid("Invalid activeFileContent");
+      }
+      break;
+
+    case "run_tests":
+      if (!isOptionalString(value.activeFilePath, path)) {
+        return invalid("Invalid activeFilePath");
+      }
+      break;
+
+    case "stress_start":
+      if (
+        !isOptionalString(value.solutionPath, path) ||
+        !isOptionalString(value.generatorPath, path) ||
+        !isOptionalString(value.brutePath, path)
+      ) {
+        return invalid("Invalid program path");
+      }
+      if (value.seed !== undefined && !Number.isSafeInteger(value.seed)) {
+        return invalid("The seed must be a whole number");
+      }
+      if (
+        value.budgetMs !== undefined &&
+        (typeof value.budgetMs !== "number" || !Number.isFinite(value.budgetMs) || value.budgetMs <= 0)
+      ) {
+        return invalid("Invalid budgetMs");
       }
       break;
 

@@ -19,6 +19,9 @@ type PersistedRoom = Omit<
   | "controllerActiveAt"
   | "controlRequestedAt"
   | "controllerCursor"
+  | "runStop"
+  | "testRun"
+  | "stressRun"
 > & {
   savedAt: string;
 };

@@ -4,7 +4,9 @@ import { spawnSync } from "child_process";
 import test from "node:test";
 import { findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
-import type { FileItem, Room, RunResultMessage } from "./types";
+import { runTestsInRoom } from "./runTests";
+import { prepareStressRun } from "./stressTest";
+import type { FileItem, Room, RunResultMessage, TestCaseResultMessage } from "./types";
 
 function commandExists(command: string): boolean {
   const lookupCommand = process.platform === "win32" ? "where.exe" : "which";
@@ -102,6 +104,177 @@ int main() {
   assert.equal(summary.status, "ok");
   assert.equal(details?.stdinContent, "2 5\n");
   assert.match(details?.output ?? "", /stdout:\n7/);
+});
+
+test("a second run of unchanged C++ reuses the compiled program", { skip: !commandExists("g++") }, async () => {
+  const room = createRoom(
+    [
+      {
+        path: "main.cpp",
+        content: "#include <bits/stdc++.h>\nint main() { long long a, b; std::cin >> a >> b; std::cout << a + b << '\\n'; }\n",
+      },
+    ],
+    "main.cpp",
+    { consoleInput: "2 5\n" }
+  );
+
+  const first = await runRoom(room);
+
+  room.consoleInput = "10 20\n";
+  const second = await runRoom(room);
+
+  assertSuccessfulRun(first.result);
+  assertSuccessfulRun(second.result);
+  assert.equal(first.result.compileCached, false);
+  assert.equal(second.result.compileCached, true);
+  assert.equal(second.result.stdout.trim(), "30");
+  assert.match(second.result.output, /\[Compile skipped: code unchanged since the last build\]/);
+  assert.equal(room.runHistory[1].compileCached, true);
+});
+
+test("editing an included header compiles again", { skip: !commandExists("g++") }, async () => {
+  const room = createRoom(
+    [
+      {
+        path: "A/main.cpp",
+        content: '#include <cstdio>\n#include "x.h"\nint main() { std::printf("%d\\n", VALUE); }\n',
+      },
+      { path: "A/x.h", content: "#define VALUE 1\n" },
+    ],
+    "A/main.cpp"
+  );
+
+  const before = await runRoom(room);
+  const header = room.files.find((file) => file.path === "A/x.h");
+
+  assert.ok(header);
+  header.content = "#define VALUE 2\n";
+
+  const after = await runRoom(room);
+  const again = await runRoom(room);
+
+  assert.equal(before.result.stdout.trim(), "1", before.result.output);
+  assert.equal(after.result.stdout.trim(), "2", after.result.output);
+  assert.equal(after.result.compileCached, false);
+  assert.equal(again.result.compileCached, true);
+  assert.equal(again.result.stdout.trim(), "2");
+});
+
+test("sample tests run a real compiled solution: one passes, one fails", { skip: !commandExists("g++") }, async () => {
+  const room = createRoom(
+    [
+      {
+        path: "A/sol.cpp",
+        content:
+          "#include <iostream>\nint main() { long long a, b; std::cin >> a >> b; std::cout << a + b << '\\n'; }\n",
+      },
+      { path: "A/1.in", content: "2 5\n" },
+      { path: "A/1.ans", content: "7\n" },
+      { path: "A/2.in", content: "10 20\n" },
+      { path: "A/2.ans", content: "31\n" },
+    ],
+    "A/sol.cpp"
+  );
+  const cases: TestCaseResultMessage[] = [];
+  const result = await runTestsInRoom(room, "Alice", { onCase: (message) => cases.push(message) });
+
+  assert.equal(result.status, "ok", result.output);
+  assert.match(result.output, /\[Tests by Alice: 1 of 2 passed\]/);
+  assert.deepEqual(
+    cases.map((message) => [message.case.name, message.case.verdict, message.case.stdout]),
+    [
+      ["1", "accepted", "7\n"],
+      ["2", "wrong_answer", "30\n"],
+    ]
+  );
+  assert.deepEqual(cases[1].case.firstDifference, {
+    kind: "different",
+    line: 1,
+    expectedLine: 1,
+    expected: "31",
+    actual: "30",
+  });
+  assert.equal(room.testRun?.state, "finished");
+  assert.equal(room.runHistory[0].summary, "1/2 passed");
+});
+
+/** Prints n, then n random numbers, from the seed given as its first argument. */
+const randomListGenerator = `import random, sys
+random.seed(int(sys.argv[1]))
+n = random.randint(1, 5)
+print(n)
+print(*[random.randint(1, 10) for _ in range(n)])
+`;
+
+const maximumBruteForce = "input()\nprint(max(map(int, input().split())))\n";
+
+test("a stress test with real Python programs finds where the solution goes wrong", { skip: !hasPython() }, async () => {
+  const room = createRoom(
+    [
+      { path: "S/gen.py", content: randomListGenerator },
+      { path: "S/brute.py", content: maximumBruteForce },
+      // Wrong when the largest number comes only first.
+      { path: "S/sol.py", content: "input()\na = list(map(int, input().split()))\nprint(max(a[1:] or a))\n" },
+    ],
+    "S/sol.py"
+  );
+  const prepared = prepareStressRun(room, "Alice", { seed: 1, budgetMs: 20_000 });
+
+  assert.ok(prepared.ok, prepared.ok ? "" : prepared.reason);
+
+  const result = await prepared.start();
+  const run = room.stressRun;
+
+  assert.equal(run?.outcome, "difference", result.output);
+  assert.equal(result.status, "ok");
+  assert.deepEqual(run?.savedPaths, ["S/stress.in", "S/stress.ans", "S/stress.out"]);
+
+  // The saved input really is one the two disagree on.
+  const input = room.files.find((file) => file.path === "S/stress.in")?.content || "";
+  const numbers = input.split("\n")[1].split(" ").map(Number);
+
+  assert.equal(room.files.find((file) => file.path === "S/stress.ans")?.content.trim(), String(Math.max(...numbers)));
+  assert.notEqual(room.files.find((file) => file.path === "S/stress.out")?.content.trim(), String(Math.max(...numbers)));
+
+  // stress.in with stress.ans is now a sample test: it fails until the solution is fixed.
+  const before = await runTestsInRoom(room, "Alice");
+
+  assert.match(before.output, /0 of 1 passed/, before.output);
+
+  const solution = room.files.find((file) => file.path === "S/sol.py");
+
+  assert.ok(solution);
+  solution.content = maximumBruteForce;
+
+  const after = await runTestsInRoom(room, "Alice");
+
+  assert.match(after.output, /1 of 1 passed/, after.output);
+});
+
+test("a correct solution survives its time budget; how many iterations a second", { skip: !hasPython() }, async (t) => {
+  const room = createRoom(
+    [
+      { path: "gen.py", content: randomListGenerator },
+      { path: "brute.py", content: maximumBruteForce },
+      { path: "sol.py", content: "input()\nprint(max(map(int, input().split())))\n" },
+    ],
+    "sol.py"
+  );
+  const prepared = prepareStressRun(room, "Alice", { budgetMs: 2000 });
+
+  assert.ok(prepared.ok);
+
+  const result = await prepared.start();
+  const run = room.stressRun;
+
+  assert.equal(run?.outcome, "no_difference", result.output);
+  assert.ok((run?.iterations ?? 0) > 0);
+  t.diagnostic(
+    `Python generator, brute force and solution, without a sandbox: ${run?.iterations} iterations in ${run?.elapsedMs} ms (${(
+      ((run?.iterations ?? 0) * 1000) /
+      (run?.elapsedMs || 1)
+    ).toFixed(1)} per second)`
+  );
 });
 
 test("runs Python with console stdin", { skip: !hasPython() }, async () => {

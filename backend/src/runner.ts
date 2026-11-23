@@ -10,6 +10,7 @@ import {
   runCommand,
   type LanguageContext,
 } from "./sandbox/languages";
+import { createRunId, recordRun } from "./runDetails";
 import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
 import {
   createRunQueue,
@@ -22,6 +23,7 @@ import type {
   Room,
   RunRecord,
   RunResultMessage,
+  RunSource,
   RunStatus,
 } from "./types";
 import {
@@ -32,8 +34,6 @@ import {
 } from "./workspace";
 
 export { getLanguageFromPath } from "./sandbox/languages";
-
-const MAX_RUN_HISTORY = 50;
 
 export type RunnerDeps = {
   executor?: Executor;
@@ -80,10 +80,6 @@ function getJavaClassToRun(buildDir: string, fallbackClassName: string): string 
   return fallbackClassName;
 }
 
-function createId(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
 function clip(value: string, maxLength: number): string {
   if (value.length <= maxLength) {
     return value;
@@ -92,23 +88,27 @@ function clip(value: string, maxLength: number): string {
   return `${value.slice(0, maxLength)}\n[... truncated for history]\n`;
 }
 
-function appendRunRecord(room: Room, record: Omit<RunRecord, "id">): void {
+function appendRunRecord(
+  room: Room,
+  record: Omit<RunRecord, "id">,
+  source: RunSource | undefined
+): void {
   const keep = ROOM_LIMITS.storedRunOutputSize;
 
-  // History is sent to every member with each room update, so it keeps a
-  // shorter copy of the output than the live result that was just shown.
-  room.runHistory.push({
-    id: createId("run"),
-    ...record,
-    output: clip(record.output, keep * 2),
-    stdout: clip(record.stdout, keep),
-    stderr: clip(record.stderr, keep),
-    stdinContent: clip(record.stdinContent, keep),
-  });
-
-  if (room.runHistory.length > MAX_RUN_HISTORY) {
-    room.runHistory = room.runHistory.slice(-MAX_RUN_HISTORY);
-  }
+  // The history keeps a shorter copy of the output than the live result
+  // that was just shown; older clients still get it with room updates.
+  recordRun(
+    room,
+    {
+      id: createRunId(),
+      ...record,
+      output: clip(record.output, keep * 2),
+      stdout: clip(record.stdout, keep),
+      stderr: clip(record.stderr, keep),
+      stdinContent: clip(record.stdinContent, keep),
+    },
+    source
+  );
 }
 
 function seconds(ms: number): string {
@@ -175,6 +175,8 @@ export async function runCodeInRoom(
   // the queue or executes cannot change what is being run.
   const filesAtStart: FileItem[] = room.files.map((file) => ({ ...file }));
   const sourcePath = activeFile.path;
+  // Kept with the run, so the file can be restored as it was run.
+  const source: RunSource = { path: sourcePath, content: activeFile.content };
   const activeDir = path.posix.dirname(sourcePath);
   const stdinMode = room.stdinMode || "console";
   const inputPath = activeDir === "." ? "input.in" : `${activeDir}/input.in`;
@@ -250,7 +252,7 @@ export async function runCodeInRoom(
       wallTimeMs: message.wallTimeMs,
       memoryKb: message.memoryKb,
       outputTruncated: message.outputTruncated,
-    });
+    }, source);
 
     return message;
   };

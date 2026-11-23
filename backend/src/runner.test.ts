@@ -1,7 +1,8 @@
 import assert from "assert/strict";
-import { createDefaultRoom } from "./roomActions";
+import { createDefaultRoom, updateFileContent } from "./roomActions";
 import { spawnSync } from "child_process";
 import test from "node:test";
+import { findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
 import type { FileItem, Room, RunResultMessage } from "./types";
 
@@ -35,7 +36,6 @@ function createRoom(
     stdinMode: options.stdinMode ?? "console",
     runHistory: [],
     controlTimeline: [],
-    auditEvents: [],
   };
 }
 
@@ -49,6 +49,13 @@ async function runRoom(room: Room): Promise<{
   });
 
   return { result, progress };
+}
+
+/** The room's latest run: its summary, and the details kept with it. */
+function lastRun(room: Room) {
+  const summary = room.runHistory[room.runHistory.length - 1];
+
+  return { summary, details: findRunDetails("runner-test", room, summary.id) };
 }
 
 function assertSuccessfulRun(result: RunResultMessage): void {
@@ -85,12 +92,16 @@ int main() {
   assertSuccessfulRun(result);
   assert.match(result.stdout, /7/);
   assert.equal(room.runHistory.length, 1);
-  assert.equal(room.runHistory[0].runner, "Alice");
-  assert.equal(room.runHistory[0].filePath, "main.cpp");
-  assert.equal(room.runHistory[0].language, "cpp");
-  assert.equal(room.runHistory[0].stdinMode, "console");
-  assert.equal(room.runHistory[0].stdinContent, "2 5\n");
-  assert.match(room.runHistory[0].output, /stdout:\n7/);
+
+  const { summary, details } = lastRun(room);
+
+  assert.equal(summary.runner, "Alice");
+  assert.equal(summary.filePath, "main.cpp");
+  assert.equal(summary.language, "cpp");
+  assert.equal(summary.stdinMode, "console");
+  assert.equal(summary.status, "ok");
+  assert.equal(details?.stdinContent, "2 5\n");
+  assert.match(details?.output ?? "", /stdout:\n7/);
 });
 
 test("runs Python with console stdin", { skip: !hasPython() }, async () => {
@@ -229,8 +240,8 @@ int main() {
 
   assertSuccessfulRun(result);
   assert.match(result.stdout, /121/);
-  assert.equal(room.runHistory[0].stdinMode, "file");
-  assert.equal(room.runHistory[0].stdinContent, "11\n");
+  assert.equal(lastRun(room).summary.stdinMode, "file");
+  assert.equal(lastRun(room).details?.stdinContent, "11\n");
 });
 
 test("compile failures store stdin snapshots", { skip: !commandExists("g++") }, async () => {
@@ -252,28 +263,26 @@ test("compile failures store stdin snapshots", { skip: !commandExists("g++") }, 
 
   assert.notEqual(result.exitCode, 0);
   assert.equal(room.runHistory.length, 1);
-  assert.equal(room.runHistory[0].stdinMode, "console");
-  assert.equal(room.runHistory[0].stdinContent, "compile stdin\n");
-  assert.match(room.runHistory[0].output, /\[Compile failed\]/);
+  assert.equal(lastRun(room).summary.stdinMode, "console");
+  assert.equal(lastRun(room).summary.status, "compile_error");
+  assert.equal(lastRun(room).details?.stdinContent, "compile stdin\n");
+  assert.match(lastRun(room).details?.output ?? "", /\[Compile failed\]/);
 });
 
-test("keeps only the latest 50 run history records", { skip: !hasPython() }, async () => {
-  const room = createRoom(
-    [
-      {
-        path: "main.py",
-        content: "print('history')\n",
-      },
-    ],
-    "main.py"
+test("each run keeps the file it ran, as it was when it started", { skip: !hasPython() }, async () => {
+  const room = createRoom([{ path: "A/main.py", content: "print('first')\n" }], "A/main.py");
+
+  assertSuccessfulRun((await runRoom(room)).result);
+  updateFileContent(room, "A/main.py", "print('second')\n");
+  assertSuccessfulRun((await runRoom(room)).result);
+
+  const [first, second] = room.runHistory.map((run) =>
+    findRunDetails("runner-test", room, run.id)
   );
 
-  for (let i = 0; i < 51; i++) {
-    const { result } = await runRoom(room);
-    assertSuccessfulRun(result);
-  }
-
-  assert.equal(room.runHistory.length, 50);
-  assert.equal(room.runHistory[0].runner, "Alice");
-  assert.match(room.runHistory[0].output, /history/);
+  assert.deepEqual(first?.source, { path: "A/main.py", content: "print('first')\n" });
+  assert.deepEqual(second?.source, { path: "A/main.py", content: "print('second')\n" });
+  assert.match(second?.output ?? "", /second/);
+  // The summaries in the room carry neither output nor source.
+  assert.equal(JSON.stringify(room.runHistory).includes("print("), false);
 });

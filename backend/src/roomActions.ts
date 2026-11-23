@@ -1,6 +1,6 @@
-import type { AuditEventAction, ClientInfo, ControlEventType, Room } from "./types";
+import type { ClientInfo, ControlEventType, Room, RunSource } from "./types";
 import { createDefaultContest } from "./contestActions";
-import { appendAuditEvent, appendControlEvent } from "./events";
+import { appendControlEvent } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
 import { isCoach } from "./session";
 import {
@@ -31,7 +31,6 @@ export function createDefaultRoom(): Room {
     stdinMode: "console",
     runHistory: [],
     controlTimeline: [],
-    auditEvents: [],
     contest: createDefaultContest(),
     locked: false,
   };
@@ -50,10 +49,6 @@ export function addClientToRoom(room: Room, client: ClientInfo): ActionResult {
   }
 
   room.clients.push(client);
-  appendAuditEvent(room, {
-    action: "member_joined",
-    actor: client.userName,
-  });
 
   // A coach never takes control: with only coaches in, nobody has it, and
   // the first member of the team to arrive gets it.
@@ -85,10 +80,6 @@ export function removeClientFromRoomState(
   room.controlRequests = room.controlRequests.filter(
     (name) => name !== removedUserName
   );
-  appendAuditEvent(room, {
-    action: "member_left",
-    actor: removedUserName,
-  });
 
   let newController = room.currentController;
   let controllerChanged = false;
@@ -100,7 +91,6 @@ export function removeClientFromRoomState(
       type: "auto_transferred",
       actor: "system",
       note: "Previous controller left the room",
-      auditDetail: `Previous controller ${removedUserName} left`,
     });
   }
 
@@ -129,11 +119,6 @@ export function detachClient(
   room.controlRequests = room.controlRequests.filter(
     (name) => name !== removedUserName
   );
-  appendAuditEvent(room, {
-    action: "member_left",
-    actor: removedUserName,
-    detail: "disconnected",
-  });
 
   return {
     removedUserName,
@@ -159,7 +144,6 @@ export function transferControlFromAbsentController(
     type: "auto_transferred",
     actor: "system",
     note,
-    auditDetail: `Previous controller ${previousController} is gone`,
   });
 
   return { controllerChanged: true, newController };
@@ -181,7 +165,6 @@ export function transferControlFromIdleController(
     type: "idle_transferred",
     actor: "system",
     note: "Previous controller was idle",
-    auditDetail: `Previous controller ${room.currentController} was idle`,
   });
 }
 
@@ -213,11 +196,6 @@ export function requestControl(room: Room, userName: string): ActionResult {
       previousController: room.currentController,
       nextController: room.currentController,
     });
-    appendAuditEvent(room, {
-      action: "control_requested",
-      actor: userName,
-      target: room.currentController || undefined,
-    });
   }
 
   return { ok: true };
@@ -248,15 +226,6 @@ type ControlChange = {
   /** The member who moved control, or "system". */
   actor: string;
   note?: string;
-  auditDetail?: string;
-};
-
-/** How each kind of change is written in the audit log, if at all. */
-const AUDIT_ACTIONS: Partial<Record<ControlEventType, AuditEventAction>> = {
-  approved: "control_approved",
-  handed_over: "control_handed_over",
-  auto_transferred: "control_auto_transferred",
-  idle_transferred: "control_idle_transferred",
 };
 
 /**
@@ -283,7 +252,6 @@ function moveControl(room: Room, next: string | null, change: ControlChange): Ac
   }
 
   const previousController = room.currentController;
-  const auditAction = AUDIT_ACTIONS[change.type];
 
   room.currentController = next;
   room.controllerActiveAt = Date.now();
@@ -300,15 +268,6 @@ function moveControl(room: Room, next: string | null, change: ControlChange): Ac
     nextController: next,
     ...(change.note ? { note: change.note } : {}),
   });
-
-  if (auditAction) {
-    appendAuditEvent(room, {
-      action: auditAction,
-      actor: change.actor,
-      target: next ?? undefined,
-      ...(change.auditDetail ? { detail: change.auditDetail } : {}),
-    });
-  }
 
   return { ok: true };
 }
@@ -376,11 +335,6 @@ export function rejectControl(
       targetUserName,
       previousController: room.currentController,
       nextController: room.currentController,
-    });
-    appendAuditEvent(room, {
-      action: "control_rejected",
-      actor: currentUserName,
-      target: targetUserName,
     });
   }
 
@@ -717,4 +671,41 @@ export function deleteItem(
   }
 
   return { ok: true };
+}
+
+/** A free name next to `filePath`: "A/main.cpp" gives "A/main.restored.cpp". */
+export function restoredCopyPath(room: Room, filePath: string): string {
+  const slash = filePath.lastIndexOf("/");
+  const dir = filePath.slice(0, slash + 1);
+  const name = filePath.slice(slash + 1);
+  const dot = name.lastIndexOf(".");
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const extension = dot > 0 ? name.slice(dot) : "";
+
+  for (let attempt = 1; ; attempt++) {
+    const candidate = `${dir}${stem}.restored${attempt > 1 ? `-${attempt}` : ""}${extension}`;
+
+    if (!hasFile(room, candidate) && !hasFolder(room, candidate)) return candidate;
+  }
+}
+
+/**
+ * Put a run's file back as it was when the run started, or create it again
+ * if it is gone. With `asCopy` it goes next to the file under a new name
+ * instead. Either way it becomes the active file, so everyone sees it.
+ */
+export function restoreRunFile(
+  room: Room,
+  source: RunSource,
+  asCopy: boolean
+): ActionResult & { path?: string } {
+  const target = asCopy ? restoredCopyPath(room, source.path) : source.path;
+  const result = hasFile(room, target)
+    ? updateFileContent(room, target, source.content)
+    : createFile(room, target, source.content);
+
+  if (!result.ok) return result;
+
+  room.activeFilePath = target;
+  return { ok: true, path: target };
 }

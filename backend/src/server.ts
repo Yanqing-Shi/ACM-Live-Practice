@@ -6,12 +6,7 @@ import fs from "fs";
 import path from "path";
 import { offeredCapabilities } from "./capabilities";
 import { ROOM_LIMITS } from "./limits";
-import {
-  clearPersistedAuditEvents,
-  flushRoomSave,
-  purgeIdleRooms,
-  queueRoomSave,
-} from "./persistence";
+import { flushRoomSave, purgeIdleRooms, queueRoomSave } from "./persistence";
 import { dropStaleCursor } from "./presence";
 import { createRateLimiter, type RateLimiter } from "./rateLimit";
 import { broadcastRoomStateMessage } from "./roomBroadcast";
@@ -122,8 +117,6 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
     next();
   });
   app.use(express.json({ limit: "8mb" }));
-
-  clearPersistedAuditEvents();
 
   function broadcastRoomState(roomId: string): void {
     const room = rooms[roomId];

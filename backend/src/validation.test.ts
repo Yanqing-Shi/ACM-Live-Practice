@@ -82,6 +82,9 @@ test("client messages with wrong field types are rejected", () => {
     },
     { type: "point", path: "a.cpp", startLine: -1, endLine: 0 },
     { type: "point", path: "a.cpp", startLine: 0 },
+    { type: "restore_run_file" },
+    { type: "restore_run_file", runId: "" },
+    { type: "restore_run_file", runId: "run-1", asCopy: "yes" },
   ];
 
   for (const message of bad) {

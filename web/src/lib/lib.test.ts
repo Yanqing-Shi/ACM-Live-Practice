@@ -1,14 +1,24 @@
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { formatEvent } from "../components/BottomPanel";
-import { fetchServerCaps } from "./api";
-import type { ContestState, ControlEvent, RoomStateMessage } from "../protocol";
+import type {
+  ContestState,
+  ControlEvent,
+  RoomReview,
+  RoomStateMessage,
+  RunRecord,
+  RunSummary,
+} from "../protocol";
 import {
   applyLocalFileEdit,
   applyServerMessage,
+  displayedOutput,
   initialRoomClientState,
+  showOutput,
   type LocalEditContext,
+  type RunOutput,
 } from "../state/roomReducer";
-import { readServerCaps, WEB_CLIENT } from "./capabilities";
+import { fetchReview, fetchRunDetails, fetchServerCaps } from "./api";
+import { CLIENT_CAPABILITIES, readServerCaps, WEB_CLIENT } from "./capabilities";
 import { createClockNotifyPref } from "./clockNotify";
 import {
   CLOCK_ALERT_MINUTES,
@@ -33,6 +43,14 @@ import {
   getEditorDisplayState,
   getEditorPermissionState,
 } from "./permissions";
+import {
+  axisPercent,
+  formatSpan,
+  reviewSpan,
+  runLanes,
+  verdictGroup,
+} from "./review";
+import { inlineRunRecord, listRuns, RunDetailsCache } from "./runs";
 import { createSessionStore } from "./sessionStore";
 import { applyTextEdit, minimalEdit } from "./textDiff";
 import {
@@ -1307,5 +1325,318 @@ describe("capability handshake", () => {
   test("introduces itself as the web app", () => {
     expect(WEB_CLIENT.app).toBe("web");
     expect(typeof WEB_CLIENT.version).toBe("string");
+  });
+
+  test("asks for run summaries instead of full run records", () => {
+    expect(CLIENT_CAPABILITIES).toContain("runs");
+  });
+});
+
+// --- run history: summaries in room updates, details fetched on demand ---------
+
+function runRecord(overrides: Partial<RunRecord> = {}): RunRecord {
+  return {
+    id: "run-1",
+    runner: "Alice",
+    filePath: "A/main.cpp",
+    language: "cpp",
+    startedAt: "2026-11-21T10:00:00.000Z",
+    finishedAt: "2026-11-21T10:00:01.000Z",
+    output: "[Finished by Alice]\nExit code: 0\n\nstdout:\nsum=42\n",
+    stdout: "sum=42\n",
+    stderr: "",
+    exitCode: 0,
+    timedOut: false,
+    stdinMode: "console",
+    stdinContent: "20 22\n",
+    ...overrides,
+  };
+}
+
+function runSummary(overrides: Partial<RunSummary> = {}): RunSummary {
+  return {
+    id: "run-1",
+    runner: "Alice",
+    filePath: "A/main.cpp",
+    language: "cpp",
+    startedAt: "2026-11-21T10:00:00.000Z",
+    finishedAt: "2026-11-21T10:00:01.000Z",
+    exitCode: 0,
+    timedOut: false,
+    stdinMode: "console",
+    status: "ok",
+    ...overrides,
+  };
+}
+
+describe("run history", () => {
+  test("summaries are listed as sent; an older server's records the same way", () => {
+    const slim = roomState({ runs: [runSummary({ id: "a" }), runSummary({ id: "b", status: "time_limit" })] });
+
+    expect(listRuns(slim).map((run) => [run.id, run.status])).toEqual([
+      ["a", "ok"],
+      ["b", "time_limit"],
+    ]);
+    expect(inlineRunRecord(slim, "a")).toBe(undefined);
+
+    const old = roomState({
+      runHistory: [
+        runRecord({ id: "x" }),
+        runRecord({ id: "y", exitCode: 1, output: "[Compile failed]\n\nerror\n" }),
+        runRecord({ id: "z", exitCode: null, timedOut: true }),
+        runRecord({ id: "w", exitCode: 0, status: "memory_limit" }),
+      ],
+    });
+
+    expect(listRuns(old).map((run) => [run.id, run.status])).toEqual([
+      ["x", "ok"],
+      ["y", "compile_error"],
+      ["z", "time_limit"],
+      ["w", "memory_limit"],
+    ]);
+    expect(inlineRunRecord(old, "y")?.stdinContent).toBe("20 22\n");
+  });
+
+  test("a run's details are fetched once, kept, and fetched again after a failure", async () => {
+    const fetched: string[] = [];
+    let offline = true;
+    const cache = new RunDetailsCache(async (runId) => {
+      fetched.push(runId);
+      if (runId === "flaky" && offline) throw new Error("Failed to fetch");
+      return runRecord({ id: runId });
+    });
+    let notified = 0;
+
+    cache.subscribe(() => (notified += 1));
+
+    const first = cache.load("run-1");
+
+    expect(cache.get("run-1")).toEqual({ state: "loading" });
+    expect(cache.load("run-1")).toBe(first);
+    expect((await first).id).toBe("run-1");
+    expect(cache.get("run-1")).toEqual({ state: "ready", record: runRecord() });
+    expect((await cache.load("run-1")).id).toBe("run-1");
+    expect(fetched).toEqual(["run-1"]);
+    expect(notified).toBe(2);
+
+    await expect(cache.load("flaky")).rejects.toThrow("Failed to fetch");
+    expect(cache.get("flaky")).toEqual({ state: "failed", error: "Failed to fetch" });
+
+    offline = false;
+    expect((await cache.load("flaky")).id).toBe("flaky");
+    expect(fetched).toEqual(["run-1", "flaky", "flaky"]);
+  });
+
+  test("the cache keeps the runs used most recently", async () => {
+    const cache = new RunDetailsCache(async (runId) => runRecord({ id: runId }), 2);
+
+    await cache.load("a");
+    await cache.load("b");
+    await cache.load("a");
+    await cache.load("c");
+
+    expect(cache.get("b")).toBe(undefined);
+    expect(cache.get("a")?.state).toBe("ready");
+    expect(cache.get("c")?.state).toBe("ready");
+  });
+
+  test("the output tab shows the live result, a run picked from history, or the last run", () => {
+    const live: RunOutput = { text: "live", status: "ok", runner: "Alice", receivedAt: 5 };
+    const nothing = () => undefined;
+    const ready = (record: RunRecord) => () => ({ state: "ready" as const, record });
+
+    expect(displayedOutput(live, runSummary(), nothing)).toBe(live);
+    expect(displayedOutput(null, undefined, nothing)).toBe(null);
+
+    // Joined after a run: the last run is shown while its output loads, and
+    // without a new time, so the Output tab is not brought to the front.
+    expect(
+      displayedOutput(null, runSummary({ id: "r1", status: "runtime_error", runner: "Bob" }), nothing)
+    ).toEqual({
+      text: "Loading this run's output…",
+      status: "runtime_error",
+      runner: "Bob",
+      receivedAt: 0,
+      runId: "r1",
+    });
+    expect(displayedOutput(null, runSummary(), ready(runRecord()))?.text).toContain("sum=42");
+    expect(displayedOutput(null, runSummary(), ready(runRecord({ output: "" })))?.text).toBe(
+      "(No saved output)"
+    );
+    expect(
+      displayedOutput(null, runSummary(), () => ({ state: "failed", error: "Failed to fetch" }))?.text
+    ).toBe("Could not load this run's output: Failed to fetch");
+
+    // A picked run keeps the time it was picked at while its text arrives.
+    const picked: RunOutput = { text: "", status: "ok", runner: "Alice", receivedAt: 9, runId: "r2" };
+    const details = (runId: string) =>
+      runId === "r2" ? { state: "ready" as const, record: runRecord({ output: "picked" }) } : undefined;
+
+    expect(displayedOutput(picked, runSummary({ id: "r3" }), details)).toEqual({
+      ...picked,
+      text: "picked",
+    });
+  });
+
+  test("room updates keep the summaries; a live result replaces a picked run", () => {
+    const state = applyServerMessage(
+      initialRoomClientState,
+      roomState({ runs: [runSummary()] }),
+      0,
+      editContext()
+    );
+
+    expect(state.room?.runs).toEqual([runSummary()]);
+    expect(state.room?.runHistory).toEqual([]);
+
+    const picked = showOutput(state, {
+      text: "",
+      status: "ok",
+      runner: "Alice",
+      receivedAt: 1,
+      runId: "run-1",
+    });
+    const next = applyServerMessage(
+      picked,
+      {
+        type: "run_result",
+        output: "fresh",
+        stdout: "fresh",
+        stderr: "",
+        exitCode: 0,
+        timedOut: false,
+        runner: "Bob",
+        status: "ok",
+      },
+      2,
+      editContext()
+    );
+
+    expect(next.output).toEqual({ text: "fresh", status: "ok", runner: "Bob", receivedAt: 2 });
+  });
+});
+
+describe("run details over HTTP", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test("one run is fetched with the seat's token", async () => {
+    const calls: unknown[][] = [];
+
+    vi.stubGlobal("fetch", async (...args: unknown[]) => {
+      calls.push(args);
+      return new Response(JSON.stringify(runRecord({ id: "run 1/2" })), { status: 200 });
+    });
+
+    expect((await fetchRunDetails("ABCDEF", "seat-token", "run 1/2")).id).toBe("run 1/2");
+    expect(calls).toEqual([
+      ["/rooms/ABCDEF/runs/run%201%2F2", { headers: { Authorization: "Bearer seat-token" } }],
+    ]);
+  });
+
+  test("refusals and unreadable answers become readable errors", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(JSON.stringify({ type: "error", message: "You are not a member of this room" }), {
+          status: 403,
+        })
+    );
+    await expect(fetchRunDetails("ABCDEF", "t", "run-1")).rejects.toThrow(
+      "You are not a member of this room"
+    );
+
+    vi.stubGlobal("fetch", async () => new Response("null", { status: 200 }));
+    await expect(fetchRunDetails("ABCDEF", "t", "run-1")).rejects.toThrow(/could not be read/);
+  });
+});
+
+describe("review", () => {
+  function review(overrides: Partial<RoomReview> = {}): RoomReview {
+    return {
+      generatedAt: "2026-11-21T12:00:00.000Z",
+      window: { start: "2026-11-21T10:00:00.000Z", end: "2026-11-21T12:00:00.000Z", contest: true },
+      members: [],
+      runs: [],
+      ...overrides,
+    };
+  }
+
+  test("moments are placed along the window, kept inside its ends", () => {
+    const span = reviewSpan(review());
+
+    expect(span).not.toBe(null);
+    expect(axisPercent("2026-11-21T10:00:00.000Z", span!)).toBe(0);
+    expect(axisPercent("2026-11-21T10:30:00.000Z", span!)).toBe(25);
+    expect(axisPercent("2026-11-21T12:00:00.000Z", span!)).toBe(100);
+    expect(axisPercent("2026-11-21T09:00:00.000Z", span!)).toBe(0);
+    expect(axisPercent("2026-11-21T13:00:00.000Z", span!)).toBe(100);
+    expect(axisPercent("not a time", span!)).toBe(0);
+    expect(reviewSpan(review({ window: null }))).toBe(null);
+    // A window of no length still has a usable axis.
+    const instant = reviewSpan(
+      review({ window: { start: "2026-11-21T10:00:00.000Z", end: "2026-11-21T10:00:00.000Z", contest: false } })
+    );
+
+    expect(instant!.end - instant!.start).toBe(1);
+  });
+
+  test("keyboard time reads in hours, minutes or seconds", () => {
+    expect(formatSpan(0)).toBe("0 s");
+    expect(formatSpan(40_000)).toBe("40 s");
+    expect(formatSpan(12 * 60_000)).toBe("12 min");
+    expect(formatSpan(125 * 60_000)).toBe("2 h 5 min");
+    expect(formatSpan(5 * 3_600_000)).toBe("5 h 0 min");
+  });
+
+  test("runs get one lane per file, in the order the files were first run", () => {
+    const lanes = runLanes([
+      runSummary({ id: "1", filePath: "B/main.py" }),
+      runSummary({ id: "2", filePath: "A/main.cpp" }),
+      runSummary({ id: "3", filePath: "B/main.py" }),
+    ]);
+
+    expect(lanes.map((lane) => [lane.filePath, lane.runs.map((run) => run.id)])).toEqual([
+      ["B/main.py", ["1", "3"]],
+      ["A/main.cpp", ["2"]],
+    ]);
+  });
+
+  test("verdicts are grouped for colour", () => {
+    expect(verdictGroup("ok")).toBe("ok");
+    expect(verdictGroup("compile_error")).toBe("compile");
+    expect(verdictGroup("time_limit")).toBe("time");
+    expect(verdictGroup("runtime_error")).toBe("error");
+    expect(verdictGroup("memory_limit")).toBe("error");
+    expect(verdictGroup("rejected")).toBe("other");
+  });
+});
+
+describe("review over HTTP", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  test("the review is fetched with the seat's token; refusals are explained", async () => {
+    const calls: unknown[][] = [];
+    const body: RoomReview = { generatedAt: "", window: null, members: [], runs: [] };
+
+    vi.stubGlobal("fetch", async (...args: unknown[]) => {
+      calls.push(args);
+      return new Response(JSON.stringify(body), { status: 200 });
+    });
+
+    expect(await fetchReview("ABCDEF", "seat-token")).toEqual(body);
+    expect(calls).toEqual([["/rooms/ABCDEF/review", { headers: { Authorization: "Bearer seat-token" } }]]);
+
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(JSON.stringify({ message: "You are not a member of this room" }), { status: 403 })
+    );
+    await expect(fetchReview("ABCDEF", "t")).rejects.toThrow("You are not a member of this room");
+
+    vi.stubGlobal("fetch", async () => new Response("{}", { status: 200 }));
+    await expect(fetchReview("ABCDEF", "t")).rejects.toThrow(/could not be read/);
   });
 });

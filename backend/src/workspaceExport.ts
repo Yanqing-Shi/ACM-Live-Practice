@@ -61,18 +61,16 @@ function createJsonEntry(path: string, value: unknown): ZipEntry {
 }
 
 function createWorkspaceEntries(roomId: string, room: Room): ZipEntry[] {
+  const snapshot = buildRoomSnapshot(roomId, room);
   const entries: ZipEntry[] = room.files.map((file: FileItem) => ({
     path: normalizeZipPath(file.path),
     content: Buffer.from(file.content, "utf8"),
   }));
 
   entries.push(
-    createJsonEntry("_icpc_export/run-history.json", room.runHistory),
+    createJsonEntry("_icpc_export/run-history.json", snapshot.runHistory),
     createJsonEntry("_icpc_export/control-timeline.json", room.controlTimeline),
-    createJsonEntry(
-      "_icpc_export/room-snapshot.json",
-      buildRoomSnapshot(roomId, room)
-    )
+    createJsonEntry("_icpc_export/room-snapshot.json", snapshot)
   );
 
   return entries;

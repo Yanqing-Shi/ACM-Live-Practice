@@ -29,6 +29,8 @@ In the room window:
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
 | Get warned before the end | A warning appears at 60, 15, 5 and 1 minutes left and when time is up, and the status-bar clock turns yellow in the last five minutes. Change the minutes with `icpcLive.clockAlerts`; an empty list turns the warnings off. |
 | Add a problem's sample tests | While you hold control, click Competitive Companion's button on the problem page. See [Sample tests from Competitive Companion](#sample-tests-from-competitive-companion). |
+| See an earlier run | Click it in **Run History** for its output. Right-click it for **Show Source**, the file as that run used it, or **Restore File** to put that file back (or a copy next to it) while you hold control. |
+| Look back after practice | **ICPC Live: Show Review**, or the graph button on **Run History**: who had the keyboard and for how long, and every run with its verdict. |
 | Invite teammates | **ICPC Live: Copy Invite Link**. They can join from a browser or from VS Code. |
 | Keep newcomers out | Click the status bar item for the room menu and choose **Lock room** (or **ICPC Live: Lock Room**). Nobody new can join with the code; teammates with a seat can still come back. **Room locked** in the Room view, or **Unlock room** in the same menu, opens it again. Any member of the team can do both; a coach cannot. |
 

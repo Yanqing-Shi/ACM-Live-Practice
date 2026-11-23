@@ -9,6 +9,8 @@ import { CheckIcon, CopyIcon, KeyboardIcon, LockIcon, MoreIcon } from "./icons";
 function MenuButton({
   canImport,
   lock,
+  canReview,
+  onOpenReview,
   onExportZip,
   onExportSnapshot,
   onImportSnapshot,
@@ -18,6 +20,8 @@ function MenuButton({
   canImport: boolean;
   /** Null when the server cannot lock rooms. */
   lock: { locked: boolean; disabled: boolean; onToggle: () => void } | null;
+  canReview: boolean;
+  onOpenReview: () => void;
   onExportZip: () => void;
   onExportSnapshot: () => void;
   onImportSnapshot: () => void;
@@ -76,6 +80,13 @@ function MenuButton({
       </button>
       {open ? (
         <div className="menu-list" role="menu">
+          {item("Review…", onOpenReview, {
+            disabled: !canReview,
+            title: canReview
+              ? "Who had the keyboard, and every run over time"
+              : "This server does not offer a review yet",
+          })}
+          <hr />
           {item("Download workspace (.zip)", onExportZip)}
           {item("Download snapshot (.json)", onExportSnapshot)}
           {item("Import snapshot…", onImportSnapshot, {
@@ -114,6 +125,8 @@ export function TopBar({
   canLock,
   isCoach,
   send,
+  canReview,
+  onOpenReview,
   onRequestControl,
   onGiveControl,
   onToggleLock,
@@ -141,6 +154,9 @@ export function TopBar({
   /** This member watches as a coach: they never take control. */
   isCoach: boolean;
   send: (message: ClientMessage) => void;
+  /** Whether the server offers the review. */
+  canReview: boolean;
+  onOpenReview: () => void;
   onRequestControl: () => void;
   onGiveControl: (userName: string) => void;
   onToggleLock: () => void;
@@ -291,6 +307,8 @@ export function TopBar({
               ? { locked, disabled: phase !== "joined", onToggle: onToggleLock }
               : null
           }
+          canReview={canReview}
+          onOpenReview={onOpenReview}
           onExportZip={onExportZip}
           onExportSnapshot={onExportSnapshot}
           onImportSnapshot={onImportSnapshot}

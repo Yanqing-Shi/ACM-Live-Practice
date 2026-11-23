@@ -47,11 +47,24 @@ export type ContestState = {
  * - "presence": the others see the controller's cursor (`update_cursor`,
  *   `cursor_updated`), and any member can point at lines for everyone
  *   (`point`, `pointed`).
+ * - "runs": room updates list runs as summaries (`room_state.runs`) instead
+ *   of full records; a run's output and input come from
+ *   `GET /rooms/:roomId/runs/:runId`.
+ * - "restore": the server accepts `restore_run_file`.
+ * - "review": the server answers `GET /rooms/:roomId/review` (`RoomReview`).
  *
  * `GET /health` lists the same features as `caps`, so a client can find out
  * before joining, for example whether to offer joining as a coach.
  */
-export type Capability = "handoff" | "lock" | "idle" | "roles" | "presence";
+export type Capability =
+  | "handoff"
+  | "lock"
+  | "idle"
+  | "roles"
+  | "presence"
+  | "runs"
+  | "restore"
+  | "review";
 
 /**
  * A seat's role, when it is not a team member's. A coach watches: never
@@ -258,6 +271,17 @@ export type PointMessage = {
   endLine: number;
 };
 
+/**
+ * Put a run's file back as it was when the run started, creating it again
+ * if it was deleted. Only sent when the server listed "restore".
+ */
+export type RestoreRunFileMessage = {
+  type: "restore_run_file";
+  runId: string;
+  /** Write it next to the file under a new name instead of over it. */
+  asCopy?: boolean;
+};
+
 export type ClientMessage =
   | JoinRoomMessage
   | LeaveRoomMessage
@@ -280,7 +304,8 @@ export type ClientMessage =
   | ContestResetMessage
   | SetRoomLockMessage
   | UpdateCursorMessage
-  | PointMessage;
+  | PointMessage
+  | RestoreRunFileMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> client
@@ -320,6 +345,31 @@ export type RunRecord = {
 };
 
 /**
+ * A run record without the program's output and input, as `room_state.runs`
+ * lists it. The full record comes from `GET /rooms/:roomId/runs/:runId`
+ * (member token required) and never changes once the run has finished.
+ */
+export type RunSummary = Omit<
+  RunRecord,
+  "output" | "stdout" | "stderr" | "stdinContent" | "status"
+> & {
+  /** Always set, also for runs recorded before verdicts existed. */
+  status: RunStatus;
+};
+
+/** The file a run executed, as it was when the run started. */
+export type RunSource = {
+  path: string;
+  content: string;
+};
+
+/** One run in full, as `GET /rooms/:roomId/runs/:runId` returns it. */
+export type RunDetails = RunRecord & {
+  /** Missing for runs recorded before sources were kept. */
+  source?: RunSource;
+};
+
+/**
  * Clients must expect types they do not know: servers add new ones (for
  * example "handed_over", control given without a request, and
  * "idle_transferred", control that passed from an idle controller to the
@@ -352,6 +402,37 @@ export type MemberState = {
   role?: MemberRole;
 };
 
+// ---------------------------------------------------------------------------
+// Review (GET /rooms/:roomId/review, member token required)
+// ---------------------------------------------------------------------------
+
+/** A stretch of time during which one member held control. */
+export type KeyboardInterval = {
+  start: string;
+  end: string;
+};
+
+export type MemberKeyboardTime = {
+  name: string;
+  /** Time holding control inside the review's window, in milliseconds. */
+  keyboardMs: number;
+  intervals: KeyboardInterval[];
+};
+
+/** Who had the keyboard and for how long, and the runs over time. */
+export type RoomReview = {
+  generatedAt: string;
+  /**
+   * The span covered: the contest once it has started, otherwise everything
+   * on record. Null when there is nothing to review yet.
+   */
+  window: { start: string; end: string; contest: boolean } | null;
+  /** Every seat, most keyboard time first. */
+  members: MemberKeyboardTime[];
+  /** Runs started inside the window, oldest first. */
+  runs: RunSummary[];
+};
+
 /** Sent once after a successful join. The client keeps the token to rejoin. */
 export type SessionMessage = {
   type: "session";
@@ -378,7 +459,18 @@ export type RoomStateMessage = {
   activeFilePath: string;
   consoleInput: string;
   stdinMode: StdinMode;
+  /**
+   * The latest 50 runs as full records, oldest first. Empty for connections
+   * that announced "runs": they get `runs` instead.
+   */
   runHistory: RunRecord[];
+  /**
+   * The latest 50 runs, oldest first, without output and input. Sent only
+   * to connections that announced "runs". The room keeps more runs, which
+   * the review lists (`GET /rooms/:roomId/review`); each one comes from
+   * `GET /rooms/:roomId/runs/:runId`.
+   */
+  runs?: RunSummary[];
   controlTimeline: ControlEvent[];
   contest: ContestState;
   running: boolean;

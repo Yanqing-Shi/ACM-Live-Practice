@@ -115,6 +115,32 @@ test("three people join with one code, share a keyboard, run code and time a con
 
   await expect(bob.getByRole("tab", { name: "History (1)" })).toBeVisible();
 
+  // --- Run history ------------------------------------------------------------------
+  // Room updates list runs without their output and input; they are fetched
+  // from the server when a run is opened.
+  const isRunDetails = (response: { url(): string }) => /\/rooms\/\w+\/runs\//.test(response.url());
+  const bobFetch = bob.waitForResponse(isRunDetails);
+
+  await bob.getByRole("tab", { name: "History (1)" }).click();
+  await bob.locator(".history-row").first().click();
+  expect((await bobFetch).status()).toBe(200);
+  await expect(bob.getByTestId("run-output")).toContainText("sum=42");
+
+  await alice.getByRole("tab", { name: "Input" }).click();
+  await alice.getByLabel("Program input").fill("1 1\n");
+  await alice.getByRole("tab", { name: "History (1)" }).click();
+  await alice.getByRole("button", { name: "Reuse input" }).click();
+  await expect(alice.getByLabel("Program input")).toHaveValue("20 22\n");
+
+  // Someone who opens the room after the run still sees its output.
+  const carolFetch = carol.waitForResponse(isRunDetails);
+
+  await carol.reload();
+  await expect(carol.getByTestId("room-code")).toHaveText(code);
+  expect((await carolFetch).status()).toBe(200);
+  await carol.getByRole("tab", { name: "Output" }).click();
+  await expect(carol.getByTestId("run-output")).toContainText("sum=42");
+
   // --- Control moves on request ---------------------------------------------------
   await bob.getByRole("button", { name: "Request control" }).click();
   await expect(bob.getByRole("button", { name: "Control requested…" })).toBeDisabled();

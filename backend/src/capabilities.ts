@@ -10,6 +10,9 @@ export const SERVER_CAPABILITIES: readonly Capability[] = [
   "idle",
   "roles",
   "presence",
+  "runs",
+  "restore",
+  "review",
 ];
 
 const KNOWN = new Set<string>(SERVER_CAPABILITIES);

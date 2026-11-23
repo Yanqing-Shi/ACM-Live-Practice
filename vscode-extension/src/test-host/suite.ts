@@ -12,6 +12,7 @@ import type {
   ClientMessage,
   ErrorMessage,
   RoomStateMessage,
+  RunRecord,
   RunResultMessage,
   ServerMessage,
 } from "../protocol";
@@ -359,7 +360,6 @@ export async function run(): Promise<void> {
 
     assert.equal(result.status, "ok", result.output);
     assert.match(result.stdout, /answer 42/);
-    await until("the run to appear in the history", () => client.state?.runHistory.length === 1);
     step("Run executes the open file with the typed input; everyone gets the result");
 
     // --- Samples from Competitive Companion ----------------------------------------------
@@ -444,6 +444,63 @@ export async function run(): Promise<void> {
     await settings.update("companion.enabled", true, vscode.ConfigurationTarget.Global);
     await until("the listener on the new port", () => api.companion.port() === otherPort);
     step("samples sent by Competitive Companion become test files for everyone; settings move or stop the listener");
+
+    // --- Run History ---------------------------------------------------------------------
+    // This window announced "runs": room updates list the run without its
+    // output, and opening it in Run History fetches the output.
+    const listed = await until("the run to appear in the history", () => client.state?.runs?.[0]);
+
+    assert.equal(client.state?.runHistory.length, 0);
+    assert.equal("output" in listed, false, "the room update carries no output");
+
+    const opened = await vscode.commands.executeCommand<RunRecord | undefined>(
+      "icpcLive.openRunOutput",
+      listed
+    );
+
+    assert.match(opened?.output ?? "", /answer 42/);
+    assert.equal(opened?.stdinContent, "6 7\n");
+    // The teammate announced nothing, as an older client, and gets full records.
+    await until("the teammate's history", () => bob.state?.runHistory.length === 1);
+    assert.match(bob.state?.runHistory[0].output ?? "", /answer 42/);
+    step("Run History lists runs without output and fetches it when a run is opened");
+
+    // --- Looking back: a run's file, restoring it, the review ------------------------------
+    const ranSource = "a, b = map(int, input().split())\nprint('answer', a * b)\n";
+
+    await fs.writeFile(at("run.py"), text("print('changed later')\n"));
+    await until("the change to reach the teammate", () => bob.content("run.py") === "print('changed later')\n");
+
+    const sourceDocument = await vscode.commands.executeCommand<vscode.TextDocument | undefined>(
+      "icpcLive.showRunSource",
+      listed
+    );
+
+    assert.equal(sourceDocument?.uri.scheme, "icpc-live-view", "a read-only document");
+    assert.equal(sourceDocument?.getText(), ranSource);
+    step("Show Source opens the file as the run used it, read-only");
+
+    // The answer is given here; a person picks it in a dialog.
+    const restoredPath = await vscode.commands.executeCommand<string | undefined>(
+      "icpcLive.restoreRunFile",
+      listed,
+      "Restore as Copy"
+    );
+
+    assert.equal(restoredPath, "run.restored.py");
+    await until("the copy to reach the teammate", () => bob.content("run.restored.py") === ranSource);
+    assert.equal(bob.content("run.py"), "print('changed later')\n");
+    step("Restore File can put the run's file back as a copy next to it");
+
+    const reviewDocument = await vscode.commands.executeCommand<vscode.TextDocument | undefined>(
+      "icpcLive.showReview"
+    );
+    const report = reviewDocument?.getText() ?? "";
+
+    assert.match(report, /^ICPC Live review of room /);
+    assert.match(report, /Keyboard time\n {2}(Alice|Bob) /);
+    assert.match(report, /run\.py +Alice +finished/);
+    step("Show Review opens a report of keyboard time and runs");
 
     // --- Giving control without being asked ----------------------------------------------
     assert.equal(client.can("handoff"), true, "the server can hand control over directly");

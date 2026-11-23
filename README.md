@@ -16,6 +16,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
 - **Room lock.** Once the team is in, any member of the team can lock the room from the room menu, so a leaked code lets nobody new in. Members who already have a seat can still come back; nobody inside is removed. The lock clears when the last member leaves.
 - **Coach seat.** A coach joins with "Join as coach" and watches everything live without taking one of the team's seats. A coach never holds control and cannot ask for it or lock the room, but may use the contest clock. Without accounts this is a seat the coach chooses, not a security boundary.
+- **Review.** After practice, see who had the keyboard and for how long, and every run on a time line with its verdict and the file as it was run. The member with control can restore that file, or a copy of it.
 - **Export.** Download the workspace as a ZIP, or a JSON snapshot that can be imported again.
 
 Problem statements and judging stay on Codeforces, QOJ, or wherever the contest lives. This app does not know about problems and does not judge submissions.
@@ -60,10 +61,10 @@ The end-to-end tests run in Chromium, Firefox and WebKit, one after another. `np
 | Suite | Where | What it covers |
 | --- | --- | --- |
 | Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, limits, persistence |
-| Web | `web/src/lib/*.test.ts` | File tree, permissions, room state merging, contest clock, session storage, editor settings, cursor positions and pointers |
-| Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, Competitive Companion's data and listener, and the client against the real server |
-| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room, samples from Competitive Companion, cursors and pointing |
-| End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, editor settings, the controller's cursor and pointing, refresh, typing under load, server restart |
+| Web | `web/src/lib/*.test.ts` | File tree, permissions, room state merging, run history, review layout, contest clock, session storage, editor settings, cursor positions and pointers |
+| Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, Competitive Companion's data and listener, run details and the review report, and the client against the real server |
+| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Run History, a run's source and restore, the review, Join Room, samples from Competitive Companion, cursors and pointing |
+| End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, run history, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, editor settings, the controller's cursor and pointing, review and restore, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container, as the CI `sandbox` job does. |
 
 ## Layout
@@ -87,7 +88,7 @@ All settings are environment variables read by the backend.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `PORT` | `3001` | HTTP and WebSocket port |
-| `ICPC_DATA_DIR` | `backend/data` | Where rooms are saved (`rooms/<code>.json`) |
+| `ICPC_DATA_DIR` | `backend/data` | Where rooms are saved (`rooms/<code>.json`), with the output, input and source of their runs (`rooms/<code>.runs.jsonl`) |
 | `RUNNER_MODE` | `direct`, or `nsjail` when `NODE_ENV=production` | How code runs. `direct` has no isolation and is refused in production unless `RUNNER_ALLOW_UNSANDBOXED=1`. |
 | `RUN_TIME_LIMIT_MS` | `3000` | CPU time per run (1000 to 10000) |
 | `RUN_MEMORY_LIMIT_MB` | `256` | Memory per run (sandbox only) |
@@ -100,6 +101,7 @@ All settings are environment variables read by the backend.
 | `ICPC_IDLE_HANDOVER_MS` | `60000` | How long a connected controller may do nothing while a teammate asks for control before it passes to them (never sooner than 10 seconds after the request, never while code runs). `0` turns the hand-over off. Up to `3600000`. |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |
 | `ICPC_ROOM_CREATE_LIMIT` | `20` | New rooms one address may create in 10 minutes |
+| `ICPC_RUN_DETAILS_MAX_BYTES` | `16777216` (16 MiB) | Largest run details file per room; the oldest runs' output, input and source are dropped beyond it |
 | `TRUST_PROXY` | off | Set to `1` behind a reverse proxy or tunnel so rate limits see client addresses |
 | `ADMIN_TOKEN` | unset | Enables the admin routes below for requests carrying this bearer token |
 | `CORS_ALLOWED_ORIGINS` | none | Extra browser origins allowed to call the HTTP API |

@@ -1,5 +1,4 @@
 import type { Express, Request, Response } from "express";
-import { appendAuditEvent } from "./events";
 import { ROOM_LIMITS } from "./limits";
 import { createDefaultRoom, markControllerActive } from "./roomActions";
 import {
@@ -11,6 +10,8 @@ import {
   saveRoomToDisk,
 } from "./persistence";
 import { clientAddress, createRateLimiter, type RateLimiter } from "./rateLimit";
+import { buildReview } from "./review";
+import { findRun, findRunDetails } from "./runDetails";
 import { findMemberByToken, safeEqual } from "./session";
 import {
   buildRoomSnapshot,
@@ -322,6 +323,40 @@ export function registerRoomHttpRoutes({
     res.json(buildRoomSnapshot(access.roomId, access.room));
   });
 
+  // One run with its output, input and source. Room updates list runs
+  // without them; clients fetch a run when it is shown.
+  app.get("/rooms/:roomId/runs/:runId", (req, res) => {
+    const access = authorizeMember(req, res);
+    if (!access) return;
+
+    const runId = String(req.params.runId);
+
+    if (!findRun(access.room, runId)) {
+      sendError(res, 404, "That run is no longer in the room's history");
+      return;
+    }
+
+    const record = findRunDetails(access.roomId, access.room, runId);
+
+    if (!record) {
+      sendError(res, 404, "The output of that run is no longer kept");
+      return;
+    }
+
+    // A finished run never changes, so the browser may keep its copy.
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.json(record);
+  });
+
+  // Who had the keyboard and the runs over time. A saved room is read from
+  // disk, so the team can look back after everyone has left.
+  app.get("/rooms/:roomId/review", (req, res) => {
+    const access = authorizeMember(req, res);
+    if (!access) return;
+
+    res.json(buildReview(access.room, new Date()));
+  });
+
   app.get("/rooms/:roomId/workspace.zip", (req, res) => {
     const access = authorizeMember(req, res);
     if (!access) return;
@@ -359,11 +394,6 @@ export function registerRoomHttpRoutes({
 
     try {
       restoreRoomFromSnapshot(room, req.body);
-      appendAuditEvent(room, {
-        action: "snapshot_restored",
-        actor: userName,
-        target: roomId,
-      });
     } catch (error) {
       sendError(res, 400, error instanceof Error ? error.message : String(error));
       return;

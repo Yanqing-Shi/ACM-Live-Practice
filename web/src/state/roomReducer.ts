@@ -1,10 +1,12 @@
 import { readCountdown, type ControlCountdown } from "../lib/countdown";
 import { pointerLifetime, pointerPhase } from "../lib/presence";
+import type { RunDetailsState } from "../lib/runs";
 import type {
   CursorSelection,
   RoomStateMessage,
   RunResultMessage,
   RunStatus,
+  RunSummary,
   ServerMessage,
 } from "../protocol";
 
@@ -14,6 +16,11 @@ export type RunOutput = {
   runner: string;
   /** Local time the message arrived, used to key animations and focus. */
   receivedAt: number;
+  /**
+   * Set for a run from the history whose output is fetched on demand. The
+   * text then comes from its full record (see `displayedOutput`).
+   */
+  runId?: string;
 };
 
 /** The controller's cursor, as the other members see it. */
@@ -39,6 +46,8 @@ export type Pointer = {
    */
   source: "remote" | "local";
 };
+
+export const NO_SAVED_OUTPUT = "(No saved output)";
 
 export type RoomClientState = {
   room: RoomStateMessage | null;
@@ -291,4 +300,34 @@ export function showOutput(
   output: RunOutput | null
 ): RoomClientState {
   return { ...state, output };
+}
+
+/**
+ * What the Output tab shows: the live result or a run picked from the
+ * history, else the room's most recent run, so someone who joins after a run
+ * still sees its result. A run's text comes from its full record, which
+ * `details` looks up and which may still be loading.
+ */
+export function displayedOutput(
+  output: RunOutput | null,
+  lastRun: RunSummary | undefined,
+  details: (runId: string) => RunDetailsState | undefined
+): RunOutput | null {
+  const shown: RunOutput | null =
+    output ??
+    (lastRun
+      ? { text: "", status: lastRun.status, runner: lastRun.runner, receivedAt: 0, runId: lastRun.id }
+      : null);
+
+  if (shown?.runId === undefined) return shown;
+
+  const entry = details(shown.runId);
+  const text =
+    entry?.state === "ready"
+      ? entry.record.output || NO_SAVED_OUTPUT
+      : entry?.state === "failed"
+        ? `Could not load this run's output: ${entry.error}`
+        : "Loading this run's output…";
+
+  return { ...shown, text };
 }

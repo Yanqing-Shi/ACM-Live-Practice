@@ -1,5 +1,6 @@
 import assert from "assert/strict";
 import test from "node:test";
+import { recordControlHolder, timelineController } from "./events";
 import type { ClientInfo } from "./types";
 import {
   addClientToRoom,
@@ -50,7 +51,6 @@ test("first joined user becomes controller", () => {
   assert.equal(room.controlTimeline.length, 1);
   assert.equal(room.controlTimeline[0].type, "assigned");
   assert.equal(room.controlTimeline[0].nextController, "Alice");
-  assert.equal(room.auditEvents[0].action, "member_joined");
 });
 
 test("duplicate username is rejected", () => {
@@ -353,4 +353,48 @@ test("update active file content edits only the active file", () => {
     "hello"
   );
   assert.equal(room.files.length, 1);
+});
+
+test("the timeline is brought in line with who holds control", () => {
+  const room = createDefaultRoom();
+
+  // Nothing to record: nobody held control and nobody does.
+  recordControlHolder(room, "nothing changed");
+  assert.equal(room.controlTimeline.length, 0);
+
+  addClientToRoom(room, mockClient("Alice"));
+  assert.equal(timelineController(room.controlTimeline), "Alice");
+
+  // Control was cleared without an event, as when the room closes.
+  room.currentController = null;
+  recordControlHolder(room, "Everyone left", new Date("2026-11-21T12:00:00.000Z"));
+
+  assert.deepEqual(
+    {
+      type: lastControlEvent(room)?.type,
+      createdAt: lastControlEvent(room)?.createdAt,
+      previousController: lastControlEvent(room)?.previousController,
+      nextController: lastControlEvent(room)?.nextController,
+      note: lastControlEvent(room)?.note,
+    },
+    {
+      type: "auto_transferred",
+      createdAt: "2026-11-21T12:00:00.000Z",
+      previousController: "Alice",
+      nextController: null,
+      note: "Everyone left",
+    }
+  );
+
+  // Someone was given control without an event, as after an import.
+  room.currentController = "Bob";
+  recordControlHolder(room, "Snapshot imported");
+  assert.equal(lastControlEvent(room)?.type, "assigned");
+  assert.equal(lastControlEvent(room)?.targetUserName, "Bob");
+  assert.equal(timelineController(room.controlTimeline), "Bob");
+
+  const length = room.controlTimeline.length;
+
+  recordControlHolder(room, "nothing changed");
+  assert.equal(room.controlTimeline.length, length);
 });

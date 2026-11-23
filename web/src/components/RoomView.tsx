@@ -7,13 +7,15 @@ import {
   getEditorDisplayState,
 } from "../lib/permissions";
 import { describeLines, nextPointerChange, pointerPhase } from "../lib/presence";
+import { errorText, inlineRunRecord, listRuns, type RunDetailsState } from "../lib/runs";
 import { roomTitle } from "../lib/validation";
-import type { RoomStateMessage, RunRecord } from "../protocol";
-import type { Pointer } from "../state/roomReducer";
+import type { RoomStateMessage, RunSummary } from "../protocol";
+import { displayedOutput, NO_SAVED_OUTPUT, type Pointer } from "../state/roomReducer";
 import { useClockAlerts, useContestClock } from "../state/useContestClock";
 import { useEditorPrefs } from "../state/useEditorPrefs";
 import type { RoomConnection } from "../state/useRoomConnection";
-import { BottomPanel, recordStatus } from "./BottomPanel";
+import { useRunDetails } from "../state/useRunDetails";
+import { BottomPanel } from "./BottomPanel";
 import type { EditorPointer, RevealRequest } from "./CodeEditor";
 import { Countdown } from "./Countdown";
 import { ConfirmDialog } from "./Dialogs";
@@ -23,6 +25,7 @@ import { PlayIcon } from "./icons";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
+const ReviewPanel = lazy(() => import("./ReviewPanel"));
 
 type Dialog =
   | { kind: "delete"; item: TreeItem }
@@ -59,6 +62,7 @@ export function RoomView({
     connection;
   const [dialog, setDialog] = useState<Dialog>(null);
   const [editorPrefs, setEditorPrefs] = useEditorPrefs();
+  const [reviewOpen, setReviewOpen] = useState(false);
   // An observer may look at a file of their own choice instead of following.
   const [localPath, setLocalPath] = useState("");
   // An observer who scrolls by hand, or opens a pointer, stops following
@@ -209,6 +213,19 @@ export function RoomView({
     setFollowPaused(false);
   }
 
+  // Servers that know the "runs" feature list runs without their output and
+  // input, which are fetched when needed. Older servers send them inline.
+  const runDetails = useRunDetails(roomId, sessionToken);
+  const runs = listRuns(room);
+  const lastRun = runs[runs.length - 1];
+  const fetchesRuns = room.runs !== undefined;
+  // Read after a fetch, when the render that started it may be out of date.
+  const canControlNow = useRef(canControl);
+
+  useEffect(() => {
+    canControlNow.current = canControl;
+  }, [canControl]);
+
   const run = useCallback(() => {
     if (!canRun) return;
 
@@ -244,28 +261,55 @@ export function RoomView({
     }
   }
 
-  function showRecord(record: RunRecord) {
-    connection.showRunOutput({
-      text: record.output || "(No saved output)",
-      status: recordStatus(record),
-      runner: record.runner,
-      receivedAt: Date.now(),
+  function runDetailsOf(runId: string): RunDetailsState | undefined {
+    const inline = inlineRunRecord(room, runId);
+
+    return inline ? { state: "ready", record: inline } : runDetails.get(runId);
+  }
+
+  function showRun(run: RunSummary) {
+    const inline = inlineRunRecord(room, run.id);
+    const shown = { status: run.status, runner: run.runner, receivedAt: Date.now() };
+
+    if (inline) {
+      connection.showRunOutput({ ...shown, text: inline.output || NO_SAVED_OUTPUT });
+      return;
+    }
+
+    connection.showRunOutput({ ...shown, text: "", runId: run.id });
+    runDetails.load(run.id).catch((error: unknown) => {
+      addNotice("error", `Could not load the output of that run: ${errorText(error)}`);
     });
   }
 
-  // Someone who joins after a run still sees its result: fall back to the
-  // most recent record until a live result arrives.
-  const lastRecord = room.runHistory[room.runHistory.length - 1];
-  const shownOutput =
-    state.output ??
-    (lastRecord
-      ? {
-          text: lastRecord.output || "(No saved output)",
-          status: recordStatus(lastRecord),
-          runner: lastRecord.runner,
-          receivedAt: 0,
-        }
-      : null);
+  async function reuseInput(run: RunSummary): Promise<boolean> {
+    try {
+      const record = inlineRunRecord(room, run.id) ?? (await runDetails.load(run.id));
+
+      // Control may have moved on while the run was being fetched.
+      if (!canControlNow.current) return false;
+
+      connection.setConsoleInput(record.stdinContent);
+      return true;
+    } catch (error) {
+      addNotice("error", `Could not load the input of that run: ${errorText(error)}`);
+      return false;
+    }
+  }
+
+  // Someone who joins after a run still sees its result: the most recent run
+  // is shown until a live result arrives, and its output is fetched once.
+  const fallbackRunId = state.output === null && fetchesRuns ? lastRun?.id : undefined;
+
+  useEffect(() => {
+    if (fallbackRunId === undefined || runDetails.get(fallbackRunId)) return;
+
+    runDetails.load(fallbackRunId).catch((error: unknown) => {
+      addNotice("error", `Could not load the output of the last run: ${errorText(error)}`);
+    });
+  }, [addNotice, fallbackRunId, runDetails]);
+
+  const shownOutput = displayedOutput(state.output, lastRun, runDetailsOf);
 
   const activeDir = room.activeFilePath.includes("/")
     ? room.activeFilePath.slice(0, room.activeFilePath.lastIndexOf("/"))
@@ -326,6 +370,8 @@ export function RoomView({
         canLock={connection.can("lock") && !isCoach}
         isCoach={isCoach}
         send={send}
+        canReview={connection.can("review")}
+        onOpenReview={() => setReviewOpen(true)}
         onRequestControl={() => send({ type: "request_control" })}
         // `send` delivers what was just typed before the hand-over.
         onGiveControl={(name) => send({ type: "give_control", targetUserName: name })}
@@ -531,12 +577,12 @@ export function RoomView({
             inputFileExists={room.files.some((file) => file.path === inputFilePath)}
             output={shownOutput}
             running={room.running}
-            runHistory={room.runHistory}
+            runs={runs}
             controlTimeline={room.controlTimeline}
             onConsoleInput={connection.setConsoleInput}
             onStdinMode={(stdinMode) => send({ type: "update_stdin_mode", stdinMode })}
-            onShowRecord={showRecord}
-            onLoadInput={(record) => connection.setConsoleInput(record.stdinContent)}
+            onShowRun={showRun}
+            onReuseInput={reuseInput}
           />
         </div>
       </div>
@@ -553,6 +599,28 @@ export function RoomView({
           if (file) setDialog({ kind: "import", file });
         }}
       />
+
+      {reviewOpen ? (
+        <Suspense fallback={null}>
+          <ReviewPanel
+            roomId={roomId}
+            sessionToken={sessionToken}
+            runDetails={runDetails}
+            canRestore={canControl && connection.can("restore")}
+            restoreHint={
+              connection.can("restore")
+                ? "Only the member with control can restore a file."
+                : "This server cannot restore files."
+            }
+            onRestore={(run, asCopy) => {
+              // Close the review, so the restored file is what you see.
+              setReviewOpen(false);
+              send({ type: "restore_run_file", runId: run.id, asCopy });
+            }}
+            onClose={() => setReviewOpen(false)}
+          />
+        </Suspense>
+      ) : null}
 
       {dialog?.kind === "delete" ? (
         <ConfirmDialog

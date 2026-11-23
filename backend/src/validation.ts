@@ -301,6 +301,15 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       }
       break;
 
+    case "restore_run_file":
+      if (!isString(value.runId, 128) || !value.runId) {
+        return invalid("restore_run_file requires runId");
+      }
+      if (value.asCopy !== undefined && typeof value.asCopy !== "boolean") {
+        return invalid("Invalid asCopy");
+      }
+      break;
+
     default:
       return invalid("Unknown message type");
   }

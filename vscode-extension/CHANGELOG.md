@@ -12,6 +12,9 @@
 - Imports a problem's sample tests from the Competitive Companion browser extension: click its button on the problem page, pick a folder in VS Code, and the samples are added to the room for everyone as `1.in`, `1.ans`, `2.in`, `2.ans`, and so on. Only the member with control can import. New settings: `icpcLive.companion.enabled` and `icpcLive.companion.port` (default 4244, which is in Competitive Companion's own list).
 - See the controller's cursor and selection in your editors, in their colour, with their name on hover. While `icpcLive.followController` is on, the editor scrolls to keep their cursor in view. Your own cursor is shown to the others while you hold control.
 - **ICPC Live: Point Here** (in the editor's right-click menu) highlights the selected lines for everyone for a few seconds. When a teammate points at a file you are not looking at, a notification offers to show it. Needs a server with this feature.
+- Room updates no longer carry the output of every run in Run History, which kept them large in a long session. A run's output is loaded from the server the first time you open it, then kept. With an older server, Run History works as before.
+- Right-click a run in Run History for **Show Source**, the file as that run used it, and **Restore File**, which puts it back for the whole team or next to it as a copy (needs control).
+- **ICPC Live: Show Review** (also on the Run History title bar) opens a report of who had the keyboard and for how long, and every run with its verdict and time.
 
 ## 0.2.3
 

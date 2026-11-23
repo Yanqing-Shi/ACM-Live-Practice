@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import type { ControlEvent, RunRecord, RunStatus, StdinMode } from "../protocol";
+import type { ControlEvent, RunStatus, RunSummary, StdinMode } from "../protocol";
 import type { RunOutput } from "../state/roomReducer";
 
-const STATUS_LABELS: Record<RunStatus, string> = {
+export const STATUS_LABELS: Record<RunStatus, string> = {
   queued: "Queued",
   running: "Running",
   ok: "Finished",
@@ -20,13 +20,6 @@ function statusTone(status: RunStatus): string {
   if (status === "queued" || status === "running") return "busy";
   if (status === "rejected") return "neutral";
   return "bad";
-}
-
-export function recordStatus(record: RunRecord): RunStatus {
-  if (record.status) return record.status;
-  if (record.timedOut) return "time_limit";
-  if (record.output.startsWith("[Compile failed]")) return "compile_error";
-  return record.exitCode === 0 ? "ok" : "runtime_error";
 }
 
 export function StatusBadge({ status }: { status: RunStatus }) {
@@ -76,12 +69,12 @@ export function BottomPanel({
   inputFileExists,
   output,
   running,
-  runHistory,
+  runs,
   controlTimeline,
   onConsoleInput,
   onStdinMode,
-  onShowRecord,
-  onLoadInput,
+  onShowRun,
+  onReuseInput,
 }: {
   canControl: boolean;
   stdinMode: StdinMode;
@@ -91,14 +84,18 @@ export function BottomPanel({
   inputFileExists: boolean;
   output: RunOutput | null;
   running: boolean;
-  runHistory: RunRecord[];
+  /** The run history, oldest first. */
+  runs: RunSummary[];
   controlTimeline: ControlEvent[];
   onConsoleInput: (value: string) => void;
   onStdinMode: (mode: StdinMode) => void;
-  onShowRecord: (record: RunRecord) => void;
-  onLoadInput: (record: RunRecord) => void;
+  onShowRun: (run: RunSummary) => void;
+  /** Puts the run's input back in the input box; resolves to whether it did. */
+  onReuseInput: (run: RunSummary) => Promise<boolean>;
 }) {
   const [tab, setTab] = useState<Tab>("input");
+  // The run whose input is being fetched for "Reuse input".
+  const [reusing, setReusing] = useState<string | null>(null);
   const lastOutputAt = useRef(output?.receivedAt ?? 0);
 
   // A new result is what people are waiting for: bring it to the front.
@@ -109,7 +106,16 @@ export function BottomPanel({
     }
   }, [output]);
 
-  const history = runHistory.slice().reverse();
+  const history = runs.slice().reverse();
+
+  async function reuseInput(run: RunSummary) {
+    setReusing(run.id);
+
+    const reused = await onReuseInput(run);
+
+    setReusing((current) => (current === run.id ? null : current));
+    if (reused) setTab("input");
+  }
 
   return (
     <section className="panel bottom-panel" aria-label="Console">
@@ -211,32 +217,30 @@ export function BottomPanel({
             <p className="muted pad">No runs yet.</p>
           ) : (
             <ul className="history-list">
-              {history.map((record) => (
-                <li key={record.id}>
+              {history.map((run) => (
+                <li key={run.id}>
                   <button
                     type="button"
                     className="history-row"
                     onClick={() => {
-                      onShowRecord(record);
+                      onShowRun(run);
                       setTab("output");
                     }}
                   >
-                    <span className="history-time">{formatTime(record.finishedAt)}</span>
-                    <StatusBadge status={recordStatus(record)} />
-                    <span className="history-file">{record.filePath}</span>
-                    <span className="muted">{record.runner}</span>
+                    <span className="history-time">{formatTime(run.finishedAt)}</span>
+                    <StatusBadge status={run.status} />
+                    <span className="history-file">{run.filePath}</span>
+                    <span className="muted">{run.runner}</span>
                   </button>
-                  {canControl && record.stdinMode === "console" ? (
+                  {canControl && run.stdinMode === "console" ? (
                     <button
                       type="button"
                       className="button small"
                       title="Put this run's input back in the input box"
-                      onClick={() => {
-                        onLoadInput(record);
-                        setTab("input");
-                      }}
+                      disabled={reusing === run.id}
+                      onClick={() => void reuseInput(run)}
                     >
-                      Reuse input
+                      {reusing === run.id ? "Loading…" : "Reuse input"}
                     </button>
                   ) : null}
                 </li>

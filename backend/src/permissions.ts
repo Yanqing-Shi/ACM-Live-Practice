@@ -75,6 +75,16 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
     refusal: "error",
     error: "Only the team can lock or unlock the room, not a coach",
   },
+  // Cursor moves and pointing are frequent and disposable: a refused one is
+  // dropped, so a client that has just lost control shows no error.
+  update_cursor: {
+    who: "controller",
+    refusal: "drop",
+    error: "Only the member with control shares a cursor",
+  },
+  // Any member may point, a coach too: pointing at a line is how a coach
+  // talks about the code without ever touching it.
+  point: { who: "member", refusal: "drop" },
 };
 
 export type PermissionResult =

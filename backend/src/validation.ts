@@ -1,5 +1,6 @@
 import { randomInt } from "crypto";
 import { ROOM_LIMITS } from "./limits";
+import { MAX_CURSOR_SELECTIONS } from "./presence";
 import type { ClientMessage } from "./protocol";
 
 export function isValidRoomId(roomId: string): boolean {
@@ -120,6 +121,25 @@ function isStdinMode(value: unknown): value is "console" | "file" {
 
 function isItemType(value: unknown): value is "file" | "folder" {
   return value === "file" || value === "folder";
+}
+
+/** A zero-based line or column. */
+function isTextIndex(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isTextPosition(value: unknown): boolean {
+  return isObject(value) && isTextIndex(value.line) && isTextIndex(value.ch);
+}
+
+function isSelectionList(value: unknown): boolean {
+  return (
+    Array.isArray(value) &&
+    value.length <= MAX_CURSOR_SELECTIONS &&
+    value.every(
+      (item) => isObject(item) && isTextPosition(item.anchor) && isTextPosition(item.head)
+    )
+  );
 }
 
 /**
@@ -262,6 +282,22 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
     case "set_room_lock":
       if (typeof value.locked !== "boolean") {
         return invalid("set_room_lock requires locked: true or false");
+      }
+      break;
+
+    case "update_cursor":
+      if (!isString(value.path, path) || !isSelectionList(value.selections)) {
+        return invalid("update_cursor requires path and selections");
+      }
+      break;
+
+    case "point":
+      if (
+        !isString(value.path, path) ||
+        !isTextIndex(value.startLine) ||
+        !isTextIndex(value.endLine)
+      ) {
+        return invalid("point requires path, startLine and endLine");
       }
       break;
 

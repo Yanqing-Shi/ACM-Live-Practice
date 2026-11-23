@@ -8,6 +8,7 @@ import WebSocket from "ws";
 import type { FolderChoice } from "../companion";
 import type { ExtensionApi } from "../extension";
 import type {
+  Capability,
   ClientMessage,
   ErrorMessage,
   RoomStateMessage,
@@ -59,13 +60,16 @@ async function rejects(label: string, action: () => Thenable<unknown>, pattern: 
   assert.fail(`${label}: expected it to be refused`);
 }
 
-/** Bob: a teammate using nothing but the wire protocol. */
+/**
+ * Bob: a teammate using nothing but the wire protocol. Unless `caps` are
+ * given, it announces no optional features, like a client from before them.
+ */
 class Teammate {
   state: RoomStateMessage | null = null;
   readonly messages: ServerMessage[] = [];
   private socket: WebSocket | undefined;
 
-  async join(name: string): Promise<void> {
+  async join(name: string, caps: Capability[] = []): Promise<void> {
     const socket = new WebSocket(identity.serverUrl.replace(/^http/, "ws"));
 
     this.socket = socket;
@@ -94,7 +98,12 @@ class Teammate {
       socket.once("open", () => resolve());
       socket.once("error", reject);
     });
-    this.send({ type: "join_room", roomId: identity.roomId, userName: name });
+    this.send({
+      type: "join_room",
+      roomId: identity.roomId,
+      userName: name,
+      ...(caps.length > 0 ? { caps } : {}),
+    });
     await until("teammate to join", () => this.state?.members.includes(name));
   }
 
@@ -152,6 +161,7 @@ export async function run(): Promise<void> {
   const api = await extension.activate();
   const { client } = api;
   const bob = new Teammate();
+  const carol = new Teammate();
 
   try {
     // --- The window is the room ---------------------------------------------------
@@ -522,11 +532,101 @@ export async function run(): Promise<void> {
     await until("the countdown to end", () => client.controlCountdown === null);
     step("standing idle while a teammate asks passes control to them, documents saved");
 
+    // --- Cursors and pointing ----------------------------------------------------------------
+    // The idle step left control with Bob. Alice shares her cursor and
+    // approves Carol's request below, so Bob hands control back first.
+    bob.send({ type: "give_control", targetUserName: "Alice" });
+    await until("control to come back", () => client.canEdit);
+    await until("files to be writable again", async () =>
+      (await fs.stat(at("run.py"))).permissions === undefined
+    );
+    await until("the room to be declared writable again", () => fs.isWritableFileSystem("icpc-room") === true);
+
+    // How they are drawn cannot be read back, but drawing must not fail:
+    // the client logs a listener that throws, and this collects those.
+    const drawingErrors: unknown[] = [];
+    const logError = console.error;
+
+    console.error = (...args: unknown[]) => {
+      if (String(args[0]).includes("listener failed")) drawingErrors.push(args[1]);
+      logError(...args);
+    };
+
+    // Carol's client understands "presence"; Bob's announces nothing.
+    await carol.join("Carol", ["presence"]);
+
+    const pointingEditor = await vscode.window.showTextDocument(
+      await vscode.workspace.openTextDocument(at("run.py"))
+    );
+
+    pointingEditor.selection = new vscode.Selection(new vscode.Position(1, 0), new vscode.Position(1, 5));
+    await until("Alice's cursor to reach Carol", () =>
+      carol.messages.some(
+        (message) =>
+          message.type === "cursor_updated" &&
+          message.userName === "Alice" &&
+          message.path === "run.py" &&
+          message.selections[0]?.head.line === 1 &&
+          message.selections[0]?.head.ch === 5
+      )
+    );
+
+    await vscode.commands.executeCommand("icpcLive.pointHere");
+    await until("Alice's pointer to reach Carol", () =>
+      carol.messages.some(
+        (message) =>
+          message.type === "pointed" &&
+          message.userName === "Alice" &&
+          message.startLine === 1 &&
+          message.endLine === 1
+      )
+    );
+    assert.ok(
+      api.presence().pointers.some((pointer) => pointer.userName === "Alice"),
+      "Alice sees her own pointer"
+    );
+    assert.equal(
+      bob.messages.some((message) => message.type === "cursor_updated" || message.type === "pointed"),
+      false,
+      "a client that announced nothing gets neither"
+    );
+
+    // Carol takes the keyboard: her cursor and her pointer appear for Alice.
+    carol.send({ type: "request_control" });
+    await until("Carol's request to arrive", () => client.state?.controlRequests.includes("Carol"));
+    await vscode.commands.executeCommand("icpcLive.approveControl");
+    await until("control to move to Carol", () => client.state?.currentController === "Carol");
+
+    carol.send({
+      type: "update_cursor",
+      path: "run.py",
+      selections: [{ anchor: { line: 0, ch: 3 }, head: { line: 0, ch: 7 } }],
+    });
+    await until("Carol's cursor in the extension's presence state", () => {
+      const cursor = api.presence().cursor;
+
+      return cursor?.userName === "Carol" && cursor.path === "run.py" && cursor.selections[0]?.head.ch === 7;
+    });
+
+    carol.send({ type: "point", path: "run.py", startLine: 0, endLine: 1 });
+    await until("Carol's pointer in the extension's presence state", () =>
+      api
+        .presence()
+        .pointers.some((pointer) => pointer.userName === "Carol" && pointer.startLine === 0 && pointer.endLine === 1)
+    );
+
+    // Long enough for the pointers to fade and be removed again.
+    await until("the pointers to expire", () => api.presence().pointers.length === 0, 8000);
+    console.error = logError;
+    assert.deepEqual(drawingErrors, [], "drawing cursors and pointers must not throw");
+    step("cursors and pointers reach teammates both ways; Point Here points at the selected line");
+
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {
     console.error(`\n  ✗ failed after ${steps.length} step(s):`, error);
     throw error;
   } finally {
     bob.close();
+    carol.close();
   }
 }

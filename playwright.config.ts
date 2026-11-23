@@ -36,6 +36,9 @@ export default defineConfig({
       ICPC_DATA_DIR: dataDir,
       RUNNER_MODE: "direct",
       NODE_ENV: "test",
+      // Every spec creates its room from this one address, in each browser in
+      // turn: more than the default 20 rooms in 10 minutes.
+      ICPC_ROOM_CREATE_LIMIT: "1000",
     },
   },
 });

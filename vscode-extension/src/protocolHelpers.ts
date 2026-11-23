@@ -1,5 +1,7 @@
 import type {
+  CursorUpdatedMessage,
   FileItem,
+  PointedMessage,
   RoomStateMessage,
   RunResultMessage,
   ServerMessage,
@@ -13,6 +15,8 @@ export type ServerMessageEffect =
   | { kind: "console_input"; consoleInput: string }
   | { kind: "run"; result: RunResultMessage }
   | { kind: "countdown"; requester: unknown; deadline: unknown }
+  | { kind: "cursor"; message: CursorUpdatedMessage }
+  | { kind: "pointed"; message: PointedMessage }
   | { kind: "error"; message: string; code?: string }
   | { kind: "invalid"; message: string }
   | { kind: "ignored" };
@@ -60,6 +64,14 @@ export function parseServerMessage(raw: string): ServerMessageEffect {
 
   if (message.type === "control_countdown") {
     return { kind: "countdown", requester: message.requester, deadline: message.deadline };
+  }
+
+  if (message.type === "cursor_updated") {
+    return { kind: "cursor", message };
+  }
+
+  if (message.type === "pointed") {
+    return { kind: "pointed", message };
   }
 
   if (message.type === "error") {

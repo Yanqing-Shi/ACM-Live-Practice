@@ -144,4 +144,18 @@ test("a coach may send only what any member may: the clock, not the lock or cont
   });
   assert.equal(checkMessagePermission(room, "Coach", "contest_start").ok, true);
   assert.equal(checkMessagePermission(room, "Coach", "set_room_lock").ok, false);
+  assert.equal(checkMessagePermission(room, "Coach", "point").ok, true);
+  assert.equal(checkMessagePermission(room, "Coach", "update_cursor").ok, false);
+});
+
+test("only the controller shares a cursor, anyone may point, and refusals are silent", () => {
+  const room = createDefaultRoom();
+  addClientToRoom(room, mockClient("Alice"));
+  addClientToRoom(room, mockClient("Bob"));
+
+  assert.deepEqual(checkMessagePermission(room, "Alice", "update_cursor"), { ok: true });
+  assert.equal(checkMessagePermission(room, "Bob", "update_cursor").ok, false);
+  assert.equal(MESSAGE_RULES.update_cursor.refusal, "drop");
+  assert.deepEqual(checkMessagePermission(room, "Bob", "point"), { ok: true });
+  assert.deepEqual(checkMessagePermission(room, "Alice", "point"), { ok: true });
 });

@@ -39,6 +39,8 @@ export type RoomLimits = {
   /** A disconnected seat older than this may be reused when the room is full. */
   staleSeatMs: number;
   roomMaxIdleDays: number;
+  /** New rooms one address may create in 10 minutes. */
+  roomCreateLimit: number;
 };
 
 export function loadRoomLimits(): RoomLimits {
@@ -77,6 +79,7 @@ export function loadRoomLimits(): RoomLimits {
     idleHandoverMs: envInt("ICPC_IDLE_HANDOVER_MS", 60_000, 0, 3_600_000),
     staleSeatMs: 12 * 60 * 60 * 1000,
     roomMaxIdleDays: envInt("ICPC_ROOM_MAX_IDLE_DAYS", 30, 1, 3650),
+    roomCreateLimit: envInt("ICPC_ROOM_CREATE_LIMIT", 20, 1, 100_000),
   };
 }
 

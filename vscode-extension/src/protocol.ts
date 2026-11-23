@@ -47,17 +47,40 @@ export type ContestState = {
  * - "roles": a seat can be a coach's, which watches, never holds control
  *   and does not take one of the team's seats (`join_room.role`,
  *   `session.role`, `MemberState.role`).
+ * - "presence": the others see the controller's cursor (`update_cursor`,
+ *   `cursor_updated`), and any member can point at lines for everyone
+ *   (`point`, `pointed`).
  *
  * `GET /health` lists the same features as `caps`, so a client can find out
  * before joining, for example whether to offer joining as a coach.
  */
-export type Capability = "handoff" | "lock" | "idle" | "roles";
+export type Capability = "handoff" | "lock" | "idle" | "roles" | "presence";
 
 /**
  * A seat's role, when it is not a team member's. A coach watches: never
  * holds control, cannot ask for it, and has its own seats outside the team's.
  */
 export type MemberRole = "coach";
+
+// ---------------------------------------------------------------------------
+// Presence: the controller's cursor, and pointing at lines
+// ---------------------------------------------------------------------------
+
+/**
+ * A place in a file: a zero-based line, and a column counted in UTF-16 code
+ * units from the start of that line (what VS Code reports, and Monaco's
+ * column minus one).
+ */
+export type TextPosition = {
+  line: number;
+  ch: number;
+};
+
+/** One selection. `head` is where the caret is; equal to `anchor` when nothing is selected. */
+export type CursorSelection = {
+  anchor: TextPosition;
+  head: TextPosition;
+};
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -212,6 +235,32 @@ export type SetRoomLockMessage = {
   locked: boolean;
 };
 
+/**
+ * Where the controller's cursor is (capability "presence"). Only the member
+ * holding control may send it; anyone else's is dropped without a reply. The
+ * controller sends it after the edits it refers to, so the others always have
+ * that text first.
+ */
+export type UpdateCursorMessage = {
+  type: "update_cursor";
+  path: string;
+  /** The primary selection first; at most 8. Empty: no cursor to show. */
+  selections: CursorSelection[];
+};
+
+/**
+ * Point at whole lines for everyone for a few seconds (capability
+ * "presence"). Any member may send it. Nothing is saved, and it is not sent
+ * back: the sender shows its own pointer.
+ */
+export type PointMessage = {
+  type: "point";
+  path: string;
+  /** Zero-based and inclusive. */
+  startLine: number;
+  endLine: number;
+};
+
 export type ClientMessage =
   | JoinRoomMessage
   | LeaveRoomMessage
@@ -232,7 +281,9 @@ export type ClientMessage =
   | ContestStartMessage
   | ContestEndMessage
   | ContestResetMessage
-  | SetRoomLockMessage;
+  | SetRoomLockMessage
+  | UpdateCursorMessage
+  | PointMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> client
@@ -363,6 +414,33 @@ export type ConsoleInputUpdatedMessage = {
   updatedBy: string;
 };
 
+/**
+ * The controller's cursor moved (capability "presence"). Sent to the other
+ * members, and to a member who joins later right after their first
+ * `room_state`. Empty `selections` means the cursor is gone, for example
+ * because control moved to someone else.
+ */
+export type CursorUpdatedMessage = {
+  type: "cursor_updated";
+  userName: string;
+  path: string;
+  selections: CursorSelection[];
+};
+
+/**
+ * A member points at lines (capability "presence"). Sent to the other
+ * members; show it for `ttlMs` milliseconds, then let it fade.
+ */
+export type PointedMessage = {
+  type: "pointed";
+  userName: string;
+  path: string;
+  /** Zero-based and inclusive, `startLine <= endLine`. */
+  startLine: number;
+  endLine: number;
+  ttlMs: number;
+};
+
 export type ErrorCode =
   | "invalid_message"
   | "not_joined"
@@ -424,4 +502,6 @@ export type ServerMessage =
   | ConsoleInputUpdatedMessage
   | ErrorMessage
   | RunResultMessage
-  | ControlCountdownMessage;
+  | ControlCountdownMessage
+  | CursorUpdatedMessage
+  | PointedMessage;

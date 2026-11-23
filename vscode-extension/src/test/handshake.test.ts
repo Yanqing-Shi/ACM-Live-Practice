@@ -144,3 +144,43 @@ test("a server from before the handshake offers no optional features", async () 
     await server.close();
   }
 });
+
+test("cursors and pointers are sent only to a server that listed presence", async () => {
+  const cases: Array<[unknown, boolean]> = [
+    [undefined, false],
+    [[], false],
+    [["presence"], true],
+  ];
+
+  for (const [sessionCaps, listed] of cases) {
+    const server = await fakeServer(sessionCaps);
+    const client = new RoomClient({ tokens, capabilities: ["presence"] });
+
+    try {
+      await client.connect({ serverUrl: server.serverUrl, roomId: "ABCDEF", userName: "Alice" });
+
+      const join = server.received.find((message) => message.type === "join_room");
+
+      assert.ok(join && join.type === "join_room");
+      assert.deepEqual(join.caps, ["presence"]);
+
+      client.shareCursor("a.cpp", [{ anchor: { line: 0, ch: 0 }, head: { line: 0, ch: 2 } }]);
+
+      if (listed) {
+        assert.ok(client.point("a.cpp", 0, 0));
+      } else {
+        assert.throws(() => client.point("a.cpp", 0, 0), /cannot show pointers/);
+      }
+
+      await new Promise((resolve) => setTimeout(resolve, 50));
+
+      const types = server.received.map((message) => message.type);
+
+      assert.equal(types.includes("update_cursor"), listed, JSON.stringify(sessionCaps));
+      assert.equal(types.includes("point"), listed, JSON.stringify(sessionCaps));
+    } finally {
+      client.disconnect();
+      await server.close();
+    }
+  }
+});

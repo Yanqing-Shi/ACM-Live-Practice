@@ -12,6 +12,7 @@ import {
   purgeIdleRooms,
   queueRoomSave,
 } from "./persistence";
+import { dropStaleCursor } from "./presence";
 import { createRateLimiter, type RateLimiter } from "./rateLimit";
 import { broadcastRoomStateMessage } from "./roomBroadcast";
 import { registerRoomHttpRoutes } from "./roomHttpRoutes";
@@ -40,6 +41,10 @@ export type IcpcServerOptions = {
   frontendDir?: string | null;
   createRoomLimiter?: RateLimiter;
   joinLimiter?: RateLimiter;
+  /** Cursor updates per connection (default 30 a second). */
+  cursorLimiter?: RateLimiter;
+  /** Pointing per connection (default 5 in 10 seconds). */
+  pointLimiter?: RateLimiter;
   heartbeatMs?: number;
   log?: (message: string) => void;
 };
@@ -91,7 +96,7 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
   const allowedOrigins = new Set(options.corsAllowedOrigins || []);
   const createRoomLimiter =
     options.createRoomLimiter ||
-    createRateLimiter({ windowMs: 10 * 60_000, max: 20 });
+    createRateLimiter({ windowMs: 10 * 60_000, max: ROOM_LIMITS.roomCreateLimit });
   const joinLimiter =
     options.joinLimiter || createRateLimiter({ windowMs: 60_000, max: 40 });
 
@@ -126,6 +131,9 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
 
     queueRoomSave(roomId, room);
     broadcastRoomStateMessage(roomId, room);
+    // A shared cursor belongs to whoever holds control. Every change of
+    // control ends up here, so this is where a stale cursor is removed.
+    dropStaleCursor(room);
   }
 
   function saveAllRooms(): void {
@@ -206,6 +214,8 @@ export function createIcpcServer(options: IcpcServerOptions = {}): IcpcServer {
     idleHandoverMs: options.idleHandoverMs,
     trustProxy: options.trustProxy,
     joinLimiter,
+    cursorLimiter: options.cursorLimiter,
+    pointLimiter: options.pointLimiter,
     heartbeatMs: options.heartbeatMs,
     log,
   }).roomChanged;

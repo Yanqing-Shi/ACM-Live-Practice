@@ -9,6 +9,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Team code, no accounts.** Create a room, share the 6-character code or the invite link.
 - **One controller.** The server enforces it: observers cannot edit, run, or change input. Control passes on request, or the controller hands it to a teammate by clicking their name. A request does not wait forever on a controller who walked away: if they do nothing for a minute while someone asks (and at least 10 seconds after the request), control passes to whoever asked first. Both see the countdown; typing, running code or declining keeps the keyboard.
 - **Shared editing.** Monaco editor, live for everyone. Each member picks their own font size, tab size, line wrapping and Vim keys (room menu, **Editor settings**); these stay in their browser.
+- **See where the controller is, and point.** Observers see the controller's cursor and selection, and their editor scrolls along when the cursor leaves the view (scrolling by hand pauses that until Follow). Anyone, a coach too, can highlight lines for everyone for a few seconds: click a line number, or use **Point Here for Everyone** in the editor's right-click menu (in VS Code, **ICPC Live: Point Here**).
 - **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented, and rows dragged onto a folder to move them. Text files can be uploaded or dropped in from your computer (up to 256 KiB each, never overwriting), and files and folders can be duplicated; anyone can download a file.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it. While it runs, the browser tab shows the time left, and each member is alerted at 60, 15, 5 and 1 minutes left and when time is up (also as a desktop notification if they turn on **Notify me** in the clock).
@@ -59,10 +60,10 @@ The end-to-end tests run in Chromium, Firefox and WebKit, one after another. `np
 | Suite | Where | What it covers |
 | --- | --- | --- |
 | Backend | `backend/src/**/*.test.ts` | Rooms, seats and tokens, permissions, HTTP authorisation, contest clock, runner, limits, persistence |
-| Web | `web/src/lib/lib.test.ts` | File tree, permissions, room state merging, contest clock, session storage, editor settings |
+| Web | `web/src/lib/*.test.ts` | File tree, permissions, room state merging, contest clock, session storage, editor settings, cursor positions and pointers |
 | Extension | `vscode-extension/src/test` | URI mapping, file-change diffing, clock, Competitive Companion's data and listener, and the client against the real server |
-| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room, samples from Competitive Companion |
-| End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, editor settings, refresh, typing under load, server restart |
+| Extension in VS Code | `vscode-extension/src/test-host` | A real VS Code with a room as its folder: Explorer file operations, live typing, saving, hand-over, read-only, Run, Join Room, samples from Competitive Companion, cursors and pointing |
+| End-to-end | `e2e/` | Chromium, Firefox and WebKit: join by code, edit, run, hand over control, hand-over from an idle controller, contest clock, room lock, coach seat, file tree, editor settings, the controller's cursor and pointing, refresh, typing under load, server restart |
 | Sandbox | `backend/src/sandbox/sandbox.integration.test.ts` | Hostile programs against the real sandbox. Skipped unless run inside the container, as the CI `sandbox` job does. |
 
 ## Layout
@@ -98,6 +99,7 @@ All settings are environment variables read by the backend.
 | `ICPC_CONTROLLER_GRACE_MS` | `20000` | How long a disconnected controller keeps control |
 | `ICPC_IDLE_HANDOVER_MS` | `60000` | How long a connected controller may do nothing while a teammate asks for control before it passes to them (never sooner than 10 seconds after the request, never while code runs). `0` turns the hand-over off. Up to `3600000`. |
 | `ICPC_ROOM_MAX_IDLE_DAYS` | `30` | Saved rooms untouched for longer are deleted |
+| `ICPC_ROOM_CREATE_LIMIT` | `20` | New rooms one address may create in 10 minutes |
 | `TRUST_PROXY` | off | Set to `1` behind a reverse proxy or tunnel so rate limits see client addresses |
 | `ADMIN_TOKEN` | unset | Enables the admin routes below for requests carrying this bearer token |
 | `CORS_ALLOWED_ORIGINS` | none | Extra browser origins allowed to call the HTTP API |

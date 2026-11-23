@@ -12,6 +12,7 @@ import { idleCountdown, trackRequestTimes, type IdleCountdown } from "./idleHand
 import { ROOM_LIMITS } from "./limits";
 import { flushRoomSave, loadRoomFromDisk, queueRoomSave } from "./persistence";
 import { checkMessagePermission } from "./permissions";
+import { copySelections, pointedMessage } from "./presence";
 import { clientAddress, createRateLimiter, type RateLimiter } from "./rateLimit";
 import {
   addClientToRoom,
@@ -50,6 +51,7 @@ import {
   parseClientMessage,
   roomIdCandidates,
 } from "./validation";
+import { hasFile } from "./workspace";
 
 export type RegisterRoomWebSocketOptions = {
   rooms: Record<string, Room>;
@@ -64,6 +66,10 @@ export type RegisterRoomWebSocketOptions = {
   idleHandoverMs?: number;
   trustProxy?: boolean;
   joinLimiter?: RateLimiter;
+  /** Cursor updates per connection; the rest are dropped without a reply. */
+  cursorLimiter?: RateLimiter;
+  /** Pointing per connection; the rest are dropped without a reply. */
+  pointLimiter?: RateLimiter;
   heartbeatMs?: number;
   log?: (message: string) => void;
 };
@@ -120,6 +126,8 @@ export function registerRoomWebSocket(
     idleHandoverMs = ROOM_LIMITS.idleHandoverMs,
     trustProxy = false,
     joinLimiter = createRateLimiter({ windowMs: 60_000, max: 40 }),
+    cursorLimiter = createRateLimiter({ windowMs: 1000, max: 30 }),
+    pointLimiter = createRateLimiter({ windowMs: 10_000, max: 5 }),
     heartbeatMs = 30_000,
     log = console.log,
   }: RegisterRoomWebSocketOptions
@@ -130,6 +138,9 @@ export function registerRoomWebSocket(
   const socketMeta = new Map<WebSocket, { roomId: string; userName: string }>();
   const socketAddress = new Map<WebSocket, string>();
   const aliveSockets = new WeakSet<WebSocket>();
+  // Rate limits are per connection, so each connection gets its own key.
+  const connectionKeys = new WeakMap<WebSocket, string>();
+  let connectionCount = 0;
   // At most one pending hand-over per room: the controller that dropped.
   const graceTimers = new Map<
     string,
@@ -560,6 +571,18 @@ export function registerRoomWebSocket(
     if (clock && caps.has("idle")) {
       sendMessage(socket, countdownMessage(clock.announced));
     }
+
+    // Right after the first room state: where the controller's cursor is.
+    const cursor = room.controllerCursor;
+
+    if (
+      cursor &&
+      caps.has("presence") &&
+      cursor.userName === room.currentController &&
+      cursor.userName !== userName
+    ) {
+      sendMessage(socket, { type: "cursor_updated", ...cursor });
+    }
   }
 
   /** Reply with the action's error, or broadcast the new state. */
@@ -882,7 +905,45 @@ export function registerRoomWebSocket(
       );
       broadcastRoomState(context.roomId);
     },
+
+    // Presence messages over the limit, or about a file that is gone, are
+    // dropped without a reply: they are disposable, and older clients would
+    // show an error for each one.
+    update_cursor(context, data) {
+      const { socket, room, userName } = context;
+
+      if (!cursorLimiter.take(connectionKey(socket)) || !hasFile(room, data.path)) return;
+
+      const cursor = { userName, path: data.path, selections: copySelections(data.selections) };
+
+      if (cursor.selections.length > 0) {
+        room.controllerCursor = cursor;
+      } else {
+        delete room.controllerCursor;
+      }
+
+      sendToRoom(
+        room,
+        { type: "cursor_updated", ...cursor },
+        { except: socket, cap: "presence" }
+      );
+    },
+
+    point(context, data) {
+      const { socket, room, userName } = context;
+
+      if (!pointLimiter.take(connectionKey(socket)) || !hasFile(room, data.path)) return;
+
+      sendToRoom(room, pointedMessage(userName, data.path, data.startLine, data.endLine), {
+        except: socket,
+        cap: "presence",
+      });
+    },
   };
+
+  function connectionKey(socket: WebSocket): string {
+    return connectionKeys.get(socket) ?? "unknown";
+  }
 
   async function handleMessage(socket: WebSocket, raw: Buffer): Promise<void> {
     let decoded: unknown;
@@ -954,6 +1015,7 @@ export function registerRoomWebSocket(
 
   wss.on("connection", (socket: WebSocket, request: IncomingMessage) => {
     socketAddress.set(socket, clientAddress(request, trustProxy));
+    connectionKeys.set(socket, String(++connectionCount));
     aliveSockets.add(socket);
 
     socket.on("pong", () => {
@@ -1008,6 +1070,8 @@ export function registerRoomWebSocket(
 
     graceTimers.clear();
     idleClocks.clear();
+    cursorLimiter.dispose();
+    pointLimiter.dispose();
   });
 
   return { roomChanged: syncIdleClock };

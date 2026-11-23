@@ -449,3 +449,69 @@ test("leaving frees the seat; a second window replaces the first", options, asyn
     stranger.disconnect();
   });
 });
+
+test("the controller's cursor and pointers reach teammates whose client understands them", options, async () => {
+  await withServer({}, async ({ serverUrl, createRoom }) => {
+    const roomId = await createRoom();
+    const tokens = memoryTokens();
+    const clients: RoomClient[] = [];
+    const join = async (userName: string, capabilities: Capability[] = ["presence"]) => {
+      const client = new RoomClient({ tokens, capabilities, requestTimeoutMs: 3000 });
+
+      clients.push(client);
+      await client.connect({ serverUrl, roomId, userName });
+      return client;
+    };
+    const selections = [{ anchor: { line: 1, ch: 0 }, head: { line: 1, ch: 2 } }];
+
+    try {
+      const alice = await join("Alice");
+
+      await alice.request({ type: "create_file", path: "main.cpp", content: "int main() {\n}\n" }, (state) =>
+        state.files.length === 1
+      );
+
+      const bob = await join("Bob");
+      // A client from before presence existed announces nothing.
+      const carol = await join("Carol", []);
+
+      alice.shareCursor("main.cpp", selections);
+      await until(() => bob.presence.cursor !== null, "Bob to see Alice's cursor");
+      assert.deepEqual(bob.presence.cursor, { userName: "Alice", path: "main.cpp", selections });
+
+      // Someone who joins later sees it too, right after the room.
+      const dave = await join("Dave");
+
+      await until(() => dave.presence.cursor?.userName === "Alice", "Dave to see Alice's cursor");
+
+      // An observer has no cursor to share.
+      bob.shareCursor("main.cpp", selections);
+
+      // Anyone points; the others see it, and the pointer's own window shows it.
+      assert.ok(bob.point("main.cpp", 1, 0));
+      await until(
+        () => alice.presence.pointers(Date.now()).some((pointer) => pointer.userName === "Bob"),
+        "Alice to see Bob's pointer"
+      );
+
+      const [seen] = alice.presence.pointers(Date.now());
+
+      assert.deepEqual([seen.startLine, seen.endLine, seen.source], [0, 1, "remote"]);
+      assert.equal(bob.presence.pointers(Date.now())[0].source, "local");
+      assert.equal(alice.presence.cursor, null, "nobody draws their own cursor");
+
+      // When control moves, the cursor is gone for everyone.
+      bob.send({ type: "request_control" });
+      await until(() => alice.state?.controlRequests.includes("Bob") === true, "the request");
+      alice.send({ type: "approve_control", targetUserName: "Bob" });
+      await until(() => dave.presence.cursor === null, "the cursor to be cleared");
+      assert.equal(bob.presence.cursor, null);
+
+      // Carol's client heard none of it.
+      assert.equal(carol.presence.cursor, null);
+      assert.deepEqual(carol.presence.pointers(Date.now()), []);
+    } finally {
+      for (const client of clients) client.disconnect();
+    }
+  });
+});

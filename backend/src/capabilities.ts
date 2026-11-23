@@ -4,7 +4,13 @@ import type { Capability, ClientDescription } from "./protocol";
  * Optional features this server supports, announced in `session.caps` and
  * `GET /health` ("idle" only while the automatic hand-over is turned on).
  */
-export const SERVER_CAPABILITIES: readonly Capability[] = ["handoff", "lock", "idle", "roles"];
+export const SERVER_CAPABILITIES: readonly Capability[] = [
+  "handoff",
+  "lock",
+  "idle",
+  "roles",
+  "presence",
+];
 
 const KNOWN = new Set<string>(SERVER_CAPABILITIES);
 

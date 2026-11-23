@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { createRoom } from "../lib/api";
 import { CLIENT_CAPABILITIES, readServerCaps, WEB_CLIENT } from "../lib/capabilities";
+import { mayPoint, POINT_LIMIT, POINTER_TTL_MS } from "../lib/presence";
 import { createSessionStore } from "../lib/sessionStore";
-import type { Capability, ClientMessage, ErrorCode, MemberRole, ServerMessage } from "../protocol";
+import type {
+  Capability,
+  ClientMessage,
+  CursorSelection,
+  ErrorCode,
+  MemberRole,
+  ServerMessage,
+} from "../protocol";
 import {
+  addPointer,
   applyLocalConsoleInput,
   applyLocalFileEdit,
   applyServerMessage,
   initialRoomClientState,
   showOutput,
   type LocalEditContext,
+  type Pointer,
   type RoomClientState,
   type RunOutput,
 } from "./roomReducer";
@@ -22,17 +32,27 @@ export type ConnectionPhase =
   /** The same seat was opened in another window; this one stepped aside. */
   | "replaced";
 
+/** A button on a notice. Clicking it runs `run` and dismisses the notice. */
+export type NoticeAction = {
+  label: string;
+  run: () => void;
+};
+
 export type Notice = {
   id: number;
   /** "warning" is for the contest clock's alerts. */
   kind: "error" | "info" | "warning";
   text: string;
+  action?: NoticeAction;
+  /** A new notice with the same key replaces this one. */
+  key?: string;
 };
 
 type Action =
   | { type: "server"; message: ServerMessage; receivedAt: number; context: LocalEditContext }
   | { type: "local_file"; path: string; content: string }
   | { type: "local_console"; value: string }
+  | { type: "local_pointer"; pointer: Omit<Pointer, "id">; now: number }
   | { type: "output"; output: RunOutput | null }
   | { type: "reset" };
 
@@ -44,6 +64,8 @@ function reducer(state: RoomClientState, action: Action): RoomClientState {
       return applyLocalFileEdit(state, action.path, action.content);
     case "local_console":
       return applyLocalConsoleInput(state, action.value);
+    case "local_pointer":
+      return addPointer(state, action.pointer, action.now);
     case "output":
       return showOutput(state, action.output);
     case "reset":
@@ -82,6 +104,7 @@ export function useRoomConnection() {
   const [notices, setNotices] = useState<Notice[]>([]);
   // Optional features the server listed in its session message.
   const [serverCaps, setServerCaps] = useState<string[]>([]);
+  const serverCapsRef = useRef<string[]>([]);
 
   const socketRef = useRef<WebSocket | null>(null);
   const phaseRef = useRef<ConnectionPhase>("idle");
@@ -106,20 +129,39 @@ export function useRoomConnection() {
   const sendSeq = useRef(0);
   const sentFiles = useRef(new Map<string, { seq: number; content: string }>());
   const sentConsole = useRef<{ seq: number; value: string } | null>(null);
+  // The controller's latest cursor: waiting to be sent, and the last one
+  // known, which is sent again after a reconnect.
+  const pendingCursor = useRef<{ path: string; selections: CursorSelection[] } | null>(null);
+  const lastCursor = useRef<{ path: string; selections: CursorSelection[] } | null>(null);
+  // When this client pointed recently, to stay within the server's limit.
+  const pointTimes = useRef<number[]>([]);
 
   const changePhase = useCallback((next: ConnectionPhase) => {
     phaseRef.current = next;
     setPhase(next);
   }, []);
 
-  const addNotice = useCallback((kind: Notice["kind"], text: string) => {
-    const id = ++noticeId.current;
+  const addNotice = useCallback(
+    (
+      kind: Notice["kind"],
+      text: string,
+      options: { action?: NoticeAction; key?: string } = {}
+    ) => {
+      const id = ++noticeId.current;
+      const notice: Notice = { id, kind, text, ...options };
 
-    setNotices((current) => [...current.slice(-3), { id, kind, text }]);
-    window.setTimeout(() => {
-      setNotices((current) => current.filter((notice) => notice.id !== id));
-    }, 6000);
-  }, []);
+      setNotices((current) => [
+        ...current
+          .filter((existing) => options.key === undefined || existing.key !== options.key)
+          .slice(-3),
+        notice,
+      ]);
+      window.setTimeout(() => {
+        setNotices((current) => current.filter((existing) => existing.id !== id));
+      }, 6000);
+    },
+    []
+  );
 
   const dismissNotice = useCallback((id: number) => {
     setNotices((current) => current.filter((notice) => notice.id !== id));
@@ -142,6 +184,7 @@ export function useRoomConnection() {
     if (!controllerRef.current) {
       pendingFiles.current.clear();
       pendingConsole.current = null;
+      pendingCursor.current = null;
       return;
     }
 
@@ -165,6 +208,18 @@ export function useRoomConnection() {
       sentConsole.current = { seq, value: consoleInput };
       pendingConsole.current = null;
     }
+
+    // The cursor goes last, after the edits it refers to, so the others
+    // never get a position in text they do not have yet.
+    const cursor = pendingCursor.current;
+
+    if (cursor && serverCapsRef.current.includes("presence")) {
+      if (!rawSend({ type: "update_cursor", path: cursor.path, selections: cursor.selections })) {
+        return;
+      }
+    }
+
+    pendingCursor.current = null;
   }, [rawSend]);
 
   const scheduleFlush = useCallback(() => {
@@ -203,6 +258,18 @@ export function useRoomConnection() {
     [scheduleFlush]
   );
 
+  /** The controller's cursor moved. Only the latest one is kept and sent. */
+  const shareCursor = useCallback(
+    (path: string, selections: CursorSelection[]) => {
+      if (!controllerRef.current) return;
+
+      pendingCursor.current = { path, selections };
+      lastCursor.current = pendingCursor.current;
+      scheduleFlush();
+    },
+    [scheduleFlush]
+  );
+
   const closeSocket = useCallback(() => {
     const socket = socketRef.current;
 
@@ -227,6 +294,8 @@ export function useRoomConnection() {
       pendingConsole.current = null;
       sentFiles.current.clear();
       sentConsole.current = null;
+      pendingCursor.current = null;
+      lastCursor.current = null;
       controllerRef.current = false;
       dispatch({ type: "reset" });
       setJoinError(error);
@@ -293,7 +362,8 @@ export function useRoomConnection() {
         sessionStore.setTabUser(message.roomId, message.userName);
         sessionStore.setLastName(message.userName);
         setIdentity({ roomId: message.roomId, userName: message.userName });
-        setServerCaps(readServerCaps(message.caps));
+        serverCapsRef.current = readServerCaps(message.caps);
+        setServerCaps(serverCapsRef.current);
         dispatch({
           type: "server",
           message,
@@ -346,6 +416,8 @@ export function useRoomConnection() {
           pendingConsole.current = null;
           sentFiles.current.clear();
           sentConsole.current = null;
+          pendingCursor.current = null;
+          lastCursor.current = null;
         } else {
           // This state already contains every edit up to ackSeq.
           for (const [path, sent] of sentFiles.current) {
@@ -377,7 +449,9 @@ export function useRoomConnection() {
           reconnectAttempt.current = 0;
           setJoinError(null);
           changePhase("joined");
-          // Anything typed while offline goes out now that we are back.
+          // Anything typed while offline goes out now that we are back, and
+          // the cursor with it, in case the server forgot it meanwhile.
+          if (isController && !pendingCursor.current) pendingCursor.current = lastCursor.current;
           flushEdits();
         }
 
@@ -469,6 +543,52 @@ export function useRoomConnection() {
     dispatch({ type: "output", output });
   }, []);
 
+  /** Point at lines for everyone. The others see it for a few seconds, and so does this client. */
+  const point = useCallback(
+    (path: string, startLine: number, endLine: number) => {
+      const now = Date.now();
+
+      if (!mayPoint(pointTimes.current, now)) {
+        addNotice(
+          "info",
+          `You can point ${POINT_LIMIT.max} times in ${POINT_LIMIT.windowMs / 1000} seconds. Wait a moment and try again.`,
+          { key: "point-limit" }
+        );
+        return;
+      }
+
+      pointTimes.current = [
+        ...pointTimes.current.filter((at) => now - at < POINT_LIMIT.windowMs),
+        now,
+      ];
+      send({ type: "point", path, startLine, endLine });
+      dispatch({
+        type: "local_pointer",
+        pointer: {
+          userName: identityRef.current.userName,
+          path,
+          startLine: Math.min(startLine, endLine),
+          endLine: Math.max(startLine, endLine),
+          expiresAt: now + POINTER_TTL_MS,
+          source: "local",
+        },
+        now,
+      });
+    },
+    [addNotice, send]
+  );
+
+  /** Show someone's pointer here again for its full lifetime, e.g. after Show. */
+  const showPointerAgain = useCallback((pointer: Pointer) => {
+    const now = Date.now();
+
+    dispatch({
+      type: "local_pointer",
+      pointer: { ...pointer, expiresAt: now + POINTER_TTL_MS, source: "local" },
+      now,
+    });
+  }, []);
+
   useEffect(() => {
     // Typed text should not be lost when the tab is closed mid-debounce.
     const onPageHide = () => flushEdits();
@@ -509,6 +629,9 @@ export function useRoomConnection() {
     send,
     editFile,
     setConsoleInput,
+    shareCursor,
+    point,
+    showPointerAgain,
     flushEdits,
     showRunOutput,
     can,

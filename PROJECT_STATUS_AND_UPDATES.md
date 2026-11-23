@@ -24,7 +24,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 These are the things to check before relying on them:
 
 1. **The sandbox and the Docker image.** Docker was not available where this was built. The CI `sandbox` job builds the image, runs the hostile-program suite in it, and runs one program through the started server; it exists but has not run yet. Follow the checklist in [docs/sandbox.md](./docs/sandbox.md). Until it passes, code execution is effectively unsandboxed.
-2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run, Join Room and importing samples sent the way Competitive Companion sends them are tested inside VS Code 1.146 on Linux. Not covered: the input prompts and menus, a real browser with Competitive Companion, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
+2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run, cursors and pointing, Join Room and importing samples sent the way Competitive Companion sends them are tested inside VS Code 1.146 on Linux. Not covered: how a teammate's cursor and pointers are drawn (VS Code cannot read decorations back, so only what the extension knows is checked), the input prompts and menus, a real browser with Competitive Companion, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
 3. **Tunnels.** Cloudflare Quick Tunnel and Tailscale Funnel are documented as free hosting options but have not been tried with this app.
 4. **Java and Kotlin runs.** Their tests are skipped on machines without `javac` / `kotlinc`, including the one this was built on. GitHub's Ubuntu runners list both compilers in their installed software, so CI should run these tests (outside the sandbox) rather than skip them. Not confirmed: the job log, visible only to the repository owner, says which. Running them inside the sandbox is part of item 1.
 
@@ -41,6 +41,7 @@ These are the things to check before relying on them:
 - A coach seat watches without taking one of the team's seats (`ICPC_MAX_ROOM_COACHES`, 2 by default) and never holds control: a coach cannot ask for it or be given it, and cannot lock or unlock the room, but may operate the clock. A seat keeps its role for good. Without accounts it is a self-chosen restriction, not a security boundary.
 - Editing is paused while a client is disconnected, so nothing can be typed and then lost if control moved on.
 - A controller who stays idle while a teammate asks loses control to the first requester: after 60 seconds without any action, and never sooner than 10 seconds after the request or while code runs (`ICPC_IDLE_HANDOVER_MS`; 0 turns it off). It applies to extension builds from before the feature too, for which mostly their typing counts as activity.
+- The controller's cursor and pointing at lines are never saved: the server keeps the last cursor in memory for members who join, forgets it when control moves, and relays a pointer without keeping it. Any member may point, a coach too.
 - Hosting: no spend for now. Own PC plus a free tunnel; a paid host is chosen later.
 - The extension stays outside the npm workspace (it has its own `package-lock.json`) because VS Code packaging does not handle hoisted dependencies.
 

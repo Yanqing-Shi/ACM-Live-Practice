@@ -65,6 +65,23 @@ test("client messages with wrong field types are rejected", () => {
     { type: "contest_configure" },
     { type: "contest_configure", durationMinutes: "300" },
     { type: "run_code", activeFileContent: {} },
+    { type: "update_cursor", path: "a.cpp" },
+    { type: "update_cursor", path: "a.cpp", selections: [{ anchor: { line: 0, ch: 0 } }] },
+    {
+      type: "update_cursor",
+      path: "a.cpp",
+      selections: [{ anchor: { line: 0, ch: 0 }, head: { line: 1.5, ch: 0 } }],
+    },
+    {
+      type: "update_cursor",
+      path: "a.cpp",
+      selections: Array.from({ length: 9 }, () => ({
+        anchor: { line: 0, ch: 0 },
+        head: { line: 0, ch: 0 },
+      })),
+    },
+    { type: "point", path: "a.cpp", startLine: -1, endLine: 0 },
+    { type: "point", path: "a.cpp", startLine: 0 },
   ];
 
   for (const message of bad) {
@@ -89,6 +106,13 @@ test("well-formed client messages are accepted", () => {
     { type: "set_room_lock", locked: false },
     { type: "contest_start" },
     { type: "contest_configure", durationMinutes: 150 },
+    { type: "update_cursor", path: "a.cpp", selections: [] },
+    {
+      type: "update_cursor",
+      path: "a.cpp",
+      selections: [{ anchor: { line: 0, ch: 0 }, head: { line: 3, ch: 12 } }],
+    },
+    { type: "point", path: "a.cpp", startLine: 4, endLine: 2 },
   ];
 
   for (const message of good) {

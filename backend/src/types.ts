@@ -3,6 +3,7 @@ import type {
   Capability,
   ContestState,
   ControlEvent,
+  CursorSelection,
   FileItem,
   MemberRole,
   RunRecord,
@@ -91,4 +92,16 @@ export type Room = {
    * the epoch. Kept in step with `controlRequests` by the idle hand-over.
    */
   controlRequestedAt?: Map<string, number>;
+  /**
+   * Runtime only: where the controller's cursor was last, for members who
+   * join later. Never saved; forgotten when control moves.
+   */
+  controllerCursor?: SharedCursor;
+};
+
+/** A member's cursor in one file, as `cursor_updated` carries it. */
+export type SharedCursor = {
+  userName: string;
+  path: string;
+  selections: CursorSelection[];
 };

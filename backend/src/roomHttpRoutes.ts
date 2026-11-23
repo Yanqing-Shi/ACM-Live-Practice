@@ -1,5 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { appendAuditEvent } from "./events";
+import { ROOM_LIMITS } from "./limits";
 import { createDefaultRoom, markControllerActive } from "./roomActions";
 import {
   deleteRoomFromDisk,
@@ -78,7 +79,10 @@ export function registerRoomHttpRoutes({
   broadcastRoomState,
   adminToken,
   trustProxy = false,
-  createRoomLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20 }),
+  createRoomLimiter = createRateLimiter({
+    windowMs: 10 * 60_000,
+    max: ROOM_LIMITS.roomCreateLimit,
+  }),
   describeExecutor,
   capabilities = [],
 }: RegisterRoomHttpRoutesOptions): void {

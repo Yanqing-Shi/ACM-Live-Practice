@@ -19,7 +19,8 @@ In the room window:
 | To do this | Do this |
 | --- | --- |
 | Create, rename, delete files and folders | Use the Explorer as usual: New File, New Folder, F2, Delete. Only possible while you hold control. |
-| See what the controller types | Just watch: open files update as they type, and your editor follows the file they switch to (`icpcLive.followController`). |
+| See what the controller types | Just watch: open files update as they type, their cursor and selection are drawn in their colour (hover for the name), and your editor follows the file they switch to and keeps their cursor in view (`icpcLive.followController`). |
+| Point at lines for everyone | Select them (or put the cursor on one) and choose **ICPC Live: Point Here** in the editor's right-click menu. Everyone sees the lines highlighted with your name for a few seconds. If a teammate points at a file you do not have open, a notification offers **Show**. |
 | Ask for control | Click **Request Control** in the **ICPC Live** section under the file tree, the key button in the Explorer's folder header, or the **Request Control** button at the top right of a read-only editor. If the teammate with control stays idle, control passes to you by itself; the time left is shown next to the section's title. |
 | Give control away | Answer the notification, or use the buttons on the request in the **ICPC Live** section under the file tree. To give it to someone who has not asked, click the key button next to their name in the **Members** view. While someone is asking, doing nothing for a while also gives it to them (a minute by default); typing, running code or **Decline** keeps it. |
 | Run the open file | `Ctrl+Enter`, the ▶ button in the editor title, or **ICPC Live: Run File**. Output appears in the **ICPC Live** output panel. |
@@ -110,6 +111,8 @@ The Release workflow (`.github/workflows/release.yml`) checks that the tag is `v
 | `src/roomClient.ts` | The connection: join with a saved seat token, reconnect, acknowledged edits. No VS Code dependency. |
 | `src/roomFileSystemProvider.ts` | Serves the room as the `icpc-room://` file system behind the Explorer, and the program input as a one-file file system. |
 | `src/extension.ts` | Commands, live typing sync, following the controller, control hand-over. |
+| `src/presence.ts` | The controller's cursor and the pointers to show, and the position helpers. No VS Code dependency. |
+| `src/presenceDecorations.ts` | Draws that cursor and those pointers as editor decorations. |
 | `src/views.ts` | Side-bar views and status bar. |
 | `src/companion.ts` | Reads what Competitive Companion sends and plans the `1.in` and `1.ans` files. No VS Code dependency. |
 | `src/companionListener.ts` | The HTTP listener on `127.0.0.1` that Competitive Companion sends problems to. No VS Code dependency. |
@@ -117,8 +120,9 @@ The Release workflow (`.github/workflows/release.yml`) checks that the tag is `v
 
 ## Not verified
 
-Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
+Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, cursors and pointing (what the extension knows, not how it is drawn), Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
 
+- how the teammate's cursor, selection and pointers look in the editor, and the **Show** notification;
 - the input prompts of **Join Room** and **Create Room**, the clock menu, and the room menu;
 - a real browser with Competitive Companion sending a problem, and the folder and replace questions of an import (the tests answer them through a hook);
 - VS Code on Windows or macOS, and VS Code connected to WSL or SSH;

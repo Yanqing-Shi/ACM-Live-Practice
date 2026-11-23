@@ -75,7 +75,7 @@ Limits:
 There is no Marketplace listing. Download `icpc-live-vscode-<version>.vsix` from the [latest release](https://github.com/Yanqing-Shi/ACM-Live-Practice/releases/latest) on GitHub, then run **Extensions: Install from VSIX…** in VS Code and choose the file, or install it from a terminal:
 
 ```sh
-code --install-extension icpc-live-vscode-0.2.3.vsix
+code --install-extension icpc-live-vscode-0.3.0.vsix
 ```
 
 To build the package yourself instead:
@@ -130,7 +130,7 @@ The Release workflow (`.github/workflows/release.yml`) checks that the tag is `v
 
 ## Not verified
 
-Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, Run Tests with the Tests view and its comparison, Stop Run with live output, Stress Test with its comparison, Run Interactive with its conversation, Run Settings with its status bar item, cursors and pointing (what the extension knows, not how it is drawn), Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
+Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, Run Tests with the Tests view and its comparison, Stop Run with live output, Stress Test with its comparison, Run Interactive with its conversation, Run Settings with its status bar item, cursors and pointing (what the extension knows, not how it is drawn), Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.147 on Linux. These have not been tried by hand or tested automatically:
 
 - how the teammate's cursor, selection and pointers look in the editor, and the **Show** notification;
 - the input prompts of **Join Room** and **Create Room**, the clock menu, and the room menu;

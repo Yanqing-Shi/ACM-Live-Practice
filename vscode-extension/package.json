@@ -2,7 +2,7 @@
   "name": "icpc-live-vscode",
   "displayName": "ICPC Live",
   "description": "Join an ICPC Live team room from VS Code: one shared workspace in the Explorer, one member in control at a time.",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "publisher": "icpc-live",
   "engines": {
     "vscode": "^1.90.0"
@@ -90,7 +90,7 @@
       },
       {
         "command": "icpcLive.showRoomMenu",
-        "title": "Room Actions\u2026",
+        "title": "Room Actions…",
         "category": "ICPC Live"
       },
       {
@@ -188,7 +188,7 @@
       },
       {
         "command": "icpcLive.clockMenu",
-        "title": "Contest Clock\u2026",
+        "title": "Contest Clock…",
         "category": "ICPC Live",
         "icon": "$(watch)"
       },

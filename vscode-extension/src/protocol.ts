@@ -42,8 +42,10 @@ export type ContestState = {
  * - `stop`: stopping the room's run (`stop_run`; `stopped` on results).
  * - `stress`: stress testing (`stress_start`, `stress_progress`,
  *   `room_state.stressRun`).
+ * - `live_output`: a run's output while it runs (`run_output`; `runId` on
+ *   `run_result`).
  */
-export type Capability = "tests" | "stop" | "stress";
+export type Capability = "tests" | "stop" | "stress" | "live_output";
 
 /** Which program is connecting, for the server's log. */
 export type ClientDescription = {
@@ -576,6 +578,33 @@ export type RunResultMessage = {
   kind?: RunKind;
   /** As in `RunRecord`; the output then starts with "[Stopped by <name>]". */
   stopped?: boolean;
+  /**
+   * Names the run on every result of an ordinary run, from "queued" to the
+   * final one, and on its `run_output` messages. The final result replaces
+   * whatever arrived live: it is the whole, authoritative output.
+   */
+  runId?: string;
+};
+
+/**
+ * What a running program printed since the last message, a few times a
+ * second (at most every 100 ms), for ordinary runs. Sent only to connections
+ * that announced capability `live_output`, and never more per stream than
+ * the run output limit. A program's stdout to a pipe is block-buffered, so
+ * what it does not flush arrives only with the final `run_result`.
+ */
+export type RunOutputMessage = {
+  type: "run_output";
+  /** `RunResultMessage.runId`. */
+  runId: string;
+  stream: "stdout" | "stderr";
+  data: string;
+  /**
+   * `data` is everything the run printed to this stream so far and replaces
+   * what was received for it before. A member who joins while a program runs
+   * gets the output so far this way, after the run's latest "running" result.
+   */
+  reset?: boolean;
 };
 
 /**
@@ -612,5 +641,6 @@ export type ServerMessage =
   | ConsoleInputUpdatedMessage
   | ErrorMessage
   | RunResultMessage
+  | RunOutputMessage
   | TestCaseResultMessage
   | StressProgressMessage;

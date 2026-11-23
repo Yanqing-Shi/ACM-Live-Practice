@@ -7,6 +7,7 @@ import type {
   ClientMessage,
   ErrorCode,
   RoomStateMessage,
+  RunOutputMessage,
   RunResultMessage,
   StressRun,
   TestCaseResultMessage,
@@ -142,6 +143,7 @@ export class RoomClient {
   private readonly stateEmitter = new Emitter<StateChange>();
   private readonly statusEmitter = new Emitter<ClientStatus>();
   private readonly runEmitter = new Emitter<RunResultMessage>();
+  private readonly runOutputEmitter = new Emitter<RunOutputMessage>();
   private readonly testCaseEmitter = new Emitter<TestCaseResultMessage>();
   private readonly testRunEmitter = new Emitter<TestRun | null>();
   private readonly stressRunEmitter = new Emitter<StressRun | null>();
@@ -152,6 +154,8 @@ export class RoomClient {
   readonly onDidChangeState = this.stateEmitter.event;
   readonly onDidChangeStatus = this.statusEmitter.event;
   readonly onDidReceiveRunResult = this.runEmitter.event;
+  /** A running program printed something (capability "live_output"). */
+  readonly onDidReceiveRunOutput = this.runOutputEmitter.event;
   /** One test of a test run finished (capability "tests"). */
   readonly onDidReceiveTestCase = this.testCaseEmitter.event;
   /** The room's latest test run changed: a new run, a test, or its end. */
@@ -635,6 +639,11 @@ export class RoomClient {
 
     if (effect.kind === "run") {
       this.runEmitter.fire(effect.result);
+      return;
+    }
+
+    if (effect.kind === "run_output") {
+      this.runOutputEmitter.fire(effect.message);
       return;
     }
 

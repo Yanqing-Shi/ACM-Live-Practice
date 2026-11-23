@@ -281,6 +281,7 @@ export class NsjailExecutor implements Executor {
       stdin: request.stdin,
       signal: request.signal,
       startedAt,
+      onOutput: request.onOutput,
     });
     const spawnError = exit.spawnError
       ? `Failed to start nsjail: ${exit.spawnError.message}`

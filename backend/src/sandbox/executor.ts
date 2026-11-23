@@ -36,7 +36,17 @@ export type ExecRequest = ExecDirs & {
    * is started.
    */
   signal?: AbortSignal;
+  /**
+   * Receives the program's output while it runs, as text, in the order it
+   * arrives. Only what the output cap keeps is passed on, and a character
+   * split between two reads arrives whole. The result still has all of it.
+   */
+  onOutput?: OutputListener;
 };
+
+export type OutputStream = "stdout" | "stderr";
+
+export type OutputListener = (stream: OutputStream, text: string) => void;
 
 export type ExecResult = {
   stdout: string;

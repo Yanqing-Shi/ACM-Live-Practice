@@ -14,7 +14,7 @@ import {
   getDefaultBuildCache,
   type BuildCache,
 } from "./sandbox/buildCache";
-import type { ExecResult, Executor } from "./sandbox/executor";
+import type { ExecResult, Executor, OutputListener } from "./sandbox/executor";
 import { getLanguageFromPath, type SupportedLanguage } from "./sandbox/languages";
 import { loadRunnerLimits, type RunnerLimits, type StepLimits } from "./sandbox/limits";
 import {
@@ -76,8 +76,13 @@ function getDefaultQueue(limits: RunnerLimits): RunQueue {
   return defaultQueue;
 }
 
+/** The limits a runner built from `deps` uses. */
+export function runnerLimits(deps: RunnerDeps = {}): RunnerLimits {
+  return deps.limits || getDefaultLimits();
+}
+
 export function resolveRunner(deps: RunnerDeps = {}): Runner {
-  const limits = deps.limits || getDefaultLimits();
+  const limits = runnerLimits(deps);
 
   return {
     executor: deps.executor || getDefaultExecutor(),
@@ -251,10 +256,17 @@ export type Job = {
    * Run a built program once, in the job's workspace, with the workspace
    * folder `dir` ("" or "." for the top) as its working directory. `args`
    * follow the program's command line; `limits` default to the run limits.
+   * `onOutput` receives what the program prints while it runs.
    */
   execute(
     program: BuiltProgram,
-    options: { dir: string; stdin: string; args?: readonly string[]; limits?: StepLimits }
+    options: {
+      dir: string;
+      stdin: string;
+      args?: readonly string[];
+      limits?: StepLimits;
+      onOutput?: OutputListener;
+    }
   ): Promise<ExecResult>;
   /**
    * Between two executions: when another room is waiting for a runner, give
@@ -412,6 +424,7 @@ export async function runJob<T>(
           buildDir: program.buildDir,
           logDir,
           signal,
+          onOutput: options.onOutput,
         });
       },
 

@@ -9,6 +9,7 @@ import {
 import { describeClient, readCapabilities, SERVER_CAPABILITIES } from "./capabilities";
 import { appendAuditEvent } from "./events";
 import { ROOM_LIMITS } from "./limits";
+import { LiveOutput } from "./liveOutput";
 import { flushRoomSave, loadRoomFromDisk, queueRoomSave } from "./persistence";
 import { checkMessagePermission } from "./permissions";
 import { clientAddress, createRateLimiter, type RateLimiter } from "./rateLimit";
@@ -30,7 +31,14 @@ import {
 } from "./roomActions";
 import { sendToRoom } from "./roomBroadcast";
 import { runCodeInRoom } from "./runner";
-import { forgetRoomBuilds, rejectedResult, type RunnerDeps, type StopReason } from "./runJob";
+import {
+  createId,
+  forgetRoomBuilds,
+  rejectedResult,
+  runnerLimits,
+  type RunnerDeps,
+  type StopReason,
+} from "./runJob";
 import { prepareTestRun } from "./runTests";
 import { prepareStressRun } from "./stressTest";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
@@ -371,11 +379,8 @@ export function registerRoomWebSocket(
       transferControlFromAbsentController(room);
     }
 
-    const addResult = addClientToRoom(room, {
-      socket,
-      userName,
-      caps: readCapabilities(data.caps),
-    });
+    const caps = readCapabilities(data.caps);
+    const addResult = addClientToRoom(room, { socket, userName, caps });
 
     if (!addResult.ok) {
       sendError(socket, addResult.error || "Could not join room", "name_taken");
@@ -394,6 +399,11 @@ export function registerRoomWebSocket(
 
     log(`[JOIN] ${userName} joined room ${roomId} (${describeClient(data.client)})`);
     broadcastRoomState(roomId);
+
+    // Someone who joins while a program runs sees what it printed so far.
+    if (room.liveOutput && caps.has("live_output")) {
+      for (const message of room.liveOutput.replay()) sendMessage(socket, message);
+    }
   }
 
   /** Reply with the action's error, or broadcast the new state. */
@@ -454,15 +464,18 @@ export function registerRoomWebSocket(
    */
   async function runRoomJob(
     context: ClientRoomContext,
-    describe: { target: string; detail: string; kind?: RunKind },
+    describe: { target: string; detail: string; kind?: RunKind; live?: LiveOutput },
     job: (signal: AbortSignal) => Promise<RunResultMessage>
   ): Promise<void> {
     const { room, roomId, userName } = context;
-    const { target, kind } = describe;
+    const { target, kind, live } = describe;
     const stop = new AbortController();
+    // The final result names the run whose output was sent live.
+    const ofRun = live ? { runId: live.runId } : {};
 
     room.runInProgress = true;
     room.runStop = stop;
+    room.liveOutput = live;
     appendAuditEvent(room, {
       action: "run_started",
       actor: userName,
@@ -474,6 +487,8 @@ export function registerRoomWebSocket(
     try {
       const runResult = await job(stop.signal);
 
+      // What is still waiting goes out first: the result comes last.
+      live?.close();
       appendAuditEvent(room, {
         action: "run_finished",
         actor: userName,
@@ -484,10 +499,11 @@ export function registerRoomWebSocket(
             ? "timeout"
             : `exitCode=${runResult.exitCode}`,
       });
-      sendToRoom(room, runResult);
+      sendToRoom(room, { ...runResult, ...ofRun });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
 
+      live?.close();
       sendToRoom(room, {
         type: "run_result",
         output: `[Run system error]\n${message}`,
@@ -498,6 +514,7 @@ export function registerRoomWebSocket(
         runner: userName,
         status: "system_error",
         ...(kind ? { kind } : {}),
+        ...ofRun,
       });
       appendAuditEvent(room, {
         action: "run_finished",
@@ -508,6 +525,7 @@ export function registerRoomWebSocket(
     } finally {
       room.runInProgress = false;
       room.runStop = undefined;
+      room.liveOutput = undefined;
 
       // Everyone may have left while the program was running.
       if (rooms[roomId] === room && !unloadRoomIfEmpty(roomId, room)) {
@@ -557,11 +575,31 @@ export function registerRoomWebSocket(
       room.consoleInput = data.consoleInput;
     }
 
+    // What the program prints goes to members with the feature while it
+    // runs; every result of the run carries its id.
+    const live = new LiveOutput({
+      runId: createId("run"),
+      send: (message) => sendToRoom(room, message, { cap: "live_output" }),
+      maxChars: runnerLimits(runner).run.outputBytes,
+    });
+
     await runRoomJob(
       context,
-      { target: room.activeFilePath, detail: `stdinMode=${room.stdinMode}` },
+      { target: room.activeFilePath, detail: `stdinMode=${room.stdinMode}`, live },
       (signal) =>
-        runCodeInRoom(room, userName, (message) => sendToRoom(room, message), runner, signal)
+        runCodeInRoom(
+          room,
+          userName,
+          (message) => {
+            const progress = { ...message, runId: live.runId };
+
+            live.progress(progress);
+            sendToRoom(room, progress);
+          },
+          runner,
+          signal,
+          (stream, text) => live.push(stream, text)
+        )
     );
   }
 

@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import type { LiveOutput } from "./liveOutput";
 import type {
   Capability,
   ContestState,
@@ -79,6 +80,11 @@ export type Room = {
    * `runInProgress` is. Aborted with a `StopReason` (see `runJob.ts`).
    */
   runStop?: AbortController;
+  /**
+   * Runtime only: the output of the room's ordinary run while it runs, set
+   * for as long as that run is in progress (capability `live_output`).
+   */
+  liveOutput?: LiveOutput;
   /** Runtime only: the latest test run, for members who join after it. */
   testRun?: TestRun;
   /** Runtime only: the latest stress test, for members who join after it. */

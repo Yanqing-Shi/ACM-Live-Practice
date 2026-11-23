@@ -11,7 +11,7 @@ async function join(browser: Browser, room: string, name: string): Promise<Page>
   return page;
 }
 
-test("Stop ends an endless program, and the whole team sees that it was stopped", async ({
+test("an endless program's output reaches everyone as it runs; Stop ends it, and the whole team sees that", async ({
   browser,
 }) => {
   const alice = await join(browser, "", "Alice");
@@ -20,13 +20,15 @@ test("Stop ends an endless program, and the whole team sees that it was stopped"
   const run = alice.getByRole("button", { name: "Run", exact: true });
   const stop = alice.getByRole("button", { name: "Stop", exact: true });
 
-  // One line, so the editor's auto-indent cannot change the program.
+  // The loop is one line, so the editor's auto-indent cannot change the program.
   await alice.getByLabel("Workspace files").getByRole("button", { name: "New File" }).click();
   await alice.getByLabel("New file name").fill("loop.py");
   await alice.getByLabel("New file name").press("Enter");
   await expect(alice.locator(".editor-path")).toHaveText("loop.py");
   await alice.locator(".editor-host").click();
-  await alice.keyboard.insertText("while True: pass");
+  await alice.keyboard.insertText("import time");
+  await alice.keyboard.press("Enter");
+  await alice.keyboard.insertText('while True: print("tick", flush=True); time.sleep(0.2)');
 
   await run.click();
 
@@ -35,6 +37,12 @@ test("Stop ends an endless program, and the whole team sees that it was stopped"
   await expect(run).toHaveCount(0);
   await expect(bob.getByRole("button", { name: "Running…" })).toBeDisabled();
   await expect(bob.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+
+  // What it flushes reaches everyone while it runs, long before it ends.
+  for (const page of [alice, bob]) {
+    await expect(page.getByTestId("run-output")).toContainText(/stdout:\ntick\n/);
+    await expect(page.locator(".output-meta .badge")).toHaveText("Running");
+  }
 
   await stop.click();
 

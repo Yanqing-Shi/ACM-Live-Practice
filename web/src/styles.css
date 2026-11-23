@@ -990,6 +990,11 @@ select {
   flex: 1;
 }
 
+/* A running program's error output, as it arrives. */
+.live-stderr {
+  color: var(--danger);
+}
+
 .history-list li {
   display: flex;
   align-items: center;

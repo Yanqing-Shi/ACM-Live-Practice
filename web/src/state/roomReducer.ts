@@ -1,6 +1,7 @@
 import type {
   RoomStateMessage,
   RunKind,
+  RunOutputMessage,
   RunResultMessage,
   RunStatus,
   ServerMessage,
@@ -19,6 +20,13 @@ export type RunOutput = {
   kind?: RunKind;
   /** The run was stopped before it ended by itself. */
   stopped?: boolean;
+  /** The run's id (capability "live_output"), which its live output carries too. */
+  runId?: string;
+  /**
+   * What the program has printed so far, while it runs. The final result's
+   * `text` replaces it.
+   */
+  live?: { stdout: string; stderr: string };
 };
 
 export type RoomClientState = {
@@ -125,6 +133,30 @@ function applyTestCase(state: RoomClientState, message: TestCaseResultMessage): 
   };
 }
 
+/**
+ * Output a running program printed. It belongs to the run being shown; a
+ * run this client has not seen start (it joined late) starts showing here.
+ */
+function applyRunOutput(
+  state: RoomClientState,
+  message: RunOutputMessage,
+  receivedAt: number
+): RoomClientState {
+  const current = state.output;
+
+  // The run is over: its final result is already shown, and it is complete.
+  if (current?.runId === message.runId && !current.live) return state;
+
+  const output: RunOutput =
+    current?.runId === message.runId
+      ? current
+      : { text: "", status: "running", runner: "", receivedAt, runId: message.runId };
+  const live = output.live ?? { stdout: "", stderr: "" };
+  const text = message.reset ? message.data : live[message.stream] + message.data;
+
+  return { ...state, output: { ...output, live: { ...live, [message.stream]: text } } };
+}
+
 function applyRoomState(
   state: RoomClientState,
   message: RoomStateMessage,
@@ -215,18 +247,35 @@ export function applyServerMessage(
         ? { ...state, room: { ...state.room, consoleInput: message.consoleInput } }
         : state;
 
-    case "run_result":
+    case "run_result": {
+      const status = statusOf(message);
+      const inProgress = status === "queued" || status === "running";
+      const previous = state.output;
+      // Output that already arrived for this run stays while it runs.
+      const live =
+        inProgress && message.runId !== undefined
+          ? previous?.runId === message.runId && previous.live
+            ? previous.live
+            : { stdout: "", stderr: "" }
+          : undefined;
+
       return {
         ...state,
         output: {
           text: message.output,
-          status: statusOf(message),
+          status,
           runner: message.runner,
           receivedAt,
           ...(message.kind === "tests" || message.kind === "stress" ? { kind: message.kind } : {}),
           ...(message.stopped ? { stopped: true } : {}),
+          ...(message.runId !== undefined ? { runId: message.runId } : {}),
+          ...(live ? { live } : {}),
         },
       };
+    }
+
+    case "run_output":
+      return applyRunOutput(state, message, receivedAt);
 
     case "test_case_result":
       return applyTestCase(state, message);

@@ -9,7 +9,7 @@ import { SERVER_CAPABILITIES } from "./capabilities";
 import { createRateLimiter } from "./rateLimit";
 import type { RunnerDeps } from "./runJob";
 import { getDefaultBuildCache } from "./sandbox/buildCache";
-import type { Executor } from "./sandbox/executor";
+import type { Executor, OutputStream } from "./sandbox/executor";
 import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
 import { createRunQueue } from "./sandbox/runQueue";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
@@ -18,6 +18,7 @@ import type {
   ErrorMessage,
   FileUpdatedMessage,
   RoomStateMessage,
+  RunOutputMessage,
   RunResultMessage,
   ServerMessage,
   SessionMessage,
@@ -1004,6 +1005,158 @@ test("a run is stopped when everyone has left the room", async () => {
     assert.equal(back.state.runHistory.length, 1);
     assert.equal(back.state.runHistory[0].stopped, true);
     assert.match(back.state.runHistory[0].output, /^\[Stopped because everyone left the room\]/);
+  });
+});
+
+/**
+ * A runner whose program prints what `script` says, through the live output
+ * callback, and then exits with all of it as its output.
+ */
+function printingRunner(script: (print: (stream: OutputStream, text: string) => void) => Promise<void>) {
+  const limits = loadRunnerLimits({});
+  const executor: Executor = {
+    mode: "nsjail",
+    sandboxed: true,
+    paths: () => ({ ws: "/box", build: "/build" }),
+    exec: async (req) => {
+      const printed = { stdout: "", stderr: "" };
+
+      await script((stream, text) => {
+        printed[stream] += text;
+        req.onOutput?.(stream, text);
+      });
+
+      return { ...printed, exitCode: 0, signal: null, verdict: "ok", wallTimeMs: 5, outputTruncated: false };
+    },
+  };
+
+  return { executor, limits, queue: createRunQueue(limits), workDir: dataDir, buildCache: null } satisfies RunnerDeps;
+}
+
+const isRunOutput = (message: ServerMessage): message is RunOutputMessage => message.type === "run_output";
+
+test("a run's output reaches every member with live output while it runs, in order", async () => {
+  const runner = printingRunner(async (print) => {
+    // Printed within one batch: sent together.
+    print("stdout", "one\n");
+    print("stdout", "two\n");
+    // The first batch goes out after 100 ms.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    print("stderr", "careful\n");
+    print("stdout", "three\n");
+  });
+
+  await withServer({ runner }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["live_output"]);
+    const bob = await join(roomId, "Bob", undefined, ["stop", "live_output"]);
+    // Carol's client predates live output: it gets the results only.
+    const carol = await join(roomId, "Carol");
+
+    alice.client.send({ type: "create_file", path: "steps.py", content: "print('steps')\n" });
+    await carol.client.state((state) => state.files.length === 1);
+    alice.client.send({ type: "run_code", activeFilePath: "steps.py" });
+
+    for (const member of [alice, bob, carol]) {
+      const running = await member.client.next<RunResultMessage>(
+        (message) => message.type === "run_result" && message.status === "running",
+        "the running result"
+      );
+      const result = await member.client.next<RunResultMessage>(isFinalResult, "run_result");
+      const live = member.client.messages.filter(isRunOutput);
+
+      assert.equal(result.status, "ok");
+      assert.match(result.output, /stdout:\none\ntwo\nthree\n/);
+      assert.ok(running.runId, "every result of the run names it");
+      assert.equal(result.runId, running.runId);
+
+      if (member === carol) {
+        assert.deepEqual(live, [], "a client that announced nothing is sent no live output");
+        continue;
+      }
+
+      assert.deepEqual(
+        live.map((message) => [message.runId, message.stream, message.data, message.reset]),
+        [
+          [running.runId, "stdout", "one\ntwo\n", undefined],
+          [running.runId, "stderr", "careful\n", undefined],
+          [running.runId, "stdout", "three\n", undefined],
+        ]
+      );
+
+      // The final result comes after the last of the live output.
+      const order = member.client.messages.filter((message) => isRunOutput(message) || isFinalResult(message));
+
+      assert.equal(order[order.length - 1], result);
+    }
+  });
+});
+
+test("a member who joins while a program runs gets its output so far, then the rest", async () => {
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const runner = printingRunner(async (print) => {
+    print("stdout", "first\n");
+    print("stderr", "note\n");
+    await released;
+    print("stdout", "second\n");
+  });
+
+  await withServer({ runner }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["live_output"]);
+
+    alice.client.send({ type: "create_file", path: "slow.py", content: "print('slow')\n" });
+    await alice.client.state((state) => state.files.length === 1);
+    alice.client.send({ type: "run_code", activeFilePath: "slow.py" });
+    await alice.client.next((message) => isRunOutput(message) && message.stream === "stderr", "the first batch");
+
+    const dave = await join(roomId, "Dave", undefined, ["live_output"]);
+    // Erin's client predates live output: nothing is replayed to it.
+    const erin = await join(roomId, "Erin");
+    const running = await dave.client.next<RunResultMessage>(
+      (message) => message.type === "run_result",
+      "the run's latest result"
+    );
+
+    assert.equal(running.status, "running");
+    assert.equal(running.runner, "Alice");
+
+    const replayed = [
+      await dave.client.next<RunOutputMessage>(isRunOutput, "the stdout so far"),
+      await dave.client.next<RunOutputMessage>(isRunOutput, "the stderr so far"),
+    ];
+
+    assert.deepEqual(
+      replayed.map((message) => [message.runId, message.stream, message.data, message.reset]),
+      [
+        [running.runId, "stdout", "first\n", true],
+        [running.runId, "stderr", "note\n", true],
+      ]
+    );
+
+    release();
+
+    const more = await dave.client.next<RunOutputMessage>(isRunOutput, "the rest");
+
+    assert.deepEqual([more.stream, more.data, more.reset], ["stdout", "second\n", undefined]);
+
+    const result = await dave.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.runId, running.runId);
+    await erin.client.next(isFinalResult, "Erin's result");
+    assert.equal(erin.client.messages.some(isRunOutput), false);
+    assert.equal(
+      erin.client.messages.some((message) => message.type === "run_result" && message.status === "running"),
+      false
+    );
+
+    // Once the run has ended, there is nothing to catch up on.
+    const frank = await join(roomId, "Frank", undefined, ["live_output"]);
+
+    assert.deepEqual(await frank.client.quiet(), []);
   });
 });
 

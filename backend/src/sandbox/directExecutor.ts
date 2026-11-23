@@ -71,6 +71,7 @@ export class DirectExecutor implements Executor {
       stdin: request.stdin,
       signal: request.signal,
       startedAt,
+      onOutput: request.onOutput,
     });
 
     return {

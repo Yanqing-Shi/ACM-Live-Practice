@@ -9,6 +9,7 @@ import { controlRequestNotificationDecision } from "./controlRequestNotification
 import { createRoom as createRoomOnServer } from "./createRoom";
 import type { Capability, ClientDescription, RunRecord, StressRun } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
+import { RunOutputLog, type ChannelUpdate } from "./runOutput";
 import {
   inputUri,
   InputFileSystemProvider,
@@ -63,13 +64,15 @@ import {
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CLIENT_CAPABILITIES: Capability[] = ["tests", "stop", "stress"];
+const CLIENT_CAPABILITIES: Capability[] = ["tests", "stop", "stress", "live_output"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
 /** How this extension introduces itself to the server. */
 let clientDescription: ClientDescription | undefined;
 let output: vscode.OutputChannel;
+/** What the output channel shows of the room's runs, with live output. */
+const runLog = new RunOutputLog();
 let lastControlRequestKey: string | null = null;
 let restoringText = false;
 const pendingSync = new Map<string, { document: vscode.TextDocument; timer: ReturnType<typeof setTimeout> }>();
@@ -135,6 +138,8 @@ export type ExtensionApi = {
   enterRoom: (identity: RoomIdentity) => Promise<void>;
   /** The lines of the Tests view, as it shows them now. */
   testViewItems: () => TestViewItem[];
+  /** The output channel's text for the latest run, with its live output. */
+  runOutputText: () => string;
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
@@ -225,6 +230,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.openRunOutput", (record?: RunRecord) => {
       if (!record) return;
 
+      runLog.detach();
       output.clear();
       output.append(record.output || "(No saved output)");
       output.show(true);
@@ -253,13 +259,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   });
 
   client.onDidReceiveRunResult((result) => {
-    output.clear();
-    output.append(result.output);
+    showInOutput(runLog.result(result));
 
     if (result.status !== "queued" && result.status !== "running") {
       output.show(true);
     }
   });
+
+  // What a running program prints is added as it arrives. The final result
+  // then replaces it with the whole output.
+  client.onDidReceiveRunOutput((message) => showInOutput(runLog.output(message)));
 
   // Everyone watches a test run that starts, in the Tests view.
   let shownTestRunId = "";
@@ -308,7 +317,26 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   updateContext();
   void connectToOpenRoomFolder();
 
-  return { client, flushTyping, enterRoom, testViewItems: () => testViewItems(client.testRun) };
+  return {
+    client,
+    flushTyping,
+    enterRoom,
+    testViewItems: () => testViewItems(client.testRun),
+    runOutputText: () => runLog.text,
+  };
+}
+
+function showInOutput(update: ChannelUpdate | null): void {
+  if (!update) return;
+
+  if ("replace" in update) {
+    output.clear();
+    output.append(update.replace);
+  } else {
+    output.append(update.append);
+  }
+
+  if (update.reveal) output.show(true);
 }
 
 export function deactivate(): void {
@@ -1015,6 +1043,7 @@ async function showTestResult(runId?: string, index?: number): Promise<void> {
   // Without an answer to compare with, or when the program crashed, the
   // test's output and error output are shown in full.
   if (!hasAnswer || programFailed(testCase.verdict) || testCase.stderr) {
+    runLog.detach();
     output.clear();
     output.append(testResultText(testCase));
     output.show(true);

@@ -4,7 +4,8 @@
 // executor brings its own way to kill (a process group, or a cgroup) and its
 // own way to decide the verdict afterwards.
 import type { ChildProcess } from "child_process";
-import type { ExecResult } from "./executor";
+import { StringDecoder } from "string_decoder";
+import type { ExecResult, OutputListener, OutputStream } from "./executor";
 
 export type SuperviseOptions = {
   /**
@@ -21,6 +22,8 @@ export type SuperviseOptions = {
   signal?: AbortSignal;
   /** When the step was started; defaults to now. */
   startedAt?: number;
+  /** Receives the kept output as it arrives; see `ExecRequest.onOutput`. */
+  onOutput?: OutputListener;
 };
 
 export type SupervisedExit = {
@@ -54,6 +57,11 @@ export function supervise(child: ChildProcess, options: SuperviseOptions): Promi
   return new Promise((resolve) => {
     const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     const sizes = { stdout: 0, stderr: 0 };
+    // A UTF-8 character can be split between two reads; each decoder holds
+    // the first bytes back until the rest arrives.
+    const decoders = options.onOutput
+      ? { stdout: new StringDecoder("utf8"), stderr: new StringDecoder("utf8") }
+      : null;
     let finished = false;
     let killedFor: KillReason | null = null;
     let outputTruncated = false;
@@ -71,21 +79,36 @@ export function supervise(child: ChildProcess, options: SuperviseOptions): Promi
     const onAbort = (): void => killFor("stop");
     const timer = setTimeout(() => killFor("time"), options.timeoutMs);
 
-    const collect = (stream: "stdout" | "stderr", chunk: Buffer): void => {
+    const forward = (stream: OutputStream, text: string): void => {
+      if (!text) return;
+
+      try {
+        options.onOutput?.(stream, text);
+      } catch {
+        // Whoever listens must not be able to break the step.
+      }
+    };
+
+    const keep = (stream: OutputStream, chunk: Buffer): void => {
+      chunks[stream].push(chunk);
+      sizes[stream] += chunk.length;
+
+      if (decoders) forward(stream, decoders[stream].write(chunk));
+    };
+
+    const collect = (stream: OutputStream, chunk: Buffer): void => {
       const room = options.outputBytes - sizes[stream];
 
       if (room <= 0) return;
 
       if (chunk.length > room) {
-        chunks[stream].push(chunk.subarray(0, room));
-        sizes[stream] += room;
+        keep(stream, chunk.subarray(0, room));
         outputTruncated = true;
         killFor("output");
         return;
       }
 
-      chunks[stream].push(chunk);
-      sizes[stream] += chunk.length;
+      keep(stream, chunk);
     };
 
     const finish = (exitCode: number | null, exitSignal: string | null, spawnError?: Error): void => {
@@ -94,6 +117,12 @@ export function supervise(child: ChildProcess, options: SuperviseOptions): Promi
       finished = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", onAbort);
+
+      if (decoders) {
+        // Bytes of an unfinished character at the very end.
+        forward("stdout", decoders.stdout.end());
+        forward("stderr", decoders.stderr.end());
+      }
 
       resolve({
         stdout: Buffer.concat(chunks.stdout).toString("utf8"),

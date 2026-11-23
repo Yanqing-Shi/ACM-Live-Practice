@@ -9,7 +9,7 @@ import {
   stopLabel,
   type RunnerDeps,
 } from "./runJob";
-import type { ExecResult } from "./sandbox/executor";
+import type { ExecResult, OutputListener } from "./sandbox/executor";
 import type { RunnerLimits } from "./sandbox/limits";
 import type { Room, RunResultMessage, RunStatus } from "./types";
 
@@ -93,13 +93,16 @@ function stoppedHeader(result: ExecResult, signal: AbortSignal): string {
 /**
  * Run the room's active file once, with the room's input. `signal` stops
  * it: the result then has `stopped`, and the output says who stopped it.
+ * `onOutput` receives what the program prints while it runs (not what the
+ * compiler prints); the result has all of it again.
  */
 export async function runCodeInRoom(
   room: Room,
   userName: string,
   onProgress: (message: RunResultMessage) => void,
   deps: RunnerDeps = {},
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onOutput?: OutputListener
 ): Promise<RunResultMessage> {
   const activeFile = room.files.find((f) => f.path === room.activeFilePath);
 
@@ -218,7 +221,7 @@ export async function runCodeInRoom(
       compileCached = program.compile === "cached";
     }
 
-    const runResult = await job.execute(program, { dir: activeDir, stdin });
+    const runResult = await job.execute(program, { dir: activeDir, stdin, onOutput });
 
     if (runResult.verdict === "system_error") {
       return finish(

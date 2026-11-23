@@ -378,7 +378,7 @@ export async function run(): Promise<void> {
     step("Run Tests runs every sample test; the Tests view shows each verdict and opens a comparison");
 
     // --- Stop ----------------------------------------------------------------------------------
-    await fs.writeFile(at("loop.py"), text("while True:\n    pass\n"));
+    await fs.writeFile(at("loop.py"), text("import time\nwhile True:\n    print('tick', flush=True)\n    time.sleep(0.2)\n"));
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("loop.py")));
     await until("the room to switch to the endless program", () => client.state?.activeFilePath === "loop.py");
     assert.equal(client.can("stop"), true, "the server can stop a run");
@@ -387,8 +387,9 @@ export async function run(): Promise<void> {
 
     await vscode.commands.executeCommand("icpcLive.runCode");
     await until("the program to be running", () => client.state?.running === true);
-    // Long enough for Python to start, well within the time limit.
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // What it flushes is in the output panel while it runs.
+    await until("the program's output to appear while it runs", () => /^\[Running by Alice\.\.\.\]\ntick\n/.test(api.runOutputText()));
+    assert.equal(client.state?.running, true);
     await vscode.commands.executeCommand("icpcLive.stopRun");
 
     const stopped = await until(
@@ -407,7 +408,8 @@ export async function run(): Promise<void> {
     assert.match(stopped.output, /^\[Stopped by Alice\]/);
     await until("the room to show that nothing runs", () => client.state?.running === false);
     assert.equal(client.state?.runHistory.at(-1)?.stopped, true);
-    step("Stop Run ends an endless program; the teammate sees that it was stopped");
+    assert.match(api.runOutputText(), /^\[Stopped by Alice\]/, "the result replaced the live output");
+    step("an endless program's output appears while it runs; Stop Run ends it; the teammate sees that it was stopped");
 
     // --- Stress test ---------------------------------------------------------------------------
     // The generator prints its seed modulo 7; the solution is wrong from 3 on.

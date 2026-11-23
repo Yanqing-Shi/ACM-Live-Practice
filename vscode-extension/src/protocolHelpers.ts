@@ -1,6 +1,7 @@
 import type {
   FileItem,
   RoomStateMessage,
+  RunOutputMessage,
   RunResultMessage,
   ServerMessage,
   SessionMessage,
@@ -14,6 +15,7 @@ export type ServerMessageEffect =
   | { kind: "file_updated"; path: string; content: string }
   | { kind: "console_input"; consoleInput: string }
   | { kind: "run"; result: RunResultMessage }
+  | { kind: "run_output"; message: RunOutputMessage }
   | { kind: "test_case"; message: TestCaseResultMessage }
   | { kind: "stress_progress"; message: StressProgressMessage }
   | { kind: "error"; message: string; code?: string }
@@ -59,6 +61,10 @@ export function parseServerMessage(raw: string): ServerMessageEffect {
 
   if (message.type === "run_result") {
     return { kind: "run", result: message };
+  }
+
+  if (message.type === "run_output") {
+    return { kind: "run_output", message };
   }
 
   if (message.type === "test_case_result") {

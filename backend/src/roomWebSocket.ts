@@ -35,6 +35,7 @@ import {
   type ActionResult,
 } from "./roomActions";
 import { sendToRoom } from "./roomBroadcast";
+import { runOptionsFor, updateRunConfig } from "./runConfig";
 import { findRun, findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
 import { forgetRoomBuilds, rejectedResult, type RunnerDeps, type StopReason } from "./runJob";
@@ -582,6 +583,7 @@ export function registerRoomWebSocket(
       sessionToken: claim.sessionToken,
       caps: serverCapabilities,
       ...(claim.member.role ? { role: claim.member.role } : {}),
+      ...(caps.has("run_config") ? { runOptions: runOptionsFor(runner) } : {}),
     });
 
     log(`[JOIN] ${userName} joined room ${roomId} (${describeClient(data.client)})`);
@@ -931,6 +933,14 @@ export function registerRoomWebSocket(
     update_stdin_mode(context, data) {
       context.room.stdinMode = data.stdinMode;
       broadcastRoomState(context.roomId);
+    },
+
+    update_run_config(context, data) {
+      finishAction(
+        context,
+        updateRunConfig(context.room, data.config, runOptionsFor(runner)),
+        "Could not change the run settings"
+      );
     },
 
     switch_file(context, data) {

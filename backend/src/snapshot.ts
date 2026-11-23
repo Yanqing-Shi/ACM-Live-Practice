@@ -2,6 +2,7 @@ import { sanitizeContest } from "./contestActions";
 import { recordControlHolder, sanitizeControlTimeline } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
 import { transferControlFromAbsentController } from "./roomActions";
+import { sanitizeRunConfig } from "./runConfig";
 import { exportRuns, importRuns } from "./runDetails";
 import type { FileItem, Room } from "./types";
 import {
@@ -32,6 +33,7 @@ export function buildRoomSnapshot(roomId: string, room: Room) {
     controlTimeline: room.controlTimeline,
     contest: room.contest,
     locked: room.locked,
+    runConfig: room.runConfig,
   };
 }
 
@@ -149,6 +151,10 @@ export function restoreRoomFromSnapshot(room: Room, snapshot: unknown): void {
   // open a locked room to anyone with the code.
   if (typeof snapshot.locked === "boolean") {
     room.locked = snapshot.locked;
+  }
+  // As with the clock, a snapshot from before run settings leaves them alone.
+  if (snapshot.runConfig !== undefined) {
+    room.runConfig = sanitizeRunConfig(snapshot.runConfig);
   }
   importRuns(room, snapshot.runHistory);
   room.controlTimeline = Array.isArray(snapshot.controlTimeline)

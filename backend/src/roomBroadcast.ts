@@ -74,6 +74,7 @@ export function buildRoomStateMessage(
     locked: room.locked,
     ...(room.testRun ? { testRun: room.testRun } : {}),
     ...(room.stressRun ? { stressRun: room.stressRun } : {}),
+    runConfig: room.runConfig,
   };
 }
 

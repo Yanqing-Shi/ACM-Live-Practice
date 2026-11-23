@@ -4,6 +4,7 @@ import { sanitizeContest } from "./contestActions";
 import { getRoomsDataDir, writeFileAtomic } from "./dataDir";
 import { recordControlHolder, sanitizeControlTimeline } from "./events";
 import { createDefaultRoom } from "./roomActions";
+import { sanitizeRunConfig } from "./runConfig";
 import { deleteRunDetails, loadRuns, saveRunDetails } from "./runDetails";
 import { sanitizeMembers } from "./session";
 import type { Room } from "./types";
@@ -81,6 +82,7 @@ function toPersistedRoom(room: Room): PersistedRoom {
     controlTimeline: room.controlTimeline,
     contest: room.contest,
     locked: room.locked,
+    runConfig: room.runConfig,
   };
 }
 
@@ -167,6 +169,8 @@ export function loadRoomFromDisk(roomId: string): Room | null {
   room.contest = sanitizeContest(parsed.contest);
   // Rooms saved before the lock existed are unlocked.
   room.locked = parsed.locked === true;
+  // Rooms saved before run settings existed get the defaults.
+  room.runConfig = sanitizeRunConfig(parsed.runConfig);
   room.currentController =
     typeof parsed.currentController === "string"
       ? parsed.currentController

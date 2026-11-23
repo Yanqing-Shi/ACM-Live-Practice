@@ -67,6 +67,7 @@ export const MESSAGE_RULES: Record<RoomMessageType, MessageRule> = {
   update_console_input: controllerOnly("edit console input"),
   update_stdin_mode: controllerOnly("change input mode"),
   restore_run_file: controllerOnly("restore files"),
+  update_run_config: controllerOnly("change the run settings"),
   // Any member may operate the contest clock, a coach too.
   contest_configure: MEMBER,
   contest_start: MEMBER,

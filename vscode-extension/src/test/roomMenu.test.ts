@@ -141,3 +141,19 @@ test("the controller can stop a run, run tests and stress test where the server 
   // Only the controller runs anything.
   assert.equal(runs(roomMenuItems(state({ running: true }), viewer("Grace", all))).includes("icpcLive.stopRun"), false);
 });
+
+test("the controller finds the run settings in the menu, with the room's", () => {
+  const items = roomMenuItems(
+    state({ runConfig: { cppStandard: "20", buildMode: "debug", pythonImpl: "cpython" } }),
+    viewer("Ada", ["run_config"])
+  );
+  const entry = items.find((item) => item.run === "icpcLive.runSettings");
+
+  assert.equal(entry?.label, "$(settings-gear) Run settings…");
+  assert.equal(entry?.description, "C++20 · debug");
+  assert.equal(
+    runs(roomMenuItems(state(), viewer("Grace", ["run_config"]))).includes("icpcLive.runSettings"),
+    false,
+    "only the controller changes them"
+  );
+});

@@ -3,7 +3,8 @@
 // clients with capability "tests"; everyone gets the room's `testRun` and a
 // readable summary in a final `run_result`.
 import path from "path";
-import { compileFailureOutput, seconds, syncNotes } from "./runner";
+import { checkRunConfig, runOptionsFor } from "./runConfig";
+import { compileFailureOutput, profileLine, seconds, syncNotes } from "./runner";
 import {
   appendRunRecord,
   createId,
@@ -18,6 +19,7 @@ import {
   type RunnerDeps,
 } from "./runJob";
 import type { ExecResult } from "./sandbox/executor";
+import { describeProfile } from "./sandbox/languages";
 import type { RunnerLimits } from "./sandbox/limits";
 import {
   compareOutputs,
@@ -225,6 +227,9 @@ function summaryText(
   run: TestRun,
   details: {
     userName: string;
+    profile: string;
+    /** The time limit the tests ran with; absent when none ran. */
+    timeLimitMs: number | undefined;
     systemError: string | null;
     /** `stopLabel` of a run that was stopped. */
     stopped: string | null;
@@ -245,7 +250,8 @@ function summaryText(
     text += `(${unanswered} ${unanswered === 1 ? "test has" : "tests have"} no .ans file to compare with)\n`;
   }
 
-  text += `Solution: ${run.solutionPath}\n\n${testTable(run.cases)}\n`;
+  text += `Solution: ${run.solutionPath}\n`;
+  text += `${profileLine(details.profile, details.timeLimitMs)}\n${testTable(run.cases)}\n`;
 
   if (run.omitted) {
     text += `Only the first ${run.total} of ${run.total + run.omitted} tests were run.\n\n`;
@@ -298,10 +304,16 @@ export function prepareTestRun(
   const runner = resolveRunner(deps);
   const { limits } = runner;
   const language = languageFor(solutionPath, runner.executor);
-  // The tests and the job work on the same copy of the files.
+  // The tests and the job work on the same copy of the files, and with the
+  // run settings of the moment the run was asked for.
   const files = snapshotFiles(room);
   // Kept with the run, so the solution can be restored as it was tested.
   const source = runSource(files, solutionPath);
+  const config = { ...room.runConfig };
+  const profile = describeProfile(language, config);
+
+  checkRunConfig(language, config, runOptionsFor(deps));
+
   const { tests, found } = findSampleTests(files, solutionPath);
   const solutionDir = path.posix.dirname(solutionPath);
 
@@ -339,12 +351,16 @@ export function prepareTestRun(
           room,
           userName,
           files,
+          config,
           onProgress: options.onProgress,
           signal: options.signal,
           kind: "tests",
         },
         async (job) => {
           let compileCached: boolean | undefined;
+          // Known once there is a program to run (a debug build gets more).
+          let timeLimitMs: number | undefined = undefined;
+          let runLimits = limits.run;
           let systemError: string | null = null;
           let stopped = false;
           // The first failing test in full; the room state keeps a shorter copy.
@@ -370,6 +386,8 @@ export function prepareTestRun(
               ...stats,
               compileCached,
               kind: "tests",
+              profile,
+              timeLimitMs,
               ...(stopped ? { stopped: true } : {}),
             };
 
@@ -395,6 +413,8 @@ export function prepareTestRun(
               compileCached,
               kind: "tests",
               summary,
+              profile,
+              timeLimitMs,
               ...(stopped ? { stopped: true } : {}),
             }, source);
 
@@ -415,6 +435,8 @@ export function prepareTestRun(
             const output =
               summaryText(run, {
                 userName,
+                profile,
+                timeLimitMs,
                 systemError: null,
                 stopped: label,
                 firstFailure: firstFailure && {
@@ -422,7 +444,7 @@ export function prepareTestRun(
                   input: contents.get(firstFailure.inputPath) ?? "",
                   answer: firstFailure.answerPath ? contents.get(firstFailure.answerPath) : undefined,
                 },
-                limits,
+                limits: { ...limits, run: runLimits },
               }) + syncNotes(compileCached, sync.incomplete);
 
             // A stop is reported with an existing status, as a program that
@@ -458,13 +480,16 @@ export function prepareTestRun(
                 KEPT_COMPILE_OUTPUT
               ),
             });
-            return finish("compile_error", compileFailureOutput(compile), {
+            return finish("compile_error", compileFailureOutput(compile, profile), {
               exitCode: compile.exitCode,
               wallTimeMs: compile.wallTimeMs,
             });
           }
 
           const program = build.program;
+
+          timeLimitMs = program.limits.cpuMs;
+          runLimits = program.limits;
 
           if (program.compile !== "none") {
             compileCached = program.compile === "cached";
@@ -524,6 +549,8 @@ export function prepareTestRun(
           const output =
             summaryText(run, {
               userName,
+              profile,
+              timeLimitMs,
               systemError,
               stopped: null,
               firstFailure: firstFailure && {
@@ -531,7 +558,8 @@ export function prepareTestRun(
                 input: contents.get(firstFailure.inputPath) ?? "",
                 answer: firstFailure.answerPath ? contents.get(firstFailure.answerPath) : undefined,
               },
-              limits,
+              // A debug build ran with its own, higher limits.
+              limits: { ...limits, run: program.limits },
             }) + syncNotes(compileCached, sync.incomplete);
           const failed = executed.find((testCase) => !COMPLETED.has(testCase.verdict));
           const most = (pick: (testCase: TestCaseResult) => number | undefined) => {

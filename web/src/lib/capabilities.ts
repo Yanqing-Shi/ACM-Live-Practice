@@ -13,6 +13,7 @@ export const CLIENT_CAPABILITIES: Capability[] = [
   "tests",
   "stop",
   "stress",
+  "run_config",
 ];
 
 /** How this app introduces itself in `join_room`. */

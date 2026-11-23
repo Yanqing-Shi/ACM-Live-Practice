@@ -42,7 +42,9 @@ import type {
   CursorSelection,
   MemberRole,
   RoomStateMessage,
+  RunConfig,
   RunDetails,
+  RunOptions,
   RunRecord,
   RunSource,
   RunSummary,
@@ -59,6 +61,15 @@ import {
 import { roomMenuItems, teammatesWhoCanTakeControl } from "./roomMenu";
 import { findFile } from "./roomModel";
 import { fetchServerCapabilities } from "./serverFeatures";
+import {
+  formatSeconds,
+  hasRunConfig,
+  parseTimeLimitSeconds,
+  readRunConfig,
+  readRunConfigChange,
+  runSettingChoices,
+  runSettingsSummary,
+} from "./runSettings";
 import {
   formatRoomCode,
   INPUT_SCHEME,
@@ -121,6 +132,7 @@ const CAPABILITIES: Capability[] = [
   "tests",
   "stop",
   "stress",
+  "run_config",
 ];
 /** Read-only documents that commands open: a run's file, a review. */
 const VIEW_SCHEME = "icpc-live-view";
@@ -232,6 +244,8 @@ export type ExtensionApi = {
   presence: () => PresenceSnapshot;
   /** The lines of the Tests view, as it shows them now. */
   testViewItems: () => TestViewItem[];
+  /** What the run settings item in the status bar shows; undefined while hidden. */
+  runSettingsStatus: () => string | undefined;
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
@@ -260,6 +274,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
   const controlView = vscode.window.createTreeView("icpcLive.control", {
     treeDataProvider: controlProvider,
   });
+  const statusBar = createStatusBar(client);
 
   /** Menus, buttons and welcome text in package.json depend on these. */
   function updateContext(): void {
@@ -275,6 +290,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("controlRequested", Boolean(state?.controlRequests.includes(client.userName)));
     set("locked", state?.locked === true);
     set("testsSupported", client.can("tests"));
+    set("runConfigSupported", client.can("run_config"));
     set("running", Boolean(state?.running));
     // Run turns into Stop in the editor title while something runs.
     set("canStop", client.canEdit && Boolean(state?.running) && client.can("stop"));
@@ -334,7 +350,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     }),
     { dispose: () => clearInterval(countdownTimer) },
     { dispose: () => clearTimeout(handoverSaveTimer) },
-    createStatusBar(client),
+    statusBar,
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
     vscode.window.onDidChangeActiveTextEditor(onActiveEditorChanged),
     vscode.workspace.onDidChangeConfiguration((event) => {
@@ -378,6 +394,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.stopRun", stopRun),
     command("icpcLive.stressTest", stressTest),
     command("icpcLive.showStressCase", showStressCase),
+    command("icpcLive.runSettings", runSettings),
     command("icpcLive.showTestResult", showTestResult),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
@@ -498,6 +515,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     },
     presence: () => client.presence.snapshot(Date.now()),
     testViewItems: () => testViewItems(client.testRun),
+    runSettingsStatus: () => statusBar.settingsText(),
   };
 }
 
@@ -1003,6 +1021,7 @@ async function showRoomMenu(): Promise<void> {
     isController: client.isController,
     isCoach: client.isCoach,
     can: (cap) => client.can(cap),
+    runOptions: client.runOptions,
   });
 
   const choice = await vscode.window.showQuickPick(items, {
@@ -1506,6 +1525,85 @@ async function showStressCase(): Promise<void> {
   );
 
   if (run.detail) vscode.window.setStatusBarMessage(run.detail.split("\n")[0], 10_000);
+}
+
+/**
+ * Change the room's run settings: pick a value, or pass the change itself,
+ * as a keybinding or a test can, for example `{ cppStandard: "20" }`.
+ */
+async function runSettings(change?: unknown): Promise<void> {
+  const state = requireRoom();
+  const options = client.runOptions;
+
+  if (!client.can("run_config") || !options) {
+    throw new Error("This ICPC Live server has no run settings. It needs a newer server.");
+  }
+
+  const config = readRunConfig(state.runConfig);
+
+  if (!client.canEdit) {
+    if (client.isController) {
+      throw new Error("You are offline. The run settings can be changed when the connection is back.");
+    }
+
+    void vscode.window.showInformationMessage(
+      `ICPC Live: the room runs code with ${runSettingsSummary(config, options)}. Only the member with control can change the run settings.`
+    );
+    return;
+  }
+
+  const chosen = readRunConfigChange(change) ?? (await pickRunSetting(config, options));
+
+  if (!chosen || hasRunConfig(state.runConfig, chosen, options)) return;
+
+  await client.request({ type: "update_run_config", config: chosen }, (next) =>
+    hasRunConfig(next.runConfig, chosen, options)
+  );
+}
+
+/** The Run Settings picker: every value the server offers, setting by setting. */
+async function pickRunSetting(
+  config: RunConfig,
+  options: RunOptions
+): Promise<Partial<RunConfig> | undefined> {
+  const items: Array<vscode.QuickPickItem & { change?: Partial<RunConfig>; asksTimeLimit?: boolean }> = [];
+  let group = "";
+
+  for (const choice of runSettingChoices(config, options)) {
+    if (choice.group !== group) {
+      group = choice.group;
+      items.push({ label: group, kind: vscode.QuickPickItemKind.Separator });
+    }
+
+    items.push({
+      label: choice.current ? `$(check) ${choice.label}` : choice.label,
+      description: choice.current ? "current" : undefined,
+      detail: choice.detail,
+      change: choice.change,
+      asksTimeLimit: choice.asksTimeLimit,
+    });
+  }
+
+  const picked = await vscode.window.showQuickPick(items, {
+    title: `Run settings: ${runSettingsSummary(config, options)}`,
+    placeHolder: "Every run, test run and stress test in the room uses these",
+  });
+  const range = options.timeLimit;
+
+  if (!picked?.asksTimeLimit || !range) return picked?.change;
+
+  const typed = await vscode.window.showInputBox({
+    title: "Time limit",
+    prompt: `CPU time per run in seconds, from ${formatSeconds(range.minMs)} to ${formatSeconds(range.maxMs)} (server default ${formatSeconds(range.defaultMs)})`,
+    value: formatSeconds(config.timeLimitMs ?? range.defaultMs),
+    validateInput: (text) => {
+      const parsed = parseTimeLimitSeconds(text, range);
+      return parsed.ok ? null : parsed.error;
+    },
+  });
+  const parsed = typed === undefined ? null : parseTimeLimitSeconds(typed, range);
+
+  return parsed?.ok ? { timeLimitMs: parsed.ms } : undefined;
 }
 
 /** Compare a test's expected and actual output, or show what it printed. */

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { createRoom } from "../lib/api";
 import { CLIENT_CAPABILITIES, readServerCaps, WEB_CLIENT } from "../lib/capabilities";
 import { mayPoint, POINT_LIMIT, POINTER_TTL_MS } from "../lib/presence";
+import { readRunOptions } from "../lib/runConfig";
 import { createSessionStore } from "../lib/sessionStore";
 import type {
   Capability,
@@ -9,6 +10,7 @@ import type {
   CursorSelection,
   ErrorCode,
   MemberRole,
+  RunOptions,
   ServerMessage,
 } from "../protocol";
 import {
@@ -105,6 +107,8 @@ export function useRoomConnection() {
   // Optional features the server listed in its session message.
   const [serverCaps, setServerCaps] = useState<string[]>([]);
   const serverCapsRef = useRef<string[]>([]);
+  // The run settings the server allows (capability "run_config").
+  const [runOptions, setRunOptions] = useState<RunOptions | null>(null);
 
   const socketRef = useRef<WebSocket | null>(null);
   const phaseRef = useRef<ConnectionPhase>("idle");
@@ -364,6 +368,7 @@ export function useRoomConnection() {
         setIdentity({ roomId: message.roomId, userName: message.userName });
         serverCapsRef.current = readServerCaps(message.caps);
         setServerCaps(serverCapsRef.current);
+        setRunOptions(readRunOptions(message.runOptions));
         dispatch({
           type: "server",
           message,
@@ -635,6 +640,7 @@ export function useRoomConnection() {
     flushEdits,
     showRunOutput,
     can,
+    runOptions,
   };
 }
 

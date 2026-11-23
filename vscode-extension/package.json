@@ -164,6 +164,12 @@
         "icon": "$(diff)"
       },
       {
+        "command": "icpcLive.runSettings",
+        "title": "Run Settings…",
+        "category": "ICPC Live",
+        "icon": "$(settings-gear)"
+      },
+      {
         "command": "icpcLive.editInput",
         "title": "Edit Program Input",
         "category": "ICPC Live",
@@ -376,6 +382,10 @@
         {
           "command": "icpcLive.showStressCase",
           "when": "icpcLive.joined && icpcLive.stressCaseSaved"
+        },
+        {
+          "command": "icpcLive.runSettings",
+          "when": "icpcLive.joined && icpcLive.runConfigSupported"
         },
         {
           "command": "icpcLive.editInput",

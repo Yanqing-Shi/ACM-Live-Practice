@@ -6,6 +6,7 @@ import type {
   CursorSelection,
   FileItem,
   MemberRole,
+  RunConfig,
   RunSource,
   RunSummary,
   StdinMode,
@@ -84,6 +85,8 @@ export type Room = {
    * come back. It clears when the last seat is released.
    */
   locked: boolean;
+  /** How every run of the room is built and run (see `runConfig.ts`). */
+  runConfig: RunConfig;
   /** Runtime only: true while a run for this room is queued or executing. */
   runInProgress?: boolean;
   /**

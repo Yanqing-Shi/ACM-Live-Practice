@@ -57,6 +57,8 @@ export type ContestState = {
  * - "stop": stopping the room's run (`stop_run`; `stopped` on results).
  * - "stress": stress testing (`stress_start`, `stress_progress`,
  *   `room_state.stressRun`).
+ * - "run_config": run settings per room (`update_run_config`,
+ *   `room_state.runConfig`, `session.runOptions`).
  *
  * `GET /health` lists the same features as `caps`, so a client can find out
  * before joining, for example whether to offer joining as a coach.
@@ -72,7 +74,8 @@ export type Capability =
   | "review"
   | "tests"
   | "stop"
-  | "stress";
+  | "stress"
+  | "run_config";
 
 /**
  * A seat's role, when it is not a team member's. A coach watches: never
@@ -105,6 +108,59 @@ export type ClientDescription = {
   /** For example "web" or "vscode". */
   app: string;
   version: string;
+};
+
+// ---------------------------------------------------------------------------
+// Run settings (capability `run_config`)
+// ---------------------------------------------------------------------------
+
+export type CppStandard = "17" | "20" | "23";
+
+/**
+ * "release" compiles C and C++ with `-O2`. "debug" compiles with `-O1 -g`,
+ * AddressSanitizer and UndefinedBehaviorSanitizer (and, for C++, the checked
+ * standard library), so an out-of-bounds access or a signed overflow stops
+ * the program with a report; such runs get more time and memory.
+ */
+export type BuildMode = "release" | "debug";
+
+/**
+ * "cpython" runs Python files with python3; "pypy" with PyPy, whose JIT
+ * compiler is often many times faster on loops.
+ */
+export type PythonImpl = "cpython" | "pypy";
+
+/**
+ * How the room's code is built and run. Every run, test run and stress
+ * test uses the room's settings, whichever client asked for it. The defaults are what a
+ * server without run settings does. A setting added later may be missing
+ * from an older server's message: read it with its default.
+ */
+export type RunConfig = {
+  /** The `-std=c++NN` of C++ compiles. Default "17". */
+  cppStandard: CppStandard;
+  /** For C and C++. Default "release". */
+  buildMode: BuildMode;
+  /** For Python. Default "cpython". */
+  pythonImpl: PythonImpl;
+  /**
+   * CPU time per run, in ms. Absent: the server's default
+   * (`RunOptions.timeLimit.defaultMs`). A debug build gets three times as
+   * much, up to the server's maximum.
+   */
+  timeLimitMs?: number;
+};
+
+/** The run settings this server lets a room choose. */
+export type RunOptions = {
+  /** The C++ standards its compiler is used with, oldest first. */
+  cppStandards: CppStandard[];
+  /** Whether "debug" builds work here (the sanitizer runtime is installed). Absent: no. */
+  debugBuild?: boolean;
+  /** Whether PyPy is installed here. Absent: no. */
+  pypy?: boolean;
+  /** The time limits a room may choose, in ms. Absent: only the server's own. */
+  timeLimit?: { defaultMs: number; minMs: number; maxMs: number };
 };
 
 // ---------------------------------------------------------------------------
@@ -332,6 +388,16 @@ export type RestoreRunFileMessage = {
   asCopy?: boolean;
 };
 
+/**
+ * Change some of the room's run settings; the others stay as they are.
+ * Refused unless every value is one `session.runOptions` offers.
+ * Capability `run_config`.
+ */
+export type UpdateRunConfigMessage = {
+  type: "update_run_config";
+  config: Partial<RunConfig>;
+};
+
 export type ClientMessage =
   | JoinRoomMessage
   | LeaveRoomMessage
@@ -358,7 +424,8 @@ export type ClientMessage =
   | SetRoomLockMessage
   | UpdateCursorMessage
   | PointMessage
-  | RestoreRunFileMessage;
+  | RestoreRunFileMessage
+  | UpdateRunConfigMessage;
 
 // ---------------------------------------------------------------------------
 // Server -> client
@@ -420,6 +487,16 @@ export type RunRecord = {
    * "rejected" when it was stopped before it started.
    */
   stopped?: boolean;
+  /**
+   * The language and run settings the program was built and run with, as
+   * the output shows them, such as "C++20, debug". Absent from older servers.
+   */
+  profile?: string;
+  /**
+   * The CPU time limit the program ran with, in ms (a debug build's is
+   * higher). Absent when it did not get to run, and from older servers.
+   */
+  timeLimitMs?: number;
 };
 
 // ---------------------------------------------------------------------------
@@ -685,6 +762,11 @@ export type SessionMessage = {
   caps?: Capability[];
   /** This seat's role, when it is not a team member's. */
   role?: MemberRole;
+  /**
+   * The run settings this server allows. Capability `run_config`: sent only
+   * to connections that announced it.
+   */
+  runOptions?: RunOptions;
 };
 
 export type RoomStateMessage = {
@@ -732,6 +814,8 @@ export type RoomStateMessage = {
   testRun?: TestRun;
   /** The latest stress test since the room was loaded. Capability `stress`. */
   stressRun?: StressRun;
+  /** The room's run settings. Capability `run_config`. */
+  runConfig?: RunConfig;
 };
 
 /** Sent to everyone except the editor after an `update_file`. */
@@ -838,6 +922,10 @@ export type RunResultMessage = {
   kind?: RunKind;
   /** As in `RunRecord`; the output then starts with "[Stopped by <name>]". */
   stopped?: boolean;
+  /** As in `RunRecord`. Absent from "queued", "running" and "rejected" results. */
+  profile?: string;
+  /** As in `RunRecord`. */
+  timeLimitMs?: number;
 };
 
 /**

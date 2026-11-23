@@ -7,7 +7,7 @@ import test, { after } from "node:test";
 import { createDefaultRoom } from "../roomActions";
 import { findRunDetails } from "../runDetails";
 import { runCodeInRoom } from "../runner";
-import type { FileItem, Room, RunResultMessage } from "../types";
+import type { FileItem, Room, RunConfig, RunResultMessage } from "../types";
 import { mergeSyncedFilesIntoRoom, scanWorkspace } from "../workspace";
 import { buildProgram, isCFamilyPath, parseDependencyFile } from "./build";
 import {
@@ -18,20 +18,31 @@ import {
   type BuildCache,
   type KeptBuild,
 } from "./buildCache";
-import { buildPrecompiledHeader } from "./buildPch";
+import { buildPrecompiledHeader, profilesNamed } from "./buildPch";
 import { DirectExecutor } from "./directExecutor";
 import type { ExecDirs, ExecRequest, ExecResult, Executor } from "./executor";
 import { createExecutorFromEnv, isKotlinEnabled, resolveRunnerMode } from "./index";
 import {
+  allCppProfiles,
   compileCommand,
   CPP_PROFILE,
+  cppProfile,
+  DEFAULT_RUN_CONFIG,
+  describeProfile,
   findPrecompiledHeader,
   pchRoot,
   precompileCommand,
   runCommand,
+  usesSanitizers,
   type LanguageContext,
 } from "./languages";
-import { loadRunnerLimits, type RunnerLimits } from "./limits";
+import {
+  clampTimeLimit,
+  loadRunnerLimits,
+  readContainerMemoryMb,
+  runStepLimits,
+  type RunnerLimits,
+} from "./limits";
 import {
   buildNsjailArgs,
   classify,
@@ -45,6 +56,7 @@ import {
   RunQueueFullError,
   RunQueueTimeoutError,
 } from "./runQueue";
+import { findOnPath, SANDBOX_PYPY } from "./toolchain";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-sandbox-test-"));
 
@@ -243,6 +255,213 @@ test("the precompiled header is looked for under ICPC_PCH_DIR, one folder per pr
     findPrecompiledHeader(CPP_PROFILE, { ICPC_PCH_DIR: dir }),
     path.join(dir, "cpp17-release")
   );
+});
+
+/** Run settings: the defaults, with some changed. */
+function settings(changes: Partial<RunConfig> = {}): RunConfig {
+  return { ...DEFAULT_RUN_CONFIG, ...changes };
+}
+
+test("each C++ standard has its own flags, profile name and precompiled header folder", () => {
+  for (const cppStandard of ["17", "20", "23"] as const) {
+    const config = settings({ cppStandard });
+
+    assert.deepEqual(compileCommand(context({ config }))?.argv.slice(2, 5), [
+      `-std=c++${cppStandard}`,
+      "-O2",
+      "-Wall",
+    ]);
+    assert.equal(cppProfile(config).name, `cpp${cppStandard}-release`);
+    assert.equal(describeProfile("cpp", config), `C++${cppStandard}, release`);
+  }
+
+  // The default settings compile exactly as before there were settings.
+  assert.deepEqual(cppProfile(), CPP_PROFILE);
+  assert.deepEqual(CPP_PROFILE, { name: "cpp17-release", flags: ["-std=c++17", "-O2", "-Wall"] });
+  assert.deepEqual(compileCommand(context({}))?.argv, compileCommand(context({ config: settings() }))?.argv);
+  assert.deepEqual(
+    allCppProfiles().map((profile) => profile.name),
+    ["cpp17-release", "cpp20-release", "cpp23-release", "cpp17-debug", "cpp20-debug", "cpp23-debug"]
+  );
+
+  // The standard is a C++ setting only.
+  const c = compileCommand(
+    context({ language: "c", sourcePath: "/box/a.c", config: settings({ cppStandard: "20" }) })
+  );
+
+  assert.equal(c?.argv.some((arg) => arg.startsWith("-std=")), false);
+  assert.equal(describeProfile("c", settings({ cppStandard: "20" })), "C, release");
+  assert.equal(describeProfile("python", settings({ cppStandard: "20" })), "CPython");
+
+  // The image precompiles a header for the default only; others compile without one.
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-per-standard-"));
+  const header = (name: string) => path.join(dir, name, "bits", "stdc++.h.gch");
+  const cpp20 = cppProfile(settings({ cppStandard: "20" }));
+
+  fs.mkdirSync(path.dirname(header("cpp17-release")), { recursive: true });
+  fs.writeFileSync(header("cpp17-release"), "");
+  assert.equal(findPrecompiledHeader(cpp20, { ICPC_PCH_DIR: dir }), null);
+
+  fs.mkdirSync(path.dirname(header("cpp20-release")), { recursive: true });
+  fs.writeFileSync(header("cpp20-release"), "");
+  assert.equal(findPrecompiledHeader(cpp20, { ICPC_PCH_DIR: dir }), path.join(dir, "cpp20-release"));
+
+  // Adding one to the image is a matter of naming it to buildPch.
+  assert.deepEqual(profilesNamed([]), [CPP_PROFILE]);
+  assert.deepEqual(
+    profilesNamed(["cpp17-release", "cpp23-release"]).map((profile) => profile.flags[0]),
+    ["-std=c++17", "-std=c++23"]
+  );
+  assert.throws(
+    () => profilesNamed(["cpp98-release"]),
+    /Unknown profile "cpp98-release"\. Known profiles: cpp17-release, cpp20-release, cpp23-release, cpp17-debug, cpp20-debug, cpp23-debug/
+  );
+});
+
+test("a debug build compiles with the sanitizers and runs with their settings", () => {
+  const debug = settings({ cppStandard: "20", buildMode: "debug" });
+  const sanitizers = ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"];
+
+  assert.deepEqual(compileCommand(context({ config: debug }))?.argv.slice(2, 10), [
+    "-std=c++20",
+    ...sanitizers,
+    "-D_GLIBCXX_DEBUG",
+    "-Wall",
+    "-o",
+  ]);
+  assert.deepEqual(cppProfile(debug), {
+    name: "cpp20-debug",
+    flags: ["-std=c++20", ...sanitizers, "-D_GLIBCXX_DEBUG", "-Wall"],
+  });
+  assert.equal(describeProfile("cpp", debug), "C++20, debug");
+
+  // C gets the sanitizers too, without libstdc++'s checks.
+  const c = context({ language: "c", sourcePath: "/box/a.c", config: debug });
+
+  assert.deepEqual(compileCommand(c)?.argv.slice(2, 8), [...sanitizers, "-Wall", "-o"]);
+  assert.equal(describeProfile("c", debug), "C, debug");
+
+  // Leak checks need ptrace, which the sandbox denies.
+  const expectedEnv = { ASAN_OPTIONS: "detect_leaks=0", UBSAN_OPTIONS: "print_stacktrace=1" };
+
+  assert.deepEqual(runCommand(context({ config: debug }), ""), { argv: ["/build/program"], env: expectedEnv });
+  assert.deepEqual(runCommand(c, ""), { argv: ["/build/program"], env: expectedEnv });
+  assert.deepEqual(runCommand(context({}), ""), { argv: ["/build/program"] });
+
+  // Other languages have no debug build.
+  assert.equal(usesSanitizers("python", debug), false);
+  assert.equal(usesSanitizers("java", debug), false);
+  assert.deepEqual(
+    runCommand(context({ language: "python", sourcePath: "/box/a.py", config: debug }), ""),
+    { argv: ["/usr/bin/python3", "/box/a.py"] }
+  );
+  assert.equal(describeProfile("java", debug), "Java");
+});
+
+test("a debug run gets three times the time, up to the maximum, and its own memory", () => {
+  const base = loadRunnerLimits({}, null);
+
+  assert.equal(base.debugRunMemoryMb, 768);
+  assert.equal(base.maxRunCpuMs, 10_000);
+  assert.deepEqual(runStepLimits(base, false), base.run);
+  assert.deepEqual(runStepLimits(base, true), {
+    ...base.run,
+    cpuMs: 9000,
+    wallMs: 19_000,
+    memoryMb: 768,
+  });
+
+  // Never past the maximum, and never less than an ordinary run.
+  const slow = loadRunnerLimits({ RUN_TIME_LIMIT_MS: "5000" }, null);
+
+  assert.equal(runStepLimits(slow, true).cpuMs, 10_000);
+  assert.equal(runStepLimits(loadRunnerLimits({ RUN_TIME_LIMIT_MS: "10000" }, null), true).cpuMs, 10_000);
+  assert.equal(loadRunnerLimits({ RUN_MEMORY_LIMIT_MB: "1024" }, null).debugRunMemoryMb, 1024);
+
+  // Configurable, within bounds.
+  assert.equal(loadRunnerLimits({ RUN_DEBUG_MEMORY_LIMIT_MB: "1536" }, null).debugRunMemoryMb, 1536);
+  assert.equal(loadRunnerLimits({ RUN_DEBUG_MEMORY_LIMIT_MB: "99999" }, null).debugRunMemoryMb, 4096);
+
+  // Never more than the container can give each of the runs it may hold at once.
+  assert.equal(loadRunnerLimits({}, 3072).debugRunMemoryMb, 768);
+  assert.equal(loadRunnerLimits({}, 1024).debugRunMemoryMb, 512);
+  assert.equal(loadRunnerLimits({ RUN_MAX_CONCURRENT: "4" }, 1024).debugRunMemoryMb, 256);
+  assert.equal(loadRunnerLimits({}, 256).debugRunMemoryMb, 256, "still as much as an ordinary run");
+});
+
+test("a room's time limit sets each run's, within what the server allows", () => {
+  const base = loadRunnerLimits({}, null);
+
+  // RUN_TIME_LIMIT_MAX_MS: 10 s by default, never below the default limit, at most a minute.
+  assert.equal(base.maxRunCpuMs, 10_000);
+  assert.equal(loadRunnerLimits({ RUN_TIME_LIMIT_MAX_MS: "20000" }, null).maxRunCpuMs, 20_000);
+  assert.equal(loadRunnerLimits({ RUN_TIME_LIMIT_MAX_MS: "500" }, null).maxRunCpuMs, 3000);
+  assert.equal(loadRunnerLimits({ RUN_TIME_LIMIT_MAX_MS: "999999" }, null).maxRunCpuMs, 60_000);
+  assert.equal(
+    loadRunnerLimits({ RUN_TIME_LIMIT_MS: "10000", RUN_TIME_LIMIT_MAX_MS: "5000" }, null).maxRunCpuMs,
+    10_000
+  );
+
+  assert.equal(clampTimeLimit(base), 3000, "the server's default when the room chose none");
+  assert.equal(clampTimeLimit(base, 50_000), 10_000);
+  assert.equal(clampTimeLimit(base, 200), 1000);
+
+  assert.equal(runStepLimits(base, false), base.run);
+  assert.deepEqual(runStepLimits(base, false, 5000), { ...base.run, cpuMs: 5000, wallMs: 11_000 });
+  assert.equal(runStepLimits(base, false, 50_000).cpuMs, 10_000);
+  // A debug build triples the room's limit, still up to the maximum.
+  assert.deepEqual(runStepLimits(base, true, 2000), {
+    ...base.run,
+    cpuMs: 6000,
+    wallMs: 13_000,
+    memoryMb: 768,
+  });
+  assert.equal(runStepLimits(base, true, 5000).cpuMs, 10_000);
+});
+
+test("the container's memory limit is read from its cgroup", () => {
+  const file = path.join(scratch, "memory.max");
+
+  fs.writeFileSync(file, "3221225472\n");
+  assert.equal(readContainerMemoryMb(file), 3072);
+
+  fs.writeFileSync(file, "max\n");
+  assert.equal(readContainerMemoryMb(file), null);
+
+  assert.equal(readContainerMemoryMb(path.join(scratch, "no-such-file")), null);
+});
+
+test("PyPy runs Python files from its fixed path in the jail, and from PATH outside it", () => {
+  const pypy = settings({ pythonImpl: "pypy" });
+  const source = { language: "python" as const, sourcePath: "/box/A/a.py" };
+
+  assert.deepEqual(runCommand(context({ ...source, config: pypy }), "").argv, [SANDBOX_PYPY, "/box/A/a.py"]);
+  assert.equal(SANDBOX_PYPY, "/usr/bin/pypy3");
+  assert.deepEqual(
+    runCommand(context({ ...source, config: pypy, sandboxed: false, sourcePath: "/ws/a.py" }), "").argv,
+    ["pypy3", "/ws/a.py"]
+  );
+  // CPython stays the default; other languages ignore the setting.
+  assert.deepEqual(runCommand(context(source), "").argv, ["/usr/bin/python3", "/box/A/a.py"]);
+  assert.deepEqual(runCommand(context({ config: pypy }), "").argv, ["/build/program"]);
+  assert.equal(describeProfile("python", pypy), "PyPy");
+  assert.equal(describeProfile("cpp", pypy), "C++17, release");
+});
+
+test("a command is found on PATH as a shell would find it", { skip: process.platform === "win32" }, () => {
+  const first = fs.mkdtempSync(path.join(scratch, "path-a-"));
+  const second = fs.mkdtempSync(path.join(scratch, "path-b-"));
+
+  fs.writeFileSync(path.join(first, "pypy3"), "not executable", { mode: 0o644 });
+  fs.writeFileSync(path.join(second, "pypy3"), "#!/bin/sh\n", { mode: 0o755 });
+  fs.mkdirSync(path.join(first, "tool"));
+
+  const PATH = [first, second].join(path.delimiter);
+
+  assert.equal(findOnPath("pypy3", { PATH }), path.join(second, "pypy3"));
+  assert.equal(findOnPath("tool", { PATH }), null, "a folder is not a command");
+  assert.equal(findOnPath("pypy3", { PATH: first }), null);
+  assert.equal(findOnPath("pypy3", {}), null);
 });
 
 test("direct commands follow the host platform", () => {
@@ -965,11 +1184,14 @@ test("a stopped program says who stopped it, keeps its output so far, and is in 
   assert.equal(result.stdout, "partial\n");
   assert.match(
     result.output,
-    /^\[Stopped by Bob\]\nThe program was stopped after 1\.5 seconds\.\n\n\[Input mode: Console\]\n\nstdout:\npartial\n/
+    /^\[Stopped by Bob\]\nThe program was stopped after 1\.5 seconds\.\n\n\[Input mode: Console\]\n\[C\+\+17, release, time limit 3 s\]\n\nstdout:\npartial\n/
   );
   assert.equal(room.runHistory.length, 1);
   assert.equal(room.runHistory[0].status, "runtime_error");
   assert.equal(room.runHistory[0].stopped, true);
+  // A stopped run keeps the settings it ran with.
+  assert.equal(room.runHistory[0].profile, "C++17, release");
+  assert.equal(room.runHistory[0].timeLimitMs, 3000);
 });
 
 test("a run stopped while it waits for a runner never starts and leaves no history", async () => {
@@ -1188,6 +1410,229 @@ test("a precompiled header that appears changes the flags, so the build is not r
   assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run"]);
   assert.equal(seen[0].argv.includes("-Winvalid-pch"), false);
   assert.equal(seen[2].argv.includes("-Winvalid-pch"), true);
+});
+
+test("changing the C++ standard compiles again, and each standard's build is kept", async () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "pch-standards-"));
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const executor = fakeExecutor({}, seen);
+
+  // As in the image, only the default settings have a precompiled header.
+  fs.mkdirSync(path.join(dir, "cpp17-release", "bits"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "cpp17-release", "bits", "stdc++.h.gch"), "");
+
+  const results = await withPchDir(dir, async () => {
+    const first = await run(room, executor);
+
+    room.runConfig.cppStandard = "20";
+    const changed = await run(room, executor);
+    const again = await run(room, executor);
+
+    room.runConfig.cppStandard = "17";
+    const back = await run(room, executor);
+
+    return { first, changed, again, back };
+  });
+
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run", "run"]);
+  assert.equal(seen[0].argv.includes("-std=c++17"), true);
+  assert.equal(seen[0].argv.includes(path.join(dir, "cpp17-release")), true);
+  assert.equal(seen[2].argv.includes("-std=c++20"), true);
+  assert.equal(seen[2].argv.includes("-Winvalid-pch"), false, "C++20 compiles without a precompiled header");
+  assert.equal(results.again.result.compileCached, true);
+  assert.equal(results.back.result.compileCached, true, "the C++17 build was kept");
+
+  // The output and the history say what each run was built as.
+  assert.equal(results.changed.result.profile, "C++20, release");
+  assert.match(results.changed.result.output, /\[Input mode: Console\]\n\[C\+\+20, release, time limit 3 s\]\n\n/);
+  assert.deepEqual(
+    room.runHistory.map((record) => record.profile),
+    ["C++17, release", "C++20, release", "C++20, release", "C++17, release"]
+  );
+});
+
+test("a run keeps the settings it was started with, even if they change while it waits", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const one = { ...limits, maxConcurrent: 1, queueMax: 4 };
+  const queue = createRunQueue(one);
+  const release = await queue.acquire();
+
+  const pending = runCodeInRoom(room, "Alice", () => {}, {
+    executor: fakeExecutor({}, seen),
+    limits: one,
+    queue,
+    workDir: scratch,
+    buildCache: null,
+  });
+
+  room.runConfig.cppStandard = "23";
+  release();
+
+  const result = await pending;
+
+  assert.equal(seen[0].argv.includes("-std=c++17"), true);
+  assert.equal(result.profile, "C++17, release");
+});
+
+test("a run gets the room's time limit, records it, and names it", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+
+  room.runConfig.timeLimitMs = 5000;
+
+  const { result } = await run(room, fakeExecutor({ run: { verdict: "time_limit", exitCode: 137 } }, seen));
+
+  assert.deepEqual([seen[1].limits.cpuMs, seen[1].limits.wallMs], [5000, 11_000]);
+  assert.match(result.output, /Program timed out after 5 seconds\./);
+  assert.match(result.output, /\[Input mode: Console\]\n\[C\+\+17, release, time limit 5 s\]\n\n/);
+  assert.equal(result.timeLimitMs, 5000);
+  assert.equal(room.runHistory[0].timeLimitMs, 5000);
+
+  // A limit saved on a server that allowed more is clamped to this one's.
+  room.runConfig.timeLimitMs = 50_000;
+
+  const clamped = await run(room, fakeExecutor({}, seen));
+
+  assert.equal(seen[seen.length - 1].limits.cpuMs, 10_000);
+  assert.equal(clamped.result.timeLimitMs, 10_000);
+
+  // A program that never ran had no time limit.
+  const broken = await run(cppRoom(), fakeExecutor({ compile: { verdict: "runtime_error", exitCode: 1 } }));
+
+  assert.equal(broken.result.timeLimitMs, undefined);
+});
+
+test("a compile error names the settings it was compiled with", async () => {
+  const room = cppRoom();
+
+  room.runConfig.cppStandard = "23";
+
+  const { result } = await run(
+    room,
+    fakeExecutor({ compile: { verdict: "runtime_error", exitCode: 1, stderr: "main.cpp:1: error: x" } })
+  );
+
+  assert.equal(result.status, "compile_error");
+  assert.equal(result.output, "[Compile failed]\n\nmain.cpp:1: error: x\n\n[C++23, release]\n");
+  assert.equal(result.profile, "C++23, release");
+});
+
+/** Run as the fake runner does, on a server that has the sanitizers (or not). */
+async function runWithSanitizers(
+  room: Room,
+  executor: Executor,
+  debugBuild = true
+): Promise<RunResultMessage> {
+  return runCodeInRoom(room, "Alice", () => {}, { ...deps(executor), features: { debugBuild } });
+}
+
+test("a debug build is a build of its own, run with the sanitizers' settings and limits", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+  const executor = fakeExecutor({}, seen);
+
+  await runWithSanitizers(room, executor);
+  room.runConfig.buildMode = "debug";
+
+  const debug = await runWithSanitizers(room, executor);
+
+  room.runConfig.buildMode = "release";
+
+  const back = await runWithSanitizers(room, executor);
+
+  assert.deepEqual(steps(seen), ["compile", "run", "compile", "run", "run"]);
+  assert.equal(seen[2].argv.includes("-fsanitize=address,undefined"), true);
+  assert.equal(seen[0].argv.includes("-fsanitize=address,undefined"), false);
+  assert.equal(back.compileCached, true, "the release build was kept");
+
+  const [release, sanitized] = [seen[1], seen[3]];
+
+  assert.deepEqual(sanitized.env, { ASAN_OPTIONS: "detect_leaks=0", UBSAN_OPTIONS: "print_stacktrace=1" });
+  assert.equal(release.env, undefined);
+  assert.deepEqual(
+    [sanitized.limits.cpuMs, sanitized.limits.wallMs, sanitized.limits.memoryMb],
+    [9000, 19_000, 768]
+  );
+  assert.deepEqual(release.limits, limits.run);
+  assert.equal(debug.profile, "C++17, debug");
+  assert.match(debug.output, /\[Input mode: Console\]\n\[C\+\+17, debug, time limit 9 s\]\n\n/);
+
+  // In the jail: ASan reserves a huge address space, so there is no
+  // address-space limit; memory is the cgroup's, at the debug limit.
+  const args = buildNsjailArgs(nsjailOptions, sanitized, "/cg", logPath);
+
+  assert.equal(valueAfter(args, "--rlimit_as"), "inf");
+  assert.equal(valueAfter(args, "--cgroup_mem_max"), String(768 * 1024 * 1024));
+  assert.equal(valueAfter(args, "--rlimit_cpu"), "10");
+  assert.deepEqual(
+    args.filter((_, index) => args[index - 1] === "--env"),
+    ["ASAN_OPTIONS=detect_leaks=0", "UBSAN_OPTIONS=print_stacktrace=1"]
+  );
+});
+
+test("a debug run's verdicts are told with its own limits", async () => {
+  const room = cppRoom();
+
+  room.runConfig.buildMode = "debug";
+
+  const slow = await runWithSanitizers(room, fakeExecutor({ run: { verdict: "time_limit", exitCode: 137 } }));
+  const big = await runWithSanitizers(room, fakeExecutor({ run: { verdict: "memory_limit", exitCode: 137 } }));
+  const caught = await runWithSanitizers(
+    room,
+    fakeExecutor({
+      run: {
+        verdict: "runtime_error",
+        exitCode: 1,
+        stderr: "==1==ERROR: AddressSanitizer: heap-buffer-overflow\n",
+      },
+    })
+  );
+
+  assert.match(slow.output, /Program timed out after 9 seconds\./);
+  assert.match(big.output, /Program used more than 768 MB\./);
+  assert.equal(caught.status, "runtime_error");
+  assert.match(caught.output, /stderr:\n==1==ERROR: AddressSanitizer: heap-buffer-overflow/);
+});
+
+test("a room set to debug on a server without the sanitizers is asked to choose release", async () => {
+  const seen: ExecRequest[] = [];
+  const room = cppRoom();
+
+  room.runConfig.buildMode = "debug";
+
+  await assert.rejects(
+    runWithSanitizers(room, fakeExecutor({}, seen), false),
+    /Debug builds are not available on this server: the sanitizer runtime is not installed\. Choose Release in the run settings\./
+  );
+  assert.deepEqual(seen, [], "nothing ran");
+
+  // Python has no debug build, so the setting does not stand in its way.
+  const python = roomWith([{ path: "a.py", content: "print(1)" }], "a.py");
+
+  python.runConfig.buildMode = "debug";
+  assert.equal((await runWithSanitizers(python, fakeExecutor({}), false)).status, "ok");
+});
+
+test("a room set to PyPy runs Python with it where it is installed, and is told otherwise", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith([{ path: "A/a.py", content: "print(1)" }], "A/a.py");
+  const withPypy = (pypy: boolean) => ({ ...deps(fakeExecutor({}, seen)), features: { pypy } });
+
+  room.runConfig.pythonImpl = "pypy";
+
+  const result = await runCodeInRoom(room, "Alice", () => {}, withPypy(true));
+
+  assert.deepEqual(seen.map((req) => [req.step, req.argv]), [["run", [SANDBOX_PYPY, "/box/A/a.py"]]]);
+  assert.equal(result.profile, "PyPy");
+  assert.match(result.output, /\[Input mode: Console\]\n\[PyPy, time limit 3 s\]\n\n/);
+
+  await assert.rejects(
+    runCodeInRoom(room, "Alice", () => {}, withPypy(false)),
+    /PyPy is not installed on this server\. Choose CPython in the run settings\./
+  );
+  assert.equal(seen.length, 1, "nothing more ran");
 });
 
 test("a build that read the copy of bits/stdc++.h beside the precompiled one is kept", async () => {

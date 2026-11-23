@@ -5,6 +5,7 @@ import test from "node:test";
 import { findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
 import { runTestsInRoom } from "./runTests";
+import { findOnPath, sanitizersAvailable } from "./sandbox/toolchain";
 import { prepareStressRun } from "./stressTest";
 import type { FileItem, Room, RunResultMessage, TestCaseResultMessage } from "./types";
 
@@ -160,6 +161,96 @@ test("editing an included header compiles again", { skip: !commandExists("g++") 
   assert.equal(again.result.stdout.trim(), "2");
 });
 
+test("the room's C++ standard reaches the real compiler: C++20 and C++23 code", { skip: !commandExists("g++") }, async () => {
+  const cpp20 = [
+    "#include <algorithm>",
+    "#include <iostream>",
+    "#include <vector>",
+    "consteval int answer() { return 42; }",
+    "int main() { std::vector<int> v{3, 1, 2}; std::ranges::sort(v); std::cout << answer() << ' ' << v[0] << '\\n'; }",
+    "",
+  ].join("\n");
+  const cpp23 = [
+    "#include <cstddef>",
+    "#include <iostream>",
+    'static_assert(__cplusplus > 202002L, "needs C++23");',
+    "int main() { std::size_t n = 5uz; std::cout << n * 2 << '\\n'; }",
+    "",
+  ].join("\n");
+  const room = createRoom([{ path: "main.cpp", content: cpp20 }], "main.cpp");
+
+  // The default is C++17, which has neither consteval nor ranges.
+  const before = await runRoom(room);
+
+  assert.equal(before.result.status, "compile_error", before.result.output);
+  assert.match(before.result.output, /\n\[C\+\+17, release\]\n$/);
+
+  room.runConfig.cppStandard = "20";
+
+  const twenty = await runRoom(room);
+
+  assert.equal(twenty.result.status, "ok", twenty.result.output);
+  assert.equal(twenty.result.stdout, "42 1\n");
+  assert.equal(twenty.result.profile, "C++20, release");
+  assert.match(twenty.result.output, /\n\[C\+\+20, release, time limit 3 s\]\n/);
+
+  room.files = [{ path: "main.cpp", content: cpp23 }];
+  room.runConfig.cppStandard = "23";
+
+  const twentyThree = await runRoom(room);
+
+  assert.equal(twentyThree.result.status, "ok", twentyThree.result.output);
+  assert.equal(twentyThree.result.stdout, "10\n");
+  assert.deepEqual(
+    room.runHistory.map((record) => record.profile),
+    ["C++17, release", "C++20, release", "C++23, release"]
+  );
+});
+
+test(
+  "a debug build stops a real heap overflow with the sanitizer's report",
+  { skip: !commandExists("g++") || !sanitizersAvailable() },
+  async () => {
+    const overflow = [
+      "#include <cstdio>",
+      "#include <cstdlib>",
+      "#include <iostream>",
+      "int main() {",
+      "  int n; std::cin >> n;",
+      // The index comes from the input, so the compiler cannot see the overflow.
+      "  int *p = (int *)std::malloc(n * sizeof(int));",
+      "  volatile int i = n;",
+      "  p[i] = 1;",
+      '  std::printf("%d\\n", p[0]);',
+      "  std::free(p);",
+      "}",
+      "",
+    ].join("\n");
+    const clean = "#include <bits/stdc++.h>\nint main() { std::vector<int> v(10); std::iota(v.begin(), v.end(), 1); std::cout << std::accumulate(v.begin(), v.end(), 0) << '\\n'; }\n";
+    const room = createRoom([{ path: "main.cpp", content: overflow }], "main.cpp", {
+      consoleInput: "4\n",
+    });
+
+    room.runConfig.buildMode = "debug";
+
+    const caught = await runRoom(room);
+
+    assert.equal(caught.result.status, "runtime_error", caught.result.output);
+    // AddressSanitizer, or UBSan's object-size check when it sees it first.
+    assert.match(caught.result.stderr, /AddressSanitizer: heap-buffer-overflow|runtime error/);
+    assert.equal(caught.result.profile, "C++17, debug");
+    assert.match(caught.result.output, /\n\[C\+\+17, debug, time limit 9 s\]\n/);
+
+    // A correct program built the same way runs normally.
+    room.files = [{ path: "main.cpp", content: clean }];
+
+    const fine = await runRoom(room);
+
+    assert.equal(fine.result.status, "ok", fine.result.output);
+    assert.equal(fine.result.stdout, "55\n");
+  }
+);
+
 test("sample tests run a real compiled solution: one passes, one fails", { skip: !commandExists("g++") }, async () => {
   const room = createRoom(
     [
@@ -295,6 +386,22 @@ test("runs Python with console stdin", { skip: !hasPython() }, async () => {
 
   assertSuccessfulRun(result);
   assert.match(result.stdout, /12/);
+});
+
+test("a room set to PyPy runs Python with the real pypy3", { skip: findOnPath("pypy3") === null }, async () => {
+  const room = createRoom(
+    [{ path: "main.py", content: "import sys\nprint(sys.implementation.name, sum(range(int(input()))))\n" }],
+    "main.py",
+    { consoleInput: "100\n" }
+  );
+
+  room.runConfig.pythonImpl = "pypy";
+
+  const { result } = await runRoom(room);
+
+  assertSuccessfulRun(result);
+  assert.equal(result.stdout, "pypy 4950\n");
+  assert.equal(result.profile, "PyPy");
 });
 
 test("runs Java Main.java", { skip: !commandExists("javac") }, async () => {

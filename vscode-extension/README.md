@@ -27,6 +27,7 @@ In the room window:
 | Stop a run | While something runs, the ▶ button in the editor title becomes a stop button: click it, or use **ICPC Live: Stop Run**. It stops the program or the test run for the whole room, whoever started it. Needs control. |
 | Run the sample tests | Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests. Then `Ctrl+Shift+Enter`, **Run Tests** in the editor title's Run menu, or **ICPC Live: Run Tests**. The **Tests** view in the ICPC Live side bar shows a verdict per test to everyone; click a test to compare the expected and the actual output. |
 | Stress test the solution | Put `gen.py` (or `gen.cpp`, …: prints one random input and uses its first argument as the random seed) and `brute.py` (a simple, slow solution you trust) next to the solution. Then **Stress Test** in the editor title's Run menu, or **ICPC Live: Stress Test**. The server tries seed after seed for 10 seconds; cancelling the notification stops it. A failing case is saved as `stress.in`, `stress.ans` and `stress.out` next to the solution, so Run Tests checks a fix; **ICPC Live: Compare the Stress Test Case** shows both outputs side by side. Budget and first seed can be set in the web app. |
+| Choose the C++ standard, a debug build, PyPy, or the time limit | Click the gear item in the status bar (it shows the room's settings, for example `C++17 · release · 3 s`), or **ICPC Live: Run Settings…**. A debug build runs C and C++ with sanitizers that stop at an out-of-bounds access or an overflow and show where. PyPy, where the server has it, runs Python files instead of CPython. Only the member with control can change the settings; every run, test run and stress test in the room uses them. |
 | Type the program's input | **ICPC Live: Edit Program Input** opens it as a tab beside the code. |
 | Use `input.in` instead | **ICPC Live: Choose Input Source**. |
 | Set or start the contest clock | Click the clock in the status bar. Lengths like `5h`, `2h30m`, `2:30` or `150` (minutes) are accepted. |
@@ -123,11 +124,12 @@ The Release workflow (`.github/workflows/release.yml`) checks that the tag is `v
 | `src/companionListener.ts` | The HTTP listener on `127.0.0.1` that Competitive Companion sends problems to. No VS Code dependency. |
 | `src/testResults.ts` | Sample test results: merging the server's messages, and the lines of the Tests view. No VS Code dependency. |
 | `src/stressResults.ts` | Stress tests: finding `gen.*` and `brute.*`, merging progress, the texts shown. No VS Code dependency. |
+| `src/runSettings.ts` | The room's run settings: reading them, the status bar text, the choices of the Run Settings picker. No VS Code dependency. |
 | `src/protocol.ts` | Copy of `backend/src/protocol.ts`; a test fails if they differ. |
 
 ## Not verified
 
-Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, Run Tests with the Tests view and its comparison, Stop Run, Stress Test with its comparison, cursors and pointing (what the extension knows, not how it is drawn), Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
+Automated tests cover the Explorer-level file operations, live typing, saving, control hand-over, read-only locking, following, Run, Run Tests with the Tests view and its comparison, Stop Run, Stress Test with its comparison, Run Settings with its status bar item, cursors and pointing (what the extension knows, not how it is drawn), Join Room opening a new window, including two members joining one room from the same VS Code, and importing samples sent the way Competitive Companion sends them, all in VS Code 1.146 on Linux. These have not been tried by hand or tested automatically:
 
 - how the teammate's cursor, selection and pointers look in the editor, and the **Show** notification;
 - the input prompts of **Join Room** and **Create Room**, the clock menu, and the room menu;

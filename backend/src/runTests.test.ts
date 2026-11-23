@@ -302,6 +302,28 @@ test("a compile error ends the run before any test", async () => {
   assert.equal(room.runHistory[0].summary, "0/3 passed");
 });
 
+test("a test run is built with the room's run settings, and its summary names them", async () => {
+  const seen: ExecRequest[] = [];
+  const room = sampleRoom();
+
+  room.runConfig.cppStandard = "20";
+
+  const { result } = await runTests(room, fakeExecutor({ seen }));
+
+  assert.equal(seen[0].step, "compile");
+  assert.equal(seen[0].argv.includes("-std=c++20"), true);
+  assert.match(result.output, /\nSolution: A\/sol\.cpp\n\[C\+\+20, release, time limit 3 s\]\n\n/);
+  assert.equal(result.profile, "C++20, release");
+  assert.equal(room.runHistory[0].profile, "C++20, release");
+
+  const broken = await runTests(
+    sampleRoom(),
+    fakeExecutor({ compile: { verdict: "runtime_error", exitCode: 1, stderr: "sol.cpp:1: error: x\n" } })
+  );
+
+  assert.equal(broken.result.output, "[Compile failed]\n\nsol.cpp:1: error: x\n\n[C++17, release]\n");
+});
+
 test("a sandbox failure stops the run; the tests after it are not run", async () => {
   const seen: ExecRequest[] = [];
   const room = sampleRoom();

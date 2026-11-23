@@ -7,6 +7,7 @@ import {
   getEditorDisplayState,
 } from "../lib/permissions";
 import { describeLines, nextPointerChange, pointerPhase } from "../lib/presence";
+import { readRunConfig } from "../lib/runConfig";
 import { errorText, inlineRunRecord, listRuns, type RunDetailsState } from "../lib/runs";
 import { hasSampleTests, TEST_NAMING_HINT } from "../lib/sampleTests";
 import { STRESS_HINT } from "../lib/stressTests";
@@ -25,6 +26,7 @@ import { EditorSettingsDialog } from "./EditorSettings";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
 import { PlayIcon, StopIcon, StressIcon, TestsIcon } from "./icons";
 import { StressDialog } from "./StressDialog";
+import { RunSettings } from "./RunSettings";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -562,6 +564,15 @@ export function RoomView({
               ) : null}
 
               <span className="editor-header-spacer" />
+
+              {connection.can("run_config") && connection.runOptions ? (
+                <RunSettings
+                  config={readRunConfig(room.runConfig)}
+                  options={connection.runOptions}
+                  canChange={canControl}
+                  send={send}
+                />
+              ) : null}
 
               {availability.canStopRun ? (
                 // While anything runs (a run or a test run), Run turns into

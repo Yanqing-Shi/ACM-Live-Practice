@@ -16,7 +16,11 @@ import {
   type BuildCache,
 } from "./sandbox/buildCache";
 import type { ExecResult, Executor } from "./sandbox/executor";
-import { getLanguageFromPath, type SupportedLanguage } from "./sandbox/languages";
+import {
+  DEFAULT_RUN_CONFIG,
+  getLanguageFromPath,
+  type SupportedLanguage,
+} from "./sandbox/languages";
 import { loadRunnerLimits, type RunnerLimits, type StepLimits } from "./sandbox/limits";
 import {
   createRunQueue,
@@ -29,6 +33,7 @@ import { stoppedBeforeStart } from "./sandbox/supervise";
 import type {
   FileItem,
   Room,
+  RunConfig,
   RunKind,
   RunRecord,
   RunResultMessage,
@@ -52,6 +57,8 @@ export type RunnerDeps = {
    * process-wide cache; `null` compiles every time.
    */
   buildCache?: BuildCache | null;
+  /** Optional parts of the toolchain, for tests; looked for on this machine when omitted. */
+  features?: { debugBuild?: boolean; pypy?: boolean };
 };
 
 /** `RunnerDeps` with every default filled in. */
@@ -66,7 +73,8 @@ export type Runner = {
 let defaultLimits: RunnerLimits | null = null;
 let defaultQueue: RunQueue | null = null;
 
-function getDefaultLimits(): RunnerLimits {
+/** The process-wide limits, from the environment. */
+export function getDefaultLimits(): RunnerLimits {
   if (!defaultLimits) {
     defaultLimits = loadRunnerLimits();
   }
@@ -254,6 +262,8 @@ export type Job = {
   readonly limits: RunnerLimits;
   /** The room's files when the job was started. Every step works on these. */
   readonly files: readonly FileItem[];
+  /** The run settings every build of the job uses. */
+  readonly config: RunConfig;
   /** When the job got its queue slot. */
   readonly startedAt: string;
   /**
@@ -274,7 +284,8 @@ export type Job = {
   /**
    * Run a built program once, in the job's workspace, with the workspace
    * folder `dir` ("" or "." for the top) as its working directory. `args`
-   * follow the program's command line; `limits` default to the run limits.
+   * follow the program's command line; `limits` default to the program's
+   * own (`BuiltProgram.limits`: the room's time limit, more for a debug build).
    */
   execute(
     program: BuiltProgram,
@@ -300,6 +311,8 @@ export type JobOptions = {
   userName: string;
   /** What the job works on; a snapshot of the room's files now when omitted. */
   files?: readonly FileItem[];
+  /** The run settings, captured when the run was asked for; the defaults when omitted. */
+  config?: RunConfig;
   /** Receives the job's "queued" and "running" results. */
   onProgress?: (message: RunResultMessage) => void;
   /** Set on every result the job reports itself. */
@@ -332,6 +345,7 @@ export async function runJob<T>(
   // Everything the job uses is captured now, so edits made while it waits in
   // the queue or executes cannot change what is being run.
   const files = options.files ?? snapshotFiles(room);
+  const config = { ...(options.config ?? DEFAULT_RUN_CONFIG) };
   const signal = options.signal ?? new AbortController().signal;
   const report = options.onProgress ?? (() => {});
   let release: (() => void) | null;
@@ -384,6 +398,7 @@ export async function runJob<T>(
       executor,
       limits,
       files,
+      config,
       startedAt: new Date().toISOString(),
       signal,
 
@@ -402,6 +417,7 @@ export async function runJob<T>(
           jobDir,
           cache: runner.buildCache ? { store: runner.buildCache, room } : undefined,
           signal,
+          config,
         });
 
         if (outcome.ok) programs.push(outcome.program);
@@ -431,7 +447,7 @@ export async function runJob<T>(
           env: program.run.env,
           cwd: top ? view.ws : join(view.ws, ...dir.split("/")),
           stdin,
-          limits: options.limits ?? limits.run,
+          limits: options.limits ?? program.limits,
           workspaceDir,
           buildDir: program.buildDir,
           logDir,

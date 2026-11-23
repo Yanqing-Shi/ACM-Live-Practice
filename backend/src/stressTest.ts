@@ -9,7 +9,8 @@
 import { randomInt } from "crypto";
 import path from "path";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
-import { compileFailureOutput, seconds, syncNotes } from "./runner";
+import { checkRunConfig, runOptionsFor } from "./runConfig";
+import { compileFailureOutput, profileLine, seconds, syncNotes } from "./runner";
 import {
   appendRunRecord,
   createId,
@@ -26,7 +27,7 @@ import {
 import { clipText } from "./runTests";
 import type { BuiltProgram } from "./sandbox/build";
 import type { ExecResult } from "./sandbox/executor";
-import type { SupportedLanguage } from "./sandbox/languages";
+import { describeProfile, type SupportedLanguage } from "./sandbox/languages";
 import type { StepLimits } from "./sandbox/limits";
 import { compareOutputs, describeDifference } from "./sampleTests";
 import type {
@@ -46,11 +47,6 @@ export const DEFAULT_STRESS_BUDGET_MS = 10_000;
 const MIN_STRESS_BUDGET_MS = 100;
 /** CPU time each run of the generator may use. */
 const GENERATOR_TIME_MS = 2000;
-/**
- * CPU time each run of the brute force may use: the most RUN_TIME_LIMIT_MS
- * allows, since a brute force is slow by design.
- */
-const BRUTE_TIME_MS = 10_000;
 /** Progress is sent at most this often. */
 const PROGRESS_INTERVAL_MS = 250;
 /** Each block of input or output in the text summary. */
@@ -242,16 +238,26 @@ export function prepareStressRun(
   }
 
   const languages = {} as Record<Role, SupportedLanguage>;
+  // All three programs are built and run with the room's run settings of
+  // the moment the search was asked for.
+  const config = { ...room.runConfig };
+  const runOptions = runOptionsFor(deps);
 
   for (const role of ["solution", "generator", "brute"] as const) {
     try {
       languages[role] = languageFor(paths[role], runner.executor);
+      checkRunConfig(languages[role], config, runOptions);
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
 
-      return { ok: false, reason: `The ${ROLE_NAMES[role]}, ${paths[role]}, cannot run: ${why}.` };
+      return {
+        ok: false,
+        reason: `The ${ROLE_NAMES[role]}, ${paths[role]}, cannot run: ${why.replace(/\.$/, "")}.`,
+      };
     }
   }
+
+  const profile = describeProfile(languages.solution, config);
 
   const budgetMs = Math.round(
     Math.min(
@@ -278,12 +284,9 @@ export function prepareStressRun(
 
   room.stressRun = run;
 
-  const stepLimits: Record<Role, StepLimits> = {
-    // Its output becomes stress.in, so it must fit in a room file.
-    generator: withTime(limits.run, GENERATOR_TIME_MS, ROOM_LIMITS.maxFileSize),
-    brute: withTime(limits.run, Math.max(BRUTE_TIME_MS, limits.run.cpuMs)),
-    solution: limits.run,
-  };
+  // What each run of the three programs may use, known once they are built
+  // (a debug build gets more memory, and the solution more time).
+  let stepLimits: Record<Role, StepLimits>;
 
   /** End the room's stress run with an outcome. */
   function endRun(outcome: Exclude<StressOutcome, "running">, extra: Partial<StressRun> = {}): void {
@@ -301,6 +304,8 @@ export function prepareStressRun(
     let lastFailure: ExecResult | null = null;
     // Set when the search itself starts, after the builds.
     let loopStart: number | null = null;
+    // The solution's time limit, known once it is built.
+    let timeLimitMs: number | undefined = undefined;
 
     const header = (title: string) => `[Stress test by ${userName}: ${title}]\n`;
     const programLines = (): string => {
@@ -310,6 +315,7 @@ export function prepareStressRun(
       return (
         `Solution: ${solutionPath}\nBrute force: ${brutePath}\nGenerator: ${generatorPath} (${seeds})\n` +
         `Time: ${seconds(run.elapsedMs)} s of ${seconds(budgetMs)} s\n` +
+        profileLine(profile, timeLimitMs) +
         (run.warning ? `Warning: ${run.warning}\n` : "") +
         "\n"
       );
@@ -337,6 +343,8 @@ export function prepareStressRun(
         runner: userName,
         status,
         kind: "stress",
+        profile,
+        timeLimitMs,
         ...(stopped ? { stopped: true } : {}),
       };
 
@@ -357,6 +365,8 @@ export function prepareStressRun(
         status,
         kind: "stress",
         summary,
+        profile,
+        timeLimitMs,
         ...(stopped ? { stopped: true } : {}),
       }, source);
 
@@ -491,10 +501,24 @@ export function prepareStressRun(
       });
       return finish(
         "compile_error",
-        compileFailureOutput(compile).replace("[Compile failed]\n", `[Compile failed]\n${paths[role]} did not compile.\n`),
+        compileFailureOutput(compile, describeProfile(languages[role], config)).replace(
+          "[Compile failed]\n",
+          `[Compile failed]\n${paths[role]} did not compile.\n`
+        ),
         `${path.posix.basename(paths[role])} did not compile`
       );
     }
+
+    stepLimits = {
+      // Its output becomes stress.in, so it must fit in a room file.
+      generator: withTime(built.generator.limits, GENERATOR_TIME_MS, ROOM_LIMITS.maxFileSize),
+      // A brute force is slow by design: the most time a room may choose
+      // (RUN_TIME_LIMIT_MAX_MS).
+      brute: withTime(built.brute.limits, limits.maxRunCpuMs),
+      // The room's time limit, as in a run.
+      solution: built.solution.limits,
+    };
+    timeLimitMs = stepLimits.solution.cpuMs;
 
     // The budget is for the search itself, not for compiling or the queue.
     loopStart = Date.now();
@@ -584,7 +608,7 @@ export function prepareStressRun(
     try {
       const outcome = await runJob(
         runner,
-        { room, userName, files, onProgress: options.onProgress, signal, kind: "stress" },
+        { room, userName, files, config, onProgress: options.onProgress, signal, kind: "stress" },
         (job) => search(job, stop, budget, options.onStressProgress ?? (() => {}))
       );
 

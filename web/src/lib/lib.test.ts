@@ -1380,6 +1380,10 @@ describe("capability handshake", () => {
     expect(typeof WEB_CLIENT.version).toBe("string");
   });
 
+  test("announces run settings", () => {
+    expect(CLIENT_CAPABILITIES).toContain("run_config");
+  });
+
   test("announces sample tests, stopping and stress testing", () => {
     expect(CLIENT_CAPABILITIES).toEqual(expect.arrayContaining(["tests", "stop", "stress"]));
   });

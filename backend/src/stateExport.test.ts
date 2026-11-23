@@ -734,6 +734,75 @@ test("a test run's history entry keeps its kind and summary; the live results ar
   assert.equal(restored.runHistory[2].kind, "stress");
 });
 
+test("run settings and each run's profile survive saving and snapshot import; old rooms get the defaults", () => {
+  const roomId = uniqueRoomId("run-config");
+  const room = createDefaultRoom();
+  const malformed = { ...createRunRecord({ id: "run-2" }), profile: 20, timeLimitMs: "3 s" };
+
+  const chosen = { cppStandard: "20", buildMode: "debug", pythonImpl: "pypy", timeLimitMs: 5000 } as const;
+  const defaults = { cppStandard: "17", buildMode: "release", pythonImpl: "cpython" };
+
+  room.runConfig = { ...chosen };
+  recordRun(room, createRunRecord({ profile: "C++20, debug", timeLimitMs: 10_000 }));
+  room.runHistory.push(malformed as unknown as RunSummary);
+
+  try {
+    saveRoomToDisk(roomId, room);
+
+    const loaded = loadRoomFromDisk(roomId) as Room;
+
+    assert.deepEqual(loaded.runConfig, chosen);
+    assert.equal(loaded.runHistory[0].profile, "C++20, debug");
+    assert.equal(loaded.runHistory[0].timeLimitMs, 10_000);
+    assert.equal("profile" in loaded.runHistory[1], false);
+    assert.equal("timeLimitMs" in loaded.runHistory[1], false);
+  } finally {
+    deleteRoomFromDisk(roomId);
+  }
+
+  // Saved before run settings existed, or with values this server does not know.
+  const legacy: Array<[unknown, object]> = [
+    [undefined, defaults],
+    [{ cppStandard: "98", buildMode: "fast" }, defaults],
+    ["20", defaults],
+    // Saved before the build mode and the Python setting existed.
+    [{ cppStandard: "23" }, { ...defaults, cppStandard: "23" }],
+    [{ cppStandard: "20", buildMode: "debug" }, { ...defaults, cppStandard: "20", buildMode: "debug" }],
+  ];
+
+  for (const [saved, expected] of legacy) {
+    const legacyId = uniqueRoomId("legacy-run-config");
+    const filePath = roomFilePath(legacyId);
+
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({ files: [], runConfig: saved }), "utf8");
+
+    try {
+      assert.deepEqual(loadRoomFromDisk(legacyId)?.runConfig, expected, JSON.stringify(saved));
+    } finally {
+      deleteRoomFromDisk(legacyId);
+    }
+  }
+
+  const snapshot = buildRoomSnapshot("run-config-room", room);
+
+  assert.deepEqual(snapshot.runConfig, chosen);
+
+  const restored = createDefaultRoom();
+
+  restoreRoomFromSnapshot(restored, JSON.parse(JSON.stringify(snapshot)));
+  assert.deepEqual(restored.runConfig, chosen);
+  assert.equal(restored.runHistory[0].profile, "C++20, debug");
+  assert.equal("profile" in restored.runHistory[1], false);
+
+  // Like the clock, a snapshot from before run settings leaves them alone.
+  restoreRoomFromSnapshot(restored, { files: [] });
+  assert.deepEqual(restored.runConfig, chosen);
+
+  restoreRoomFromSnapshot(restored, { files: [], runConfig: { cppStandard: 23, buildMode: "debug" } });
+  assert.deepEqual(restored.runConfig, { ...defaults, buildMode: "debug" });
+});
+
 test("a persisted room saves and loads its state", () => {
   const roomId = uniqueRoomId("persist");
   const room = createDefaultRoom();

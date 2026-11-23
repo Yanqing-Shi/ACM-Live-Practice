@@ -1,4 +1,5 @@
 import path from "path";
+import { checkRunConfig, runOptionsFor } from "./runConfig";
 import {
   appendRunRecord,
   languageFor,
@@ -11,6 +12,7 @@ import {
   type RunnerDeps,
 } from "./runJob";
 import type { ExecResult } from "./sandbox/executor";
+import { describeProfile } from "./sandbox/languages";
 import type { RunnerLimits } from "./sandbox/limits";
 import type { Room, RunResultMessage, RunStatus } from "./types";
 
@@ -38,8 +40,12 @@ function usageLine(result: ExecResult): string {
   return `[${parts.join(", ")}]\n`;
 }
 
-/** The output of a compile that did not succeed (and was not a sandbox failure). */
-export function compileFailureOutput(compile: ExecResult): string {
+/**
+ * The output of a compile that did not succeed (and was not a sandbox
+ * failure), ending with the profile it was compiled with, when given: an
+ * error can come from the chosen C++ standard.
+ */
+export function compileFailureOutput(compile: ExecResult, profile?: string): string {
   const reason =
     compile.verdict === "time_limit"
       ? "Compilation timed out.\n\n"
@@ -48,8 +54,20 @@ export function compileFailureOutput(compile: ExecResult): string {
         : compile.verdict === "output_limit"
           ? "The compiler produced too much output.\n\n"
           : "";
+  const errors = compile.stderr || compile.stdout || "Compilation failed.";
+  const footer = profile ? `${errors.endsWith("\n") ? "" : "\n"}\n${profileLine(profile)}` : "";
 
-  return `[Compile failed]\n\n${reason}` + (compile.stderr || compile.stdout || "Compilation failed.");
+  return `[Compile failed]\n\n${reason}${errors}${footer}`;
+}
+
+/**
+ * The line of a job's output that says what the program ran as, and with
+ * which time limit when it ran, such as "[C++20, debug, time limit 9 s]".
+ */
+export function profileLine(profile: string, timeLimitMs?: number): string {
+  return timeLimitMs === undefined
+    ? `[${profile}]\n`
+    : `[${profile}, time limit ${seconds(timeLimitMs)} s]\n`;
 }
 
 /** Why a program stopped, as the header of its output. */
@@ -92,8 +110,9 @@ function stoppedHeader(result: ExecResult, signal: AbortSignal): string {
 }
 
 /**
- * Run the room's active file once, with the room's input. `signal` stops
- * it: the result then has `stopped`, and the output says who stopped it.
+ * Run the room's active file once, with the room's input and run settings.
+ * `signal` stops it: the result then has `stopped`, and the output says who
+ * stopped it.
  */
 export async function runCodeInRoom(
   room: Room,
@@ -124,10 +143,16 @@ export async function runCodeInRoom(
   const inputFile = files.find((f) => f.path === inputPath);
   const stdin =
     stdinMode === "console" ? room.consoleInput || "" : inputFile?.content || "";
+  const config = { ...room.runConfig };
+  const profile = describeProfile(language, config);
 
-  const outcome = await runJob(runner, { room, userName, files, onProgress, signal }, async (job) => {
+  checkRunConfig(language, config, runOptionsFor(deps));
+
+  const outcome = await runJob(runner, { room, userName, files, config, onProgress, signal }, async (job) => {
     // Known once the build step is done; absent for languages without a compile.
     let compileCached: boolean | undefined;
+    // Known once there is a program to run.
+    let timeLimitMs: number | undefined = undefined;
 
     const finish = (
       status: RunStatus,
@@ -158,6 +183,8 @@ export async function runCodeInRoom(
         memoryKb: result.memoryKb,
         outputTruncated: result.outputTruncated,
         compileCached,
+        profile,
+        timeLimitMs,
         ...(result.stopped ? { stopped: true } : {}),
       };
 
@@ -180,6 +207,8 @@ export async function runCodeInRoom(
         memoryKb: message.memoryKb,
         outputTruncated: message.outputTruncated,
         compileCached,
+        profile,
+        timeLimitMs,
         ...(message.stopped ? { stopped: true } : {}),
       }, source);
 
@@ -212,10 +241,12 @@ export async function runCodeInRoom(
         );
       }
 
-      return finish("compile_error", compileFailureOutput(compileResult), compileResult);
+      return finish("compile_error", compileFailureOutput(compileResult, profile), compileResult);
     }
 
     const program = build.program;
+
+    timeLimitMs = program.limits.cpuMs;
 
     if (program.compile !== "none") {
       compileCached = program.compile === "cached";
@@ -236,12 +267,12 @@ export async function runCodeInRoom(
     const sync = job.syncBack();
     let output = runResult.stopped
       ? stoppedHeader(runResult, job.signal)
-      : verdictHeader(runResult, userName, limits);
+      : // A debug build ran with its own, higher limits.
+        verdictHeader(runResult, userName, { ...limits, run: program.limits });
 
     output +=
-      stdinMode === "console"
-        ? `[Input mode: Console]\n\n`
-        : `[Input mode: File input.in]\n\n`;
+      stdinMode === "console" ? `[Input mode: Console]\n` : `[Input mode: File input.in]\n`;
+    output += `${profileLine(profile, timeLimitMs)}\n`;
 
     if (runResult.stdout) {
       output += `stdout:\n${runResult.stdout}\n`;

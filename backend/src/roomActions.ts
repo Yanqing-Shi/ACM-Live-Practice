@@ -2,6 +2,7 @@ import type { ClientInfo, ControlEventType, Room, RunSource } from "./types";
 import { createDefaultContest } from "./contestActions";
 import { appendControlEvent } from "./events";
 import { ROOM_LIMITS, workspaceSize } from "./limits";
+import { defaultRunConfig } from "./runConfig";
 import { isCoach } from "./session";
 import {
   addParentFolders,
@@ -33,6 +34,7 @@ export function createDefaultRoom(): Room {
     controlTimeline: [],
     contest: createDefaultContest(),
     locked: false,
+    runConfig: defaultRunConfig(),
   };
 }
 

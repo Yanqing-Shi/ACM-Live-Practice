@@ -1,6 +1,7 @@
 // What the room menu (behind the status bar item) offers. No `vscode` import,
 // so the choices can be unit tested.
-import type { Capability, RoomStateMessage } from "./protocol";
+import type { Capability, RoomStateMessage, RunOptions } from "./protocol";
+import { readRunConfig, runSettingsSummary } from "./runSettings";
 
 export type RoomMenuItem = {
   label: string;
@@ -16,6 +17,8 @@ export type RoomMenuViewer = {
   isCoach?: boolean;
   /** Whether the server supports an optional feature. */
   can: (cap: Capability) => boolean;
+  /** The run settings the server allows, to describe the room's. */
+  runOptions?: RunOptions | null;
 };
 
 /** Connected members other than `userName` who could be given control: not coaches. */
@@ -50,6 +53,14 @@ export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): Room
         label: "$(zap) Stress test the open file",
         description: "with gen.* and brute.* next to it",
         run: "icpcLive.stressTest",
+      });
+    }
+
+    if (me.can("run_config")) {
+      items.push({
+        label: "$(settings-gear) Run settings…",
+        description: runSettingsSummary(readRunConfig(state.runConfig), me.runOptions ?? null),
+        run: "icpcLive.runSettings",
       });
     }
 

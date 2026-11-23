@@ -48,6 +48,7 @@ export function summarizeRun(record: RunRecord): RunSummary {
 }
 
 const MAX_RUN_SUMMARY_LENGTH = 200;
+const MAX_RUN_PROFILE_LENGTH = 100;
 
 /** Copy the optional verdict fields of a run record when they are well-formed. */
 export function sanitizeRunExtras(
@@ -63,6 +64,8 @@ export function sanitizeRunExtras(
   | "kind"
   | "summary"
   | "stopped"
+  | "profile"
+  | "timeLimitMs"
 > {
   const extras: ReturnType<typeof sanitizeRunExtras> = {};
 
@@ -74,11 +77,15 @@ export function sanitizeRunExtras(
     extras.summary = item.summary.slice(0, MAX_RUN_SUMMARY_LENGTH);
   }
 
+  if (typeof item.profile === "string") {
+    extras.profile = item.profile.slice(0, MAX_RUN_PROFILE_LENGTH);
+  }
+
   if (RUN_STATUSES.includes(item.status as RunStatus)) {
     extras.status = item.status;
   }
 
-  for (const key of ["cpuTimeMs", "wallTimeMs", "memoryKb"] as const) {
+  for (const key of ["cpuTimeMs", "wallTimeMs", "memoryKb", "timeLimitMs"] as const) {
     const value = item[key];
 
     if (typeof value === "number" && Number.isFinite(value) && value >= 0) {

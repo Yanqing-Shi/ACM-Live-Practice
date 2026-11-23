@@ -412,15 +412,68 @@ test("the generator, the brute force and the solution each get their own limits"
   assert.match(room.stressRun?.detail || "", /^A\/gen\.py failed on seed 100: it printed more than 256 KiB, the most a room file may hold\.$/);
   assert.equal(result.status, "output_limit");
 
-  // The brute force may take the longest a run may; the solution gets the run limits.
+  // The brute force may take the longest time a room may choose
+  // (RUN_TIME_LIMIT_MAX_MS); the solution gets the run limits.
   const fine: ExecRequest[] = [];
 
   await stress(
     stressRoom(),
     fakeExecutor({ "gen.py": printSeed, "brute.py": twice, "sol.py": () => ({ stdout: "wrong" }) }, { seen: fine })
   );
-  assert.equal(runs(fine)[1].limits.cpuMs, 10_000);
+  assert.equal(runs(fine)[1].limits.cpuMs, limits.maxRunCpuMs);
+  assert.equal(limits.maxRunCpuMs, 10_000);
   assert.deepEqual(runs(fine)[2].limits, limits.run);
+});
+
+test("all three programs use the room's run settings; the solution its time limit", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith(
+    [
+      { path: "A/sol.cpp", content: "solution" },
+      { path: "A/gen.cpp", content: "generator" },
+      { path: "A/brute.cpp", content: "brute force" },
+    ],
+    "A/sol.cpp"
+  );
+
+  room.runConfig = { cppStandard: "20", buildMode: "debug", pythonImpl: "cpython", timeLimitMs: 2000 };
+
+  const executor = fakeExecutor(
+    { "gen.cpp": printSeed, "brute.cpp": twice, "sol.cpp": () => ({ stdout: "wrong\n" }) },
+    { seen }
+  );
+  const { result } = await stress(room, executor, {}, { features: { debugBuild: true } });
+  const compiles = seen.filter((req) => req.step === "compile");
+  const [generator, brute, solution] = runs(seen);
+
+  assert.equal(compiles.length, 3);
+
+  for (const compile of compiles) {
+    assert.equal(compile.argv.includes("-std=c++20"), true, JSON.stringify(compile.argv));
+    assert.equal(compile.argv.includes("-fsanitize=address,undefined"), true);
+  }
+
+  // Debug builds get the debug memory limit; the solution three times the
+  // room's 2 s, the brute force the most a room may choose.
+  assert.deepEqual(
+    [generator.limits.cpuMs, brute.limits.cpuMs, solution.limits.cpuMs],
+    [2000, limits.maxRunCpuMs, 6000]
+  );
+  assert.deepEqual(
+    [generator.limits.memoryMb, brute.limits.memoryMb, solution.limits.memoryMb],
+    [limits.debugRunMemoryMb, limits.debugRunMemoryMb, limits.debugRunMemoryMb]
+  );
+  assert.equal(result.profile, "C++20, debug");
+  assert.equal(result.timeLimitMs, 6000);
+  assert.match(result.output, /\n\[C\+\+20, debug, time limit 6 s\]\n/);
+  assert.equal(room.runHistory[0].profile, "C++20, debug");
+  assert.equal(room.runHistory[0].timeLimitMs, 6000);
+
+  // A server without the sanitizer runtime refuses, as it would a run.
+  const refused = prepareStressRun(room, "Alice", {}, deps(executor, { features: { debugBuild: false } }));
+
+  assert.equal(refused.ok, false);
+  assert.match(refused.ok ? "" : refused.reason, /^The solution, A\/sol\.cpp, cannot run: Debug builds are not available .*Choose Release in the run settings\.$/);
 });
 
 test("a compile error names the program that did not compile; the others are not built", async () => {

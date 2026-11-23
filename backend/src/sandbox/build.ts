@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import type { FileItem } from "../protocol";
+import type { FileItem, RunConfig } from "../protocol";
 import { readRegularFile } from "../workspace";
 import {
   hashContent,
@@ -11,16 +11,17 @@ import {
 import type { ExecResult, Executor, ExecutorPaths } from "./executor";
 import {
   compileCommand,
-  CPP_PROFILE,
+  cppProfile,
   DEPENDENCY_FILE,
   findPrecompiledHeader,
   pchRoot,
   runCommand,
+  usesSanitizers,
   type Command,
   type LanguageContext,
   type SupportedLanguage,
 } from "./languages";
-import type { RunnerLimits } from "./limits";
+import { runStepLimits, type RunnerLimits, type StepLimits } from "./limits";
 
 export type BuildRequest = {
   executor: Executor;
@@ -38,6 +39,8 @@ export type BuildRequest = {
   cache?: { store: BuildCache; room: object };
   /** Stops the compile; it then fails with a result that has `stopped`. */
   signal?: AbortSignal;
+  /** The room's run settings; the defaults when omitted. */
+  config?: RunConfig;
 };
 
 export type BuiltProgram = {
@@ -45,6 +48,8 @@ export type BuiltProgram = {
   buildDir: string;
   /** How to run the program, with paths as it sees them in this job's workspace. */
   run: Command;
+  /** What each run of it may use: a debug build gets more (see `runStepLimits`). */
+  limits: StepLimits;
   /** "cached" when a kept build was reused; "none" when the language has no compile step. */
   compile: "compiled" | "cached" | "none";
   /** Call once the program is no longer run: its directory is deleted unless the cache keeps it. */
@@ -279,14 +284,17 @@ function languageContext(
     platform: process.platform,
     runMemoryMb: request.limits.run.memoryMb,
     // The same path inside the jail, which sees it through its /usr mount.
-    pchDir: request.language === "cpp" ? findPrecompiledHeader(CPP_PROFILE) : null,
+    pchDir:
+      request.language === "cpp" ? findPrecompiledHeader(cppProfile(request.config)) : null,
+    config: request.config,
   };
 }
 
 /**
  * Identifies a build apart from where it happens: the language, the source
  * file and the exact compiler command, with the job's directories replaced by
- * placeholders. Null when the language has no compile step.
+ * placeholders. Null when the language has no compile step. The command
+ * holds the flags of the run settings, so other settings are another build.
  */
 function buildKey(request: BuildRequest): string | null {
   const placeholder = languageContext(request, { ws: "<workspace>", build: "<build>" });
@@ -310,6 +318,11 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
   const { executor, language, cache } = request;
   const dirs = (buildDir: string) => ({ workspaceDir: request.workspaceDir, buildDir });
   const key = buildKey(request);
+  const limits = runStepLimits(
+    request.limits,
+    usesSanitizers(language, request.config),
+    request.config?.timeLimitMs
+  );
 
   if (key === null) {
     // Nothing to compile, but a run still mounts a (here empty) build directory.
@@ -322,6 +335,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
       program: {
         buildDir,
         run: runCommand(languageContext(request, executor.paths(dirs(buildDir))), ""),
+        limits,
         compile: "none",
         release: () => {},
       },
@@ -338,6 +352,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
       program: {
         buildDir: kept.dir,
         run: runCommand(context, kept.build.javaClassName),
+        limits,
         compile: "cached",
         release: kept.release,
       },
@@ -391,6 +406,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
   const program: BuiltProgram = {
     buildDir,
     run: runCommand(context, javaClassName),
+    limits,
     compile: "compiled",
     release: discard,
   };

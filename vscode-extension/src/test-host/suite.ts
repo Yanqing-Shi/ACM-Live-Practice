@@ -653,6 +653,61 @@ export async function run(): Promise<void> {
     assert.equal(stressDiff.modified.toString(), at("S/stress.out").toString());
     step("Stress Test finds the failing input, saves it next to the solution and opens a comparison");
 
+    // --- Run settings ---------------------------------------------------------------------------
+    assert.equal(client.can("run_config"), true, "the server has run settings");
+    assert.equal(api.runSettingsStatus(), "$(settings-gear) C++17 · release · 3 s");
+
+    await fs.writeFile(
+      at("S/main.cpp"),
+      text(
+        [
+          "#include <algorithm>",
+          "#include <iostream>",
+          "#include <vector>",
+          "consteval int answer() { return 42; }",
+          "int main() { std::vector<int> v{3, 1, 2}; std::ranges::sort(v); std::cout << answer() << v[0] << '\\n'; }",
+          "",
+        ].join("\n")
+      )
+    );
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("S/main.cpp")));
+    await until("the room to switch to the C++20 program", () => client.state?.activeFilePath === "S/main.cpp");
+
+    // What the picker sends when C++20, then a 2 s limit, are chosen in it.
+    await vscode.commands.executeCommand("icpcLive.runSettings", { cppStandard: "20", timeLimitMs: 2000 });
+    await until(
+      "the status bar to show C++20 and 2 s",
+      () => api.runSettingsStatus() === "$(settings-gear) C++20 · release · 2 s"
+    );
+    // Bob's client predates run settings, but the room's settings reach him too.
+    await until(
+      "the teammate to see the new settings",
+      () => bob.state?.runConfig?.cppStandard === "20" && bob.state.runConfig.timeLimitMs === 2000
+    );
+
+    const beforeSettings = bob.messages.length;
+
+    await vscode.commands.executeCommand("icpcLive.runCode");
+
+    const cpp20 = await until(
+      "the C++20 run result",
+      () =>
+        bob.messages
+          .slice(beforeSettings)
+          .find(
+            (message): message is RunResultMessage =>
+              message.type === "run_result" && message.status !== "running" && message.status !== "queued"
+          ),
+      60_000
+    );
+
+    assert.equal(cpp20.status, "ok", cpp20.output);
+    assert.equal(cpp20.stdout, "421\n");
+    assert.equal(cpp20.profile, "C++20, release");
+    assert.equal(cpp20.timeLimitMs, 2000);
+    assert.match(cpp20.output, /\n\[C\+\+20, release, time limit 2 s\]\n/);
+    step("Run Settings sets C++20 and a 2 s limit; the status bar and the run's output show them");
+
     // --- Giving control without being asked ----------------------------------------------
     assert.equal(client.can("handoff"), true, "the server can hand control over directly");
 

@@ -426,6 +426,109 @@ test("sandbox: C++ compiles use the image's precompiled bits/stdc++.h", options,
   }
 });
 
+test("sandbox: C++20 and C++23 code compiles when the room chooses those standards", options, async () => {
+  const cpp20 = room(
+    [
+      {
+        path: "main.cpp",
+        content:
+          "#include <bits/stdc++.h>\nconsteval int answer() { return 42; }\nint main() { std::vector<int> v{3, 1, 2}; std::ranges::sort(v); std::cout << answer() << ' ' << v[0] << '\\n'; }\n",
+      },
+    ],
+    "main.cpp"
+  );
+
+  cpp20.runConfig.cppStandard = "20";
+
+  const twenty = await run(cpp20);
+
+  assert.equal(twenty.status, "ok", twenty.output);
+  assert.equal(twenty.stdout.trim(), "42 1");
+  assert.equal(twenty.profile, "C++20, release");
+
+  const cpp23 = room(
+    [
+      {
+        path: "main.cpp",
+        content:
+          '#include <bits/stdc++.h>\nstatic_assert(__cplusplus > 202002L, "needs C++23");\nint main() { std::size_t n = 5uz; std::cout << n * 2 << \'\\n\'; }\n',
+      },
+    ],
+    "main.cpp"
+  );
+
+  cpp23.runConfig.cppStandard = "23";
+
+  const twentyThree = await run(cpp23);
+
+  assert.equal(twentyThree.status, "ok", twentyThree.output);
+  assert.equal(twentyThree.stdout.trim(), "10");
+});
+
+test("sandbox: a room set to PyPy runs Python with it", options, async () => {
+  const target = room(
+    [{ path: "a.py", content: "import sys\nprint(sys.implementation.name, sum(map(int, input().split())))\n" }],
+    "a.py",
+    "1 2 3\n"
+  );
+
+  target.runConfig.pythonImpl = "pypy";
+
+  const result = await run(target);
+
+  assert.equal(result.status, "ok", result.output);
+  assert.equal(result.stdout.trim(), "pypy 6");
+  assert.equal(result.profile, "PyPy");
+});
+
+/** A C++ program built in debug mode, with the sanitizers. */
+function debugRoom(body: string, consoleInput: string): Room {
+  const target = room(
+    [{ path: "main.cpp", content: `#include <bits/stdc++.h>\nint main() {\n${body}\n}\n` }],
+    "main.cpp",
+    consoleInput
+  );
+
+  target.runConfig.buildMode = "debug";
+  return target;
+}
+
+test("sandbox: a debug build stops a heap overflow with a sanitizer report", options, async () => {
+  // The index comes from the input, so the compiler cannot see the overflow.
+  const result = await run(
+    debugRoom(
+      "  int n; std::cin >> n;\n  int *p = (int *)malloc(n * sizeof(int));\n  volatile int i = n;\n  p[i] = 1;\n  std::printf(\"%d\\n\", p[0]);\n  free(p);",
+      "4\n"
+    )
+  );
+
+  assert.equal(result.status, "runtime_error", result.output);
+  assert.equal(result.profile, "C++17, debug");
+  assert.match(result.stderr, /AddressSanitizer|runtime error/, result.output);
+});
+
+test("sandbox: a debug build stops a signed overflow with a sanitizer report", options, async () => {
+  const result = await run(
+    debugRoom("  int x; std::cin >> x;\n  int y = x + 1;\n  std::printf(\"%d\\n\", y);", "2147483647\n")
+  );
+
+  assert.equal(result.status, "runtime_error", result.output);
+  assert.match(result.stderr, /runtime error: signed integer overflow/, result.output);
+});
+
+test("sandbox: a clean program built in debug mode exits normally", options, async () => {
+  const result = await run(
+    debugRoom(
+      "  std::vector<long long> v(1000);\n  std::iota(v.begin(), v.end(), 1);\n  long long n; std::cin >> n;\n  std::cout << std::accumulate(v.begin(), v.begin() + n, 0LL) << '\\n';",
+      "1000\n"
+    )
+  );
+
+  assert.equal(result.status, "ok", result.output);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout.trim(), "500500");
+});
+
 test("sandbox: namespace and tracing syscalls are refused", options, async () => {
   const result = await runC(
     "  printf(\"unshare:%s\\n\", unshare(CLONE_NEWUSER) == 0 ? \"ALLOWED\" : \"refused\");\n  FILE *f = fopen(\"/proc/self/status\", \"r\"); char line[256];\n  while (f && fgets(line, sizeof line, f)) if (!strncmp(line, \"NoNewPrivs\", 10) || !strncmp(line, \"Seccomp:\", 8) || !strncmp(line, \"CapEff\", 6)) fputs(line, stdout);"

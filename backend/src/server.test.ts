@@ -10,7 +10,7 @@ import { ROOM_LIMITS } from "./limits";
 import { createRateLimiter } from "./rateLimit";
 import type { RunnerDeps } from "./runJob";
 import { getDefaultBuildCache } from "./sandbox/buildCache";
-import type { Executor } from "./sandbox/executor";
+import type { ExecRequest, Executor } from "./sandbox/executor";
 import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
 import { createRunQueue } from "./sandbox/runQueue";
 import { createIcpcServer, type IcpcServer, type IcpcServerOptions } from "./server";
@@ -1378,6 +1378,170 @@ test("without tests, only the sender is told why, and nothing changes", async ()
 
     assert.equal(state.activeFilePath, "notes.txt");
     assert.equal(state.testRun, undefined);
+  });
+});
+
+/** `summingRunner` on a server with the given toolchain, also noting every request its executor gets. */
+function recordingRunner(seen: ExecRequest[], features: RunnerDeps["features"] = {}): RunnerDeps {
+  const runner = summingRunner();
+  const executor = runner.executor as Executor;
+
+  return {
+    ...runner,
+    features,
+    executor: {
+      ...executor,
+      exec: (req) => {
+        seen.push(req);
+        return executor.exec(req);
+      },
+    },
+  };
+}
+
+const sessionOf = (client: TestClient) =>
+  client.messages.find((message): message is SessionMessage => message.type === "session");
+
+test("only the controller changes the run settings, and only to values the server offers", async () => {
+  // This server has neither the sanitizer runtime nor PyPy.
+  const runner = recordingRunner([], { debugBuild: false, pypy: false });
+
+  await withServer({ runner }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["run_config"]);
+    const bob = await join(roomId, "Bob", undefined, ["run_config"]);
+    // Carol's client announced nothing: it predates run settings.
+    const carol = await join(roomId, "Carol");
+    const carolHeard = carol.client.messages.length;
+
+    // What may be chosen goes to the clients that understand it; the room's
+    // settings are in everyone's room state.
+    assert.deepEqual(sessionOf(alice.client)?.runOptions, {
+      cppStandards: ["17", "20", "23"],
+      debugBuild: false,
+      pypy: false,
+      timeLimit: { defaultMs: 3000, minMs: 1000, maxMs: 10_000 },
+    });
+    assert.equal(sessionOf(carol.client)?.runOptions, undefined);
+    assert.deepEqual(carol.state.runConfig, {
+      cppStandard: "17",
+      buildMode: "release",
+      pythonImpl: "cpython",
+    });
+
+    bob.client.send({ type: "update_run_config", config: { cppStandard: "20" } });
+
+    const refused = await bob.client.error();
+
+    assert.equal(refused.code, "not_controller");
+    assert.equal(refused.message, "Only controller can change the run settings");
+
+    alice.client.send({ type: "update_run_config", config: { cppStandard: "98" } });
+
+    const invalid = await alice.client.error();
+
+    assert.equal(invalid.code, "action_failed");
+    assert.equal(invalid.message, "The C++ standard can be C++17, C++20 or C++23.");
+
+    alice.client.send({ type: "update_run_config", config: { buildMode: "debug" } });
+    assert.equal(
+      (await alice.client.error()).message,
+      "Debug builds are not available on this server: the sanitizer runtime is not installed."
+    );
+
+    alice.client.send({ type: "update_run_config", config: { pythonImpl: "pypy" } });
+    assert.equal((await alice.client.error()).message, "PyPy is not installed on this server.");
+
+    alice.client.send({ type: "update_run_config", config: { timeLimitMs: 60_000 } });
+    assert.equal((await alice.client.error()).message, "The time limit can be from 1 to 10 seconds.");
+
+    alice.client.send({ type: "update_run_config", config: "20" });
+    assert.equal((await alice.client.error()).code, "invalid_message");
+    await carol.client.quiet();
+    assert.equal(carol.client.messages.length, carolHeard, "a refused change is news to nobody");
+
+    alice.client.send({ type: "update_run_config", config: { cppStandard: "20" } });
+
+    for (const member of [alice, bob, carol]) {
+      await member.client.state((state) => state.runConfig?.cppStandard === "20");
+    }
+  });
+});
+
+test("a run from a client that predates run settings uses the room's settings", async () => {
+  const seen: ExecRequest[] = [];
+
+  await withServer({ runner: recordingRunner(seen, { debugBuild: true }) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const nina = await join(roomId, "Nina", undefined, ["run_config"]);
+    const olga = await join(roomId, "Olga");
+
+    assert.equal(sessionOf(nina.client)?.runOptions?.debugBuild, true);
+
+    nina.client.send({ type: "create_file", path: "main.cpp", content: "int main() {}\n" });
+    nina.client.send({
+      type: "update_run_config",
+      config: { cppStandard: "23", buildMode: "debug", timeLimitMs: 2000 },
+    });
+    await olga.client.state(
+      (state) =>
+        state.files.length === 1 &&
+        state.runConfig?.cppStandard === "23" &&
+        state.runConfig.buildMode === "debug" &&
+        state.runConfig.timeLimitMs === 2000
+    );
+
+    olga.client.send({ type: "request_control" });
+    await nina.client.state((state) => state.controlRequests.includes("Olga"));
+    nina.client.send({ type: "approve_control", targetUserName: "Olga" });
+    await olga.client.state((state) => state.currentController === "Olga");
+
+    olga.client.send({ type: "run_code", activeFilePath: "main.cpp" });
+
+    const result = await olga.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.status, "ok", result.output);
+    assert.equal(result.profile, "C++23, debug");
+    assert.match(result.output, /\n\[C\+\+23, debug, time limit 6 s\]\n/);
+    assert.equal(result.timeLimitMs, 6000);
+
+    const compile = seen.find((req) => req.step === "compile");
+    const execution = seen.find((req) => req.step === "run");
+
+    assert.equal(compile?.argv.includes("-std=c++23"), true, JSON.stringify(compile?.argv));
+    assert.equal(compile?.argv.includes("-fsanitize=address,undefined"), true);
+    assert.equal(execution?.env?.ASAN_OPTIONS, "detect_leaks=0");
+    assert.equal(execution?.limits.cpuMs, 6000, "a debug run gets three times the room's 2 s");
+
+    const after = await nina.client.state((state) => state.runHistory.length === 1);
+
+    assert.equal(after.runHistory[0].profile, "C++23, debug");
+    assert.equal(after.runHistory[0].timeLimitMs, 6000);
+  });
+});
+
+test("a room set to PyPy runs Python files with it, whoever presses Run", async () => {
+  const seen: ExecRequest[] = [];
+
+  await withServer({ runner: recordingRunner(seen, { pypy: true }) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const nina = await join(roomId, "Nina", undefined, ["run_config"]);
+
+    assert.equal(sessionOf(nina.client)?.runOptions?.pypy, true);
+
+    nina.client.send({ type: "create_file", path: "a.py", content: "print(sum(map(int, input().split())))\n" });
+    nina.client.send({ type: "update_run_config", config: { pythonImpl: "pypy" } });
+    await nina.client.state((state) => state.files.length === 1 && state.runConfig?.pythonImpl === "pypy");
+
+    // A run_code as an extension from before run settings sends it.
+    nina.client.send({ type: "run_code", activeFilePath: "a.py", consoleInput: "2 3\n" });
+
+    const result = await nina.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.status, "ok", result.output);
+    assert.equal(result.stdout, "5\n");
+    assert.equal(result.profile, "PyPy");
+    assert.deepEqual(seen.map((req) => req.argv), [["/usr/bin/pypy3", "/box/a.py"]]);
   });
 });
 

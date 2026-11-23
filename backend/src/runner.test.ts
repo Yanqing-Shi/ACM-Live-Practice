@@ -4,7 +4,7 @@ import { spawnSync } from "child_process";
 import test from "node:test";
 import { runCodeInRoom } from "./runner";
 import { runTestsInRoom } from "./runTests";
-import { sanitizersAvailable } from "./sandbox/toolchain";
+import { findOnPath, sanitizersAvailable } from "./sandbox/toolchain";
 import type { FileItem, Room, RunResultMessage, TestCaseResultMessage } from "./types";
 
 function commandExists(command: string): boolean {
@@ -295,6 +295,22 @@ test("runs Python with console stdin", { skip: !hasPython() }, async () => {
 
   assertSuccessfulRun(result);
   assert.match(result.stdout, /12/);
+});
+
+test("a room set to PyPy runs Python with the real pypy3", { skip: findOnPath("pypy3") === null }, async () => {
+  const room = createRoom(
+    [{ path: "main.py", content: "import sys\nprint(sys.implementation.name, sum(range(int(input()))))\n" }],
+    "main.py",
+    { consoleInput: "100\n" }
+  );
+
+  room.runConfig.pythonImpl = "pypy";
+
+  const { result } = await runRoom(room);
+
+  assertSuccessfulRun(result);
+  assert.equal(result.stdout, "pypy 4950\n");
+  assert.equal(result.profile, "PyPy");
 });
 
 test("runs Java Main.java", { skip: !commandExists("javac") }, async () => {

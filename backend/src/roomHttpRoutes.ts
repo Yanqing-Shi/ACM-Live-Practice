@@ -16,7 +16,11 @@ import {
   restoreRoomFromSnapshot,
 } from "./snapshot";
 import { buildWorkspaceZip } from "./workspaceExport";
-import { checkRunnerHealth, type RunnerHealthItem } from "./runnerHealth";
+import {
+  checkOptionalRunnerHealth,
+  checkRunnerHealth,
+  type RunnerHealthItem,
+} from "./runnerHealth";
 import type { Room } from "./types";
 import { generateRoomCode, isValidRoomId, roomIdCandidates } from "./validation";
 
@@ -73,7 +77,11 @@ export function registerRoomHttpRoutes({
   createRoomLimiter = createRateLimiter({ windowMs: 10 * 60_000, max: 20 }),
   describeExecutor,
 }: RegisterRoomHttpRoutesOptions): void {
-  let runnerHealthCache: { at: number; runners: RunnerHealthItem[] } | null = null;
+  let runnerHealthCache: {
+    at: number;
+    runners: RunnerHealthItem[];
+    optional: RunnerHealthItem[];
+  } | null = null;
 
   /** Find a room that is loaded or saved, accepting typed team codes. */
   function resolveRoom(
@@ -149,19 +157,26 @@ export function registerRoomHttpRoutes({
   });
 
   app.get("/health/runners", async (_req, res) => {
-    // Each probe spawns five processes, so an unauthenticated caller must not
+    // Each probe spawns six processes, so an unauthenticated caller must not
     // be able to trigger them on every request.
     if (!runnerHealthCache || Date.now() - runnerHealthCache.at > RUNNER_HEALTH_CACHE_MS) {
-      runnerHealthCache = { at: Date.now(), runners: await checkRunnerHealth() };
+      const [runners, optional] = await Promise.all([
+        checkRunnerHealth(),
+        checkOptionalRunnerHealth(),
+      ]);
+
+      runnerHealthCache = { at: Date.now(), runners, optional };
     }
 
-    const runners = runnerHealthCache.runners;
+    const { runners, optional } = runnerHealthCache;
+    // Optional toolchains (PyPy) are listed but never make the server unhealthy.
     const allAvailable = runners.every((runner) => runner.available);
 
     res.json({
       ok: allAvailable,
       platform: process.platform,
       runners,
+      optional,
       ...(describeExecutor ? { executor: describeExecutor() } : {}),
     });
   });

@@ -4,13 +4,13 @@ import { checkMessagePermission } from "./permissions";
 import { buildRoomStateMessage } from "./roomBroadcast";
 import { createDefaultRoom } from "./roomActions";
 import { checkRunConfig, runOptionsFor, sanitizeRunConfig, updateRunConfig } from "./runConfig";
-import { sanitizersAvailable } from "./sandbox/toolchain";
+import { pypyAvailable, sanitizersAvailable } from "./sandbox/toolchain";
 import type { RunConfig, RunOptions } from "./types";
 import { parseClientMessage } from "./validation";
 
-const DEFAULTS: RunConfig = { cppStandard: "17", buildMode: "release" };
+const DEFAULTS: RunConfig = { cppStandard: "17", buildMode: "release", pythonImpl: "cpython" };
 /** A server with everything installed. */
-const options: RunOptions = { cppStandards: ["17", "20", "23"], debugBuild: true };
+const options: RunOptions = { cppStandards: ["17", "20", "23"], debugBuild: true, pypy: true };
 
 test("a room starts with the defaults, which are how runs worked before there were settings", () => {
   const room = createDefaultRoom();
@@ -20,20 +20,25 @@ test("a room starts with the defaults, which are how runs worked before there we
   assert.deepEqual(buildRoomStateMessage("ABCDEF", room).runConfig, DEFAULTS);
 });
 
-test("the server offers what it has: debug builds only with the sanitizer runtime", () => {
+test("the server offers what it has: debug builds with the sanitizer runtime, PyPy where installed", () => {
+  // Without a sandbox, as here, PyPy is whatever PATH finds.
   assert.deepEqual(runOptionsFor(), {
     cppStandards: ["17", "20", "23"],
     debugBuild: sanitizersAvailable(),
+    pypy: pypyAvailable(false),
   });
   assert.equal(runOptionsFor({ features: { debugBuild: false } }).debugBuild, false);
   assert.equal(runOptionsFor({ features: { debugBuild: true } }).debugBuild, true);
+  assert.equal(runOptionsFor({ features: { pypy: true } }).pypy, true);
+  assert.equal(runOptionsFor({ features: { pypy: false } }).pypy, false);
 });
 
 test("saved settings are read defensively: a missing or unknown value takes the default", () => {
   assert.deepEqual(sanitizeRunConfig(undefined), DEFAULTS);
-  assert.deepEqual(sanitizeRunConfig({ cppStandard: "23", buildMode: "debug" }), {
+  assert.deepEqual(sanitizeRunConfig({ cppStandard: "23", buildMode: "debug", pythonImpl: "pypy" }), {
     cppStandard: "23",
     buildMode: "debug",
+    pythonImpl: "pypy",
   });
   // A room saved before the build mode existed.
   assert.deepEqual(sanitizeRunConfig({ cppStandard: "20" }), { ...DEFAULTS, cppStandard: "20" });
@@ -46,6 +51,7 @@ test("saved settings are read defensively: a missing or unknown value takes the 
     { cppStandard: "98" },
     { cppStandard: "2b", buildMode: "fast" },
     { buildMode: true },
+    { pythonImpl: "jython" },
   ]) {
     assert.deepEqual(sanitizeRunConfig(saved), DEFAULTS, JSON.stringify(saved));
   }
@@ -103,6 +109,33 @@ test("the debug build can be chosen only where the sanitizers are installed", ()
   assert.throws(() => checkRunConfig("c", debug, without), /Debug builds are not available/);
   assert.doesNotThrow(() => checkRunConfig("python", debug, without));
   assert.doesNotThrow(() => checkRunConfig("cpp", debug, options));
+});
+
+test("PyPy can be chosen only where it is installed", () => {
+  const room = createDefaultRoom();
+
+  assert.deepEqual(updateRunConfig(room, { pythonImpl: "pypy" }, options), { ok: true });
+  assert.equal(room.runConfig.pythonImpl, "pypy");
+
+  assert.deepEqual(updateRunConfig(room, { pythonImpl: "jython" }, options), {
+    ok: false,
+    error: "Python can run as CPython or PyPy.",
+  });
+
+  const without = { ...options, pypy: false };
+
+  assert.deepEqual(updateRunConfig(room, { pythonImpl: "cpython" }, without), { ok: true });
+  assert.deepEqual(updateRunConfig(room, { pythonImpl: "pypy" }, without), {
+    ok: false,
+    error: "PyPy is not installed on this server.",
+  });
+  assert.equal(room.runConfig.pythonImpl, "cpython");
+
+  const pypy: RunConfig = { ...DEFAULTS, pythonImpl: "pypy" };
+
+  assert.throws(() => checkRunConfig("python", pypy, without), /Choose CPython in the run settings\./);
+  assert.doesNotThrow(() => checkRunConfig("cpp", pypy, without));
+  assert.doesNotThrow(() => checkRunConfig("python", pypy, options));
 });
 
 test("update_run_config needs a config object and is for the controller only", () => {

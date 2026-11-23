@@ -49,7 +49,7 @@ export type RunnerDeps = {
    */
   buildCache?: BuildCache | null;
   /** Optional parts of the toolchain, for tests; looked for on this machine when omitted. */
-  features?: { debugBuild?: boolean };
+  features?: { debugBuild?: boolean; pypy?: boolean };
 };
 
 /** `RunnerDeps` with every default filled in. */

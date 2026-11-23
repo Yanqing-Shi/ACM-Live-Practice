@@ -139,6 +139,24 @@ export function RunSettings({
               more memory.
             </p>
           ) : null}
+
+          {/* As with the build: without PyPy, shown only to let a room go back. */}
+          {options.pypy || config.pythonImpl === "pypy" ? (
+            <Choice
+              label="Python"
+              value={config.pythonImpl}
+              choices={
+                options.pypy
+                  ? [
+                      ["cpython", "CPython"],
+                      ["pypy", "PyPy"],
+                    ]
+                  : [["cpython", "CPython"]]
+              }
+              disabled={!canChange}
+              onChoose={(pythonImpl) => change({ pythonImpl })}
+            />
+          ) : null}
         </div>
       ) : null}
     </div>

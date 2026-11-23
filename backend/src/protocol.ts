@@ -63,6 +63,12 @@ export type CppStandard = "17" | "20" | "23";
 export type BuildMode = "release" | "debug";
 
 /**
+ * "cpython" runs Python files with python3; "pypy" with PyPy, whose JIT
+ * compiler is often many times faster on loops.
+ */
+export type PythonImpl = "cpython" | "pypy";
+
+/**
  * How the room's code is built and run. Every run and test run uses the
  * room's settings, whichever client asked for it. The defaults are what a
  * server without run settings does. A setting added later may be missing
@@ -73,6 +79,8 @@ export type RunConfig = {
   cppStandard: CppStandard;
   /** For C and C++. Default "release". */
   buildMode: BuildMode;
+  /** For Python. Default "cpython". */
+  pythonImpl: PythonImpl;
 };
 
 /** The run settings this server lets a room choose. */
@@ -81,6 +89,8 @@ export type RunOptions = {
   cppStandards: CppStandard[];
   /** Whether "debug" builds work here (the sanitizer runtime is installed). Absent: no. */
   debugBuild?: boolean;
+  /** Whether PyPy is installed here. Absent: no. */
+  pypy?: boolean;
 };
 
 // ---------------------------------------------------------------------------

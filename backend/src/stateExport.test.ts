@@ -259,8 +259,8 @@ test("run settings and each run's profile survive saving and snapshot import; ol
   const room = createDefaultRoom();
   const malformed = { ...createRunRecord({ id: "run-2" }), profile: 20 };
 
-  const chosen = { cppStandard: "20", buildMode: "debug" } as const;
-  const defaults = { cppStandard: "17", buildMode: "release" };
+  const chosen = { cppStandard: "20", buildMode: "debug", pythonImpl: "pypy" } as const;
+  const defaults = { cppStandard: "17", buildMode: "release", pythonImpl: "cpython" };
 
   room.runConfig = { ...chosen };
   room.runHistory = [createRunRecord({ profile: "C++20, debug" }), malformed as unknown as RunRecord];
@@ -282,8 +282,9 @@ test("run settings and each run's profile survive saving and snapshot import; ol
     [undefined, defaults],
     [{ cppStandard: "98", buildMode: "fast" }, defaults],
     ["20", defaults],
-    // Saved before the build mode existed.
+    // Saved before the build mode and the Python setting existed.
     [{ cppStandard: "23" }, { ...defaults, cppStandard: "23" }],
+    [{ cppStandard: "20", buildMode: "debug" }, { ...defaults, cppStandard: "20", buildMode: "debug" }],
   ];
 
   for (const [saved, expected] of legacy) {

@@ -796,8 +796,8 @@ const sessionOf = (client: TestClient) =>
   client.messages.find((message): message is SessionMessage => message.type === "session");
 
 test("only the controller changes the run settings, and only to values the server offers", async () => {
-  // This server has no sanitizer runtime, so it has no debug builds.
-  const runner = recordingRunner([], { debugBuild: false });
+  // This server has neither the sanitizer runtime nor PyPy.
+  const runner = recordingRunner([], { debugBuild: false, pypy: false });
 
   await withServer({ runner }, async ({ createRoom, join }) => {
     const roomId = await createRoom();
@@ -812,9 +812,14 @@ test("only the controller changes the run settings, and only to values the serve
     assert.deepEqual(sessionOf(alice.client)?.runOptions, {
       cppStandards: ["17", "20", "23"],
       debugBuild: false,
+      pypy: false,
     });
     assert.equal(sessionOf(carol.client)?.runOptions, undefined);
-    assert.deepEqual(carol.state.runConfig, { cppStandard: "17", buildMode: "release" });
+    assert.deepEqual(carol.state.runConfig, {
+      cppStandard: "17",
+      buildMode: "release",
+      pythonImpl: "cpython",
+    });
 
     bob.client.send({ type: "update_run_config", config: { cppStandard: "20" } });
 
@@ -835,6 +840,9 @@ test("only the controller changes the run settings, and only to values the serve
       (await alice.client.error()).message,
       "Debug builds are not available on this server: the sanitizer runtime is not installed."
     );
+
+    alice.client.send({ type: "update_run_config", config: { pythonImpl: "pypy" } });
+    assert.equal((await alice.client.error()).message, "PyPy is not installed on this server.");
 
     alice.client.send({ type: "update_run_config", config: "20" });
     assert.equal((await alice.client.error()).code, "invalid_message");
@@ -892,6 +900,31 @@ test("a run from a client that predates run settings uses the room's settings", 
     const after = await nina.client.state((state) => state.runHistory.length === 1);
 
     assert.equal(after.runHistory[0].profile, "C++23, debug");
+  });
+});
+
+test("a room set to PyPy runs Python files with it, whoever presses Run", async () => {
+  const seen: ExecRequest[] = [];
+
+  await withServer({ runner: recordingRunner(seen, { pypy: true }) }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const nina = await join(roomId, "Nina", undefined, ["run_config"]);
+
+    assert.equal(sessionOf(nina.client)?.runOptions?.pypy, true);
+
+    nina.client.send({ type: "create_file", path: "a.py", content: "print(sum(map(int, input().split())))\n" });
+    nina.client.send({ type: "update_run_config", config: { pythonImpl: "pypy" } });
+    await nina.client.state((state) => state.files.length === 1 && state.runConfig?.pythonImpl === "pypy");
+
+    // A run_code as an extension from before run settings sends it.
+    nina.client.send({ type: "run_code", activeFilePath: "a.py", consoleInput: "2 3\n" });
+
+    const result = await nina.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(result.status, "ok", result.output);
+    assert.equal(result.stdout, "5\n");
+    assert.equal(result.profile, "PyPy");
+    assert.deepEqual(seen.map((req) => req.argv), [["/usr/bin/pypy3", "/box/a.py"]]);
   });
 });
 

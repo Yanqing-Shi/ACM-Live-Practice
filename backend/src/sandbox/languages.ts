@@ -1,6 +1,6 @@
 import fs from "fs";
 import path from "path";
-import type { BuildMode, CppStandard, RunConfig } from "../protocol";
+import type { BuildMode, CppStandard, PythonImpl, RunConfig } from "../protocol";
 
 export type SupportedLanguage = "cpp" | "c" | "python" | "java" | "kotlin";
 
@@ -9,10 +9,13 @@ export const CPP_STANDARDS: readonly CppStandard[] = ["17", "20", "23"];
 
 export const BUILD_MODES: readonly BuildMode[] = ["release", "debug"];
 
+export const PYTHON_IMPLS: readonly PythonImpl[] = ["cpython", "pypy"];
+
 /** What a room's run settings are until someone changes them: how runs worked before there were any. */
 export const DEFAULT_RUN_CONFIG: Readonly<RunConfig> = Object.freeze({
   cppStandard: "17",
   buildMode: "release",
+  pythonImpl: "cpython",
 });
 
 /**
@@ -136,6 +139,7 @@ export function describeProfile(
 ): string {
   if (language === "cpp") return `C++${config.cppStandard}, ${config.buildMode}`;
   if (language === "c") return `C, ${config.buildMode}`;
+  if (language === "python") return config.pythonImpl === "pypy" ? "PyPy" : "CPython";
 
   return LANGUAGE_NAMES[language];
 }
@@ -283,6 +287,11 @@ export function runCommand(
   const { language, sourcePath, buildDir } = context;
 
   if (language === "python") {
+    // /usr/bin/pypy3 in the jail; whatever PATH finds on a development machine.
+    if ((context.config ?? DEFAULT_RUN_CONFIG).pythonImpl === "pypy") {
+      return { argv: [tool(context, "pypy3"), sourcePath] };
+    }
+
     const python =
       !context.sandboxed && context.platform === "win32" ? "python" : "python3";
 

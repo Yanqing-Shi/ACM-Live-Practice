@@ -4,26 +4,41 @@
 // chose. The controller changes them with `update_run_config`.
 import type { ActionResult } from "./roomActions";
 import type { RunnerDeps } from "./runJob";
+import { getDefaultExecutor } from "./sandbox";
 import {
   BUILD_MODES,
   CPP_STANDARDS,
   DEFAULT_RUN_CONFIG,
+  PYTHON_IMPLS,
   usesSanitizers,
   type SupportedLanguage,
 } from "./sandbox/languages";
-import { sanitizersAvailable } from "./sandbox/toolchain";
-import type { BuildMode, CppStandard, Room, RunConfig, RunOptions } from "./types";
+import { pypyAvailable, sanitizersAvailable } from "./sandbox/toolchain";
+import type { BuildMode, CppStandard, PythonImpl, Room, RunConfig, RunOptions } from "./types";
 import { isObject } from "./validation";
 
 export function defaultRunConfig(): RunConfig {
   return { ...DEFAULT_RUN_CONFIG };
 }
 
+/** Whether code runs in the jail, which decides where PyPy is looked for. */
+function isSandboxed(deps: RunnerDeps): boolean | null {
+  try {
+    return (deps.executor ?? getDefaultExecutor()).sandboxed;
+  } catch {
+    // A misconfigured runner: nothing runs, so nothing is on offer.
+    return null;
+  }
+}
+
 /** The run settings this server lets a room choose, as `session.runOptions` tells clients. */
 export function runOptionsFor(deps: RunnerDeps = {}): RunOptions {
+  const sandboxed = deps.features?.pypy === undefined ? isSandboxed(deps) : null;
+
   return {
     cppStandards: [...CPP_STANDARDS],
     debugBuild: deps.features?.debugBuild ?? sanitizersAvailable(),
+    pypy: deps.features?.pypy ?? (sandboxed !== null && pypyAvailable(sandboxed)),
   };
 }
 
@@ -33,6 +48,10 @@ function isCppStandard(value: unknown): value is CppStandard {
 
 function isBuildMode(value: unknown): value is BuildMode {
   return BUILD_MODES.includes(value as BuildMode);
+}
+
+function isPythonImpl(value: unknown): value is PythonImpl {
+  return PYTHON_IMPLS.includes(value as PythonImpl);
 }
 
 /**
@@ -48,6 +67,7 @@ export function sanitizeRunConfig(value: unknown): RunConfig {
       ? saved.cppStandard
       : DEFAULT_RUN_CONFIG.cppStandard,
     buildMode: isBuildMode(saved.buildMode) ? saved.buildMode : DEFAULT_RUN_CONFIG.buildMode,
+    pythonImpl: isPythonImpl(saved.pythonImpl) ? saved.pythonImpl : DEFAULT_RUN_CONFIG.pythonImpl,
   };
 }
 
@@ -62,6 +82,7 @@ function standardsText(standards: readonly CppStandard[]): string {
 
 const NO_DEBUG_BUILD =
   "Debug builds are not available on this server: the sanitizer runtime is not installed.";
+const NO_PYPY = "PyPy is not installed on this server.";
 
 /**
  * Apply the changes of an `update_run_config`. Every value must be one this
@@ -99,6 +120,18 @@ export function updateRunConfig(
     next.buildMode = changes.buildMode;
   }
 
+  if (changes.pythonImpl !== undefined) {
+    if (!isPythonImpl(changes.pythonImpl)) {
+      return { ok: false, error: "Python can run as CPython or PyPy." };
+    }
+
+    if (changes.pythonImpl === "pypy" && !options.pypy) {
+      return { ok: false, error: NO_PYPY };
+    }
+
+    next.pythonImpl = changes.pythonImpl;
+  }
+
   room.runConfig = next;
   return { ok: true };
 }
@@ -115,5 +148,9 @@ export function checkRunConfig(
 ): void {
   if (usesSanitizers(language, config) && !options.debugBuild) {
     throw new Error(`${NO_DEBUG_BUILD} Choose Release in the run settings.`);
+  }
+
+  if (language === "python" && config.pythonImpl === "pypy" && !options.pypy) {
+    throw new Error(`${NO_PYPY} Choose CPython in the run settings.`);
   }
 }

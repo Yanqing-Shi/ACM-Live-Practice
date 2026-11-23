@@ -7,6 +7,7 @@ import path from "path";
 import express from "express";
 import { registerRoomHttpRoutes } from "./roomHttpRoutes";
 import {
+  checkOptionalRunnerHealth,
   checkRunnerHealth,
   createRunnerHealthItem,
   type RunnerHealthCommand,
@@ -163,6 +164,32 @@ test("health endpoints return expected response shapes", async () => {
       );
       assert.equal(typeof runner.timedOut, "boolean");
     }
+  });
+});
+
+test("PyPy is checked as an optional runner: missing, it does not make the server unhealthy", async () => {
+  const optional = await checkOptionalRunnerHealth(25, async (check) => ({
+    output: "",
+    error: `spawn ${check.command} ENOENT`,
+    exitCode: null,
+    timedOut: false,
+  }));
+
+  assert.deepEqual(
+    optional.map((runner) => [runner.id, runner.command, runner.available]),
+    [["pypy", "pypy3", false]]
+  );
+
+  await withRouteServer(async (baseUrl) => {
+    const health = (await (await fetch(`${baseUrl}/health/runners`)).json()) as {
+      ok: boolean;
+      runners: Array<{ available: boolean }>;
+      optional: Array<{ id: string; available: boolean }>;
+    };
+
+    assert.deepEqual(health.optional.map((runner) => runner.id), ["pypy"]);
+    // Whether the server is healthy depends on the required runners only.
+    assert.equal(health.ok, health.runners.every((runner) => runner.available));
   });
 });
 

@@ -11,7 +11,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **Shared editing.** Monaco editor, live for everyone.
 - **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on.
 - **Sample tests.** Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests, then press **Run tests** (`Ctrl+Shift+Enter`). The solution is compiled once and run on every test; everyone sees a verdict per test and the expected output beside the actual one. Outputs are compared token by token; letter case and numbers within 1e-6 pass as "approximately".
-- **Run settings per room.** Beside Run, the controller chooses the C++ standard (C++17, C++20 or C++23) and a release or debug build for C and C++. A debug build uses AddressSanitizer, UndefinedBehaviorSanitizer and libstdc++'s checks, so an out-of-bounds access or a signed overflow stops the program with a report saying where; it gets three times the time and more memory. Everyone sees the settings, every run and test run uses them, whichever client started it, and the output says what the program ran as, for example `[C++20, debug]`.
+- **Run settings per room.** Beside Run, the controller chooses the C++ standard (C++17, C++20 or C++23), a release or debug build for C and C++, and CPython or PyPy for Python (PyPy where the server has it). A debug build uses AddressSanitizer, UndefinedBehaviorSanitizer and libstdc++'s checks, so an out-of-bounds access or a signed overflow stops the program with a report saying where; it gets three times the time and more memory. Everyone sees the settings, every run and test run uses them, whichever client started it, and the output says what the program ran as, for example `[C++20, debug]`.
 - **Empty workspace.** A new room has no files. The team creates the files and folders it wants, as on a contest machine. The file tree works like an editor's explorer: New File and New Folder buttons, names typed in place, nested entries indented.
 - **Contest clock.** A countdown of any length, from 1 minute to 30 days, shown to everyone. Any member can set it, start it, end it, or reset it.
 - **Resilient seats.** Refreshing or briefly losing the connection keeps your name and, for 20 seconds, your control.
@@ -21,7 +21,7 @@ Problem statements and judging stay on Codeforces, QOJ, or wherever the contest 
 
 ## Run it locally
 
-Requires Node.js 22 and, for running code, the compilers you want (`g++`, `gcc`, `python3`, `javac`, `kotlinc`).
+Requires Node.js 22 and, for running code, the compilers you want (`g++`, `gcc`, `python3`, `javac`, `kotlinc`, and optionally `pypy3`).
 
 ```sh
 npm install

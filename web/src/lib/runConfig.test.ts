@@ -30,44 +30,56 @@ const context = { userName: "Alice", unackedPaths: new Set<string>(), consoleUna
 describe("run settings", () => {
   test("the room's settings are read with defaults for anything an older server leaves out", () => {
     expect(readRunConfig(undefined)).toEqual(DEFAULT_RUN_CONFIG);
-    expect(readRunConfig({})).toEqual({ cppStandard: "17", buildMode: "release" });
+    expect(readRunConfig({})).toEqual(DEFAULT_RUN_CONFIG);
     // From a server that has the C++ standard but not yet the build mode.
-    expect(readRunConfig({ cppStandard: "23" })).toEqual({ cppStandard: "23", buildMode: "release" });
+    expect(readRunConfig({ cppStandard: "23" })).toEqual({ ...DEFAULT_RUN_CONFIG, cppStandard: "23" });
     expect(readRunConfig({ cppStandard: "98" as never, buildMode: "fast" as never })).toEqual(
       DEFAULT_RUN_CONFIG
     );
-    expect(readRunConfig({ cppStandard: "20", buildMode: "debug" })).toEqual({
+    expect(readRunConfig({ cppStandard: "20", buildMode: "debug", pythonImpl: "pypy" })).toEqual({
       cppStandard: "20",
       buildMode: "debug",
+      pythonImpl: "pypy",
     });
+    expect(readRunConfig({ pythonImpl: "jython" as never }).pythonImpl).toBe("cpython");
   });
 
   test("the server's choices are read defensively from its session message", () => {
     expect(readRunOptions(undefined)).toBeNull();
     expect(readRunOptions("all")).toBeNull();
     expect(readRunOptions([])).toBeNull();
-    expect(readRunOptions({})).toEqual({ cppStandards: [], debugBuild: false });
+    expect(readRunOptions({})).toEqual({ cppStandards: [], debugBuild: false, pypy: false });
     expect(readRunOptions({ cppStandards: ["17", "20", 23, "26", "23"], debugBuild: "yes" })).toEqual({
       cppStandards: ["17", "20", "23"],
       debugBuild: false,
+      pypy: false,
     });
+    expect(readRunOptions({ cppStandards: [], pypy: true })?.pypy).toBe(true);
     expect(readRunOptions({ cppStandards: ["17"], debugBuild: true })?.debugBuild).toBe(true);
   });
 
-  test("the button beside Run names the C++ standard and the build", () => {
-    expect(describeRunConfig({ cppStandard: "20", buildMode: "debug" })).toBe("C++20 · debug");
+  test("the button beside Run names the C++ standard, the build, and PyPy when chosen", () => {
+    expect(describeRunConfig({ ...DEFAULT_RUN_CONFIG, cppStandard: "20", buildMode: "debug" })).toBe(
+      "C++20 · debug"
+    );
     expect(describeRunConfig(DEFAULT_RUN_CONFIG)).toBe("C++17 · release");
+    // PyPy is named when chosen; the usual CPython is not.
+    expect(describeRunConfig({ ...DEFAULT_RUN_CONFIG, pythonImpl: "pypy" })).toBe("C++17 · release · PyPy");
   });
 
   test("room updates carry the settings into the room the views show", () => {
     const state = applyServerMessage(
       initialRoomClientState,
-      roomState({ runConfig: { cppStandard: "20", buildMode: "debug" } }),
+      roomState({ runConfig: { cppStandard: "20", buildMode: "debug", pythonImpl: "pypy" } }),
       0,
       context
     );
 
-    expect(readRunConfig(state.room?.runConfig)).toEqual({ cppStandard: "20", buildMode: "debug" });
+    expect(readRunConfig(state.room?.runConfig)).toEqual({
+      cppStandard: "20",
+      buildMode: "debug",
+      pythonImpl: "pypy",
+    });
 
     // A server without run settings sends none: the defaults apply.
     const older = applyServerMessage(initialRoomClientState, roomState(), 0, context);

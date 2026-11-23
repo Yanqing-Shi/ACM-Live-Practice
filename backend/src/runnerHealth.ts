@@ -1,7 +1,7 @@
 import { spawn } from "child_process";
 
 export type RunnerHealthItem = {
-  id: "c" | "cpp" | "python" | "java" | "kotlin";
+  id: "c" | "cpp" | "python" | "java" | "kotlin" | "pypy";
   label: string;
   command: string;
   args: string[];
@@ -57,6 +57,20 @@ const COMMAND_CHECKS: RunnerHealthCommand[] = [
     label: "Kotlin",
     command: process.platform === "win32" ? "kotlinc.bat" : "kotlinc",
     args: ["-version"],
+  },
+];
+
+/**
+ * Toolchains the server works without. The run settings offer them only
+ * where they are installed, so a missing one does not make the server
+ * unhealthy.
+ */
+const OPTIONAL_CHECKS: RunnerHealthCommand[] = [
+  {
+    id: "pypy",
+    label: "PyPy",
+    command: "pypy3",
+    args: ["--version"],
   },
 ];
 
@@ -169,12 +183,13 @@ function checkCommand(
   });
 }
 
-export async function checkRunnerHealth(
-  timeoutMs = 3000,
-  probe: RunnerHealthProbe = checkCommand
+async function runChecks(
+  checks: readonly RunnerHealthCommand[],
+  timeoutMs: number,
+  probe: RunnerHealthProbe
 ): Promise<RunnerHealthItem[]> {
   const results = await Promise.all(
-    COMMAND_CHECKS.map(async (check) => ({
+    checks.map(async (check) => ({
       check,
       result: await probe(check, timeoutMs),
     }))
@@ -183,4 +198,20 @@ export async function checkRunnerHealth(
   return results.map(({ check, result }) =>
     createRunnerHealthItem(check, result)
   );
+}
+
+/** The compilers and interpreters the server needs. */
+export function checkRunnerHealth(
+  timeoutMs = 3000,
+  probe: RunnerHealthProbe = checkCommand
+): Promise<RunnerHealthItem[]> {
+  return runChecks(COMMAND_CHECKS, timeoutMs, probe);
+}
+
+/** The optional ones (see `OPTIONAL_CHECKS`), reported apart. */
+export function checkOptionalRunnerHealth(
+  timeoutMs = 3000,
+  probe: RunnerHealthProbe = checkCommand
+): Promise<RunnerHealthItem[]> {
+  return runChecks(OPTIONAL_CHECKS, timeoutMs, probe);
 }

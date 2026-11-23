@@ -39,6 +39,7 @@ RUN apt-get update \
     libprotobuf32 \
     openjdk-17-jdk-headless \
     python3 \
+    pypy3 \
     util-linux \
   && rm -rf /var/lib/apt/lists/*
 

@@ -355,6 +355,22 @@ test("sandbox: C++20 and C++23 code compiles when the room chooses those standar
   assert.equal(twentyThree.stdout.trim(), "10");
 });
 
+test("sandbox: a room set to PyPy runs Python with it", options, async () => {
+  const target = room(
+    [{ path: "a.py", content: "import sys\nprint(sys.implementation.name, sum(map(int, input().split())))\n" }],
+    "a.py",
+    "1 2 3\n"
+  );
+
+  target.runConfig.pythonImpl = "pypy";
+
+  const result = await run(target);
+
+  assert.equal(result.status, "ok", result.output);
+  assert.equal(result.stdout.trim(), "pypy 6");
+  assert.equal(result.profile, "PyPy");
+});
+
 /** A C++ program built in debug mode, with the sanitizers. */
 function debugRoom(body: string, consoleInput: string): Room {
   const target = room(

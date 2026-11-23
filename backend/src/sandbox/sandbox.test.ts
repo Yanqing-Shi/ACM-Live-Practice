@@ -49,6 +49,7 @@ import {
   type ClassifyInput,
 } from "./nsjailExecutor";
 import { createRunQueue, RunQueueFullError, RunQueueTimeoutError } from "./runQueue";
+import { findOnPath, SANDBOX_PYPY } from "./toolchain";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "icpc-sandbox-test-"));
 
@@ -283,7 +284,7 @@ test("each C++ standard has its own flags, profile name and precompiled header f
 
   assert.equal(c?.argv.some((arg) => arg.startsWith("-std=")), false);
   assert.equal(describeProfile("c", settings({ cppStandard: "20" })), "C, release");
-  assert.equal(describeProfile("python", settings({ cppStandard: "20" })), "Python");
+  assert.equal(describeProfile("python", settings({ cppStandard: "20" })), "CPython");
 
   // The image precompiles a header for the default only; others compile without one.
   const dir = fs.mkdtempSync(path.join(scratch, "pch-per-standard-"));
@@ -391,6 +392,39 @@ test("the container's memory limit is read from its cgroup", () => {
   assert.equal(readContainerMemoryMb(file), null);
 
   assert.equal(readContainerMemoryMb(path.join(scratch, "no-such-file")), null);
+});
+
+test("PyPy runs Python files from its fixed path in the jail, and from PATH outside it", () => {
+  const pypy = settings({ pythonImpl: "pypy" });
+  const source = { language: "python" as const, sourcePath: "/box/A/a.py" };
+
+  assert.deepEqual(runCommand(context({ ...source, config: pypy }), "").argv, [SANDBOX_PYPY, "/box/A/a.py"]);
+  assert.equal(SANDBOX_PYPY, "/usr/bin/pypy3");
+  assert.deepEqual(
+    runCommand(context({ ...source, config: pypy, sandboxed: false, sourcePath: "/ws/a.py" }), "").argv,
+    ["pypy3", "/ws/a.py"]
+  );
+  // CPython stays the default; other languages ignore the setting.
+  assert.deepEqual(runCommand(context(source), "").argv, ["/usr/bin/python3", "/box/A/a.py"]);
+  assert.deepEqual(runCommand(context({ config: pypy }), "").argv, ["/build/program"]);
+  assert.equal(describeProfile("python", pypy), "PyPy");
+  assert.equal(describeProfile("cpp", pypy), "C++17, release");
+});
+
+test("a command is found on PATH as a shell would find it", { skip: process.platform === "win32" }, () => {
+  const first = fs.mkdtempSync(path.join(scratch, "path-a-"));
+  const second = fs.mkdtempSync(path.join(scratch, "path-b-"));
+
+  fs.writeFileSync(path.join(first, "pypy3"), "not executable", { mode: 0o644 });
+  fs.writeFileSync(path.join(second, "pypy3"), "#!/bin/sh\n", { mode: 0o755 });
+  fs.mkdirSync(path.join(first, "tool"));
+
+  const PATH = [first, second].join(path.delimiter);
+
+  assert.equal(findOnPath("pypy3", { PATH }), path.join(second, "pypy3"));
+  assert.equal(findOnPath("tool", { PATH }), null, "a folder is not a command");
+  assert.equal(findOnPath("pypy3", { PATH: first }), null);
+  assert.equal(findOnPath("pypy3", {}), null);
 });
 
 test("direct commands follow the host platform", () => {
@@ -1325,6 +1359,26 @@ test("a room set to debug on a server without the sanitizers is asked to choose 
 
   python.runConfig.buildMode = "debug";
   assert.equal((await runWithSanitizers(python, fakeExecutor({}), false)).status, "ok");
+});
+
+test("a room set to PyPy runs Python with it where it is installed, and is told otherwise", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith([{ path: "A/a.py", content: "print(1)" }], "A/a.py");
+  const withPypy = (pypy: boolean) => ({ ...deps(fakeExecutor({}, seen)), features: { pypy } });
+
+  room.runConfig.pythonImpl = "pypy";
+
+  const result = await runCodeInRoom(room, "Alice", () => {}, withPypy(true));
+
+  assert.deepEqual(seen.map((req) => [req.step, req.argv]), [["run", [SANDBOX_PYPY, "/box/A/a.py"]]]);
+  assert.equal(result.profile, "PyPy");
+  assert.match(result.output, /\[Input mode: Console\]\n\[PyPy\]\n\n/);
+
+  await assert.rejects(
+    runCodeInRoom(room, "Alice", () => {}, withPypy(false)),
+    /PyPy is not installed on this server\. Choose CPython in the run settings\./
+  );
+  assert.equal(seen.length, 1, "nothing more ran");
 });
 
 test("a build that read the copy of bits/stdc++.h beside the precompiled one is kept", async () => {

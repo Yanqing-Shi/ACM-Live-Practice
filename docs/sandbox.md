@@ -52,6 +52,10 @@ A room can switch C and C++ to a debug build (run settings, `buildMode: "debug"`
 - Sanitizers multiply time and memory, so a debug run gets three times the CPU time (at most 10 seconds) and its own memory limit, `RUN_DEBUG_MEMORY_LIMIT_MB` (768 MB by default). That limit is never above the container's memory limit (read from `/sys/fs/cgroup/memory.max`) divided by `RUN_MAX_CONCURRENT`, nor below `RUN_MEMORY_LIMIT_MB`. With the default `mem_limit` of 3 GB in `deploy/compose.yaml` and two runs at once, 768 MB fits.
 - The run step keeps `--rlimit_as inf`: AddressSanitizer reserves terabytes of address space it never touches. Real memory is still capped by the cgroup.
 - The server offers debug builds only when `g++ -print-file-name=libasan.so` (and `libubsan.so`) finds the runtime libraries; Debian's `build-essential` installs them. A room set to debug on a server without them is asked to choose Release.
+
+### PyPy
+
+A room can run Python with PyPy instead of CPython (run settings, `pythonImpl: "pypy"`). The image installs Debian's `pypy3` package; in the jail the program runs as `/usr/bin/pypy3 <file>`, which the jail sees through its `/usr` mount. Without the sandbox, `pypy3` is taken from PATH. PyPy is optional: the server offers it only where it finds it, `/health/runners` lists it under `optional` without counting it towards `ok`, and a room set to PyPy on a server without it is asked to choose CPython.
 - `ICPC_PCH_DIR` moves it, for example to a folder built with the same script on a development machine. With the sandbox it must stay under `/usr`, the only host folder the jail mounts.
 
 ## What is and is not verified
@@ -69,6 +73,7 @@ Verified against nsjail's source: every command-line flag and configuration fiel
 5. The Kafel policy file parses.
 6. The image builds the precompiled header, and compiles inside the jail use it.
 7. Debug builds run under the jail: AddressSanitizer maps its shadow memory with the address-space limit off and the seccomp policy in place. Older sanitizer runtimes (before GCC 14) can fail at start on hosts whose kernel uses more address-space randomisation (`vm.mmap_rnd_bits` of 32, as on recent Ubuntu); the host fix is `sysctl vm.mmap_rnd_bits=28`.
+8. PyPy runs under the jail: its JIT needs executable memory, which nothing here forbids, and it must fit in the run's memory limit.
 
 ## Checklist for a new host
 
@@ -97,6 +102,7 @@ The suite runs real hostile programs and must pass completely:
 | C++20 and C++23 programs in rooms set to those standards | Compile and run |
 | Debug build: a heap overflow, a signed overflow | Runtime error, with the sanitizer's report on stderr |
 | Debug build: a correct program | Exits 0 |
+| Python in a room set to PyPy | Runs with PyPy |
 | `unshare(CLONE_NEWUSER)` | Refused; `NoNewPrivs: 1`, `Seccomp: 2`, no capabilities |
 | `#include "/dev/zero"` | Compile error |
 | 200 KB of input the program never reads | Normal result |

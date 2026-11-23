@@ -409,6 +409,65 @@ export async function run(): Promise<void> {
     assert.equal(client.state?.runHistory.at(-1)?.stopped, true);
     step("Stop Run ends an endless program; the teammate sees that it was stopped");
 
+    // --- Stress test ---------------------------------------------------------------------------
+    // The generator prints its seed modulo 7; the solution is wrong from 3 on.
+    await fs.writeFile(at("S/gen.py"), text("import sys\nprint(int(sys.argv[1]) % 7)\n"));
+    await fs.writeFile(at("S/brute.py"), text("print(int(input()) * 2)\n"));
+    await fs.writeFile(at("S/sol.py"), text("n = int(input())\nprint(n * 2 if n < 3 else n * 2 + 1)\n"));
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("S/sol.py")));
+    await until("the room to switch to the solution", () => client.state?.activeFilePath === "S/sol.py");
+    assert.equal(client.can("stress"), true, "the server runs stress tests");
+
+    const beforeStress = bob.messages.length;
+
+    await vscode.commands.executeCommand("icpcLive.stressTest");
+
+    const found = await until(
+      "the stress test to end",
+      () => {
+        const run = client.stressRun;
+
+        return run && run.solutionPath === "S/sol.py" && run.outcome !== "running" ? run : undefined;
+      },
+      30_000
+    );
+
+    assert.equal(found.outcome, "difference", found.detail);
+    assert.deepEqual([found.generatorPath, found.brutePath], ["S/gen.py", "S/brute.py"]);
+    assert.deepEqual(found.savedPaths, ["S/stress.in", "S/stress.ans", "S/stress.out"]);
+    await until("the teammate to see the saved case", () => bob.content("S/stress.in") !== undefined);
+
+    const seedInput = Number(bob.content("S/stress.in"));
+
+    assert.ok(seedInput >= 3, `the saved input ${seedInput} is one the solution gets wrong`);
+    assert.equal(bob.content("S/stress.ans"), `${seedInput * 2}\n`);
+
+    // Bob's client predates stress tests: it gets the summary only.
+    const stressSummary = await until("the teammate to get the summary", () =>
+      bob.messages
+        .slice(beforeStress)
+        .find(
+          (message): message is RunResultMessage =>
+            message.type === "run_result" && message.kind === "stress" && message.status === "ok"
+        )
+    );
+
+    assert.match(stressSummary.output, /^\[Stress test by Alice: the outputs differ on seed \d+\]/);
+    assert.equal(bob.messages.some((message) => message.type === "stress_progress"), false);
+
+    await vscode.commands.executeCommand("icpcLive.showStressCase");
+
+    const stressDiff = await until("the stress case comparison to open", () => {
+      const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+
+      return input instanceof vscode.TabInputTextDiff && input.original.toString() === at("S/stress.ans").toString()
+        ? input
+        : undefined;
+    });
+
+    assert.equal(stressDiff.modified.toString(), at("S/stress.out").toString());
+    step("Stress Test finds the failing input, saves it next to the solution and opens a comparison");
+
     console.log(`\n  ${steps.length} steps passed in real VS Code ${vscode.version}`);
   } catch (error) {
     console.error(`\n  ✗ failed after ${steps.length} step(s):`, error);

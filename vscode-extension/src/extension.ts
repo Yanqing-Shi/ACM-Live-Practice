@@ -7,7 +7,7 @@ import {
 } from "./contestClock";
 import { controlRequestNotificationDecision } from "./controlRequestNotifications";
 import { createRoom as createRoomOnServer } from "./createRoom";
-import type { Capability, ClientDescription, RunRecord } from "./protocol";
+import type { Capability, ClientDescription, RunRecord, StressRun } from "./protocol";
 import { JoinError, RoomClient } from "./roomClient";
 import {
   inputUri,
@@ -30,6 +30,15 @@ import {
   type RoomIdentity,
   type SessionRegistry,
 } from "./sessionRegistry";
+import {
+  findStressProgram,
+  runnableFiles,
+  STRESS_HINT,
+  stressCaseFiles,
+  stressFoundCase,
+  stressOutcomeMessage,
+  stressProgressText,
+} from "./stressResults";
 import { TestOutputProvider, testOutputUri } from "./testOutputProvider";
 import {
   describeTest,
@@ -54,7 +63,7 @@ import {
 const TYPING_SYNC_DELAY_MS = 80;
 const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
-const CLIENT_CAPABILITIES: Capability[] = ["tests", "stop"];
+const CLIENT_CAPABILITIES: Capability[] = ["tests", "stop", "stress"];
 
 let client: RoomClient;
 let registry: SessionRegistry;
@@ -165,6 +174,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     set("running", Boolean(state?.running));
     // Run turns into Stop in the editor title while something runs.
     set("canStop", client.canEdit && Boolean(state?.running) && client.can("stop"));
+    set("stressSupported", client.can("stress"));
+    set("stressCaseSaved", Boolean(client.stressRun && stressCaseFiles(client.stressRun)));
     controlView.description = controlProvider.describe();
   }
 
@@ -186,6 +197,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     vscode.window.registerTreeDataProvider("icpcLive.runHistory", runHistoryView),
     controlView,
     client.onDidChangeStatus(updateContext),
+    client.onDidChangeStressRun(updateContext),
     client.onDidChangeStatus(syncFileSystemAccess),
     createStatusBar(client),
     vscode.workspace.onDidChangeTextDocument(onDocumentChanged),
@@ -204,6 +216,8 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.runCode", runCode),
     command("icpcLive.runTests", runTests),
     command("icpcLive.stopRun", stopRun),
+    command("icpcLive.stressTest", stressTest),
+    command("icpcLive.showStressCase", showStressCase),
     command("icpcLive.showTestResult", showTestResult),
     command("icpcLive.editInput", editInput),
     command("icpcLive.setStdinMode", setStdinMode),
@@ -658,6 +672,14 @@ async function showRoomMenu(): Promise<void> {
       });
     }
 
+    if (client.can("stress")) {
+      items.push({
+        label: "$(zap) Stress test the open file",
+        description: "with gen.* and brute.* next to it",
+        run: "icpcLive.stressTest",
+      });
+    }
+
     for (const name of state.controlRequests) {
       items.push({ label: `$(check) Give control to ${name}`, run: `approve:${name}` });
     }
@@ -794,6 +816,182 @@ function stopRun(): void {
 
   client.send({ type: "stop_run" });
   vscode.window.setStatusBarMessage("ICPC Live: stopping the run…", 5000);
+}
+
+/** Let the member choose the generator or brute force when there is none by its usual name. */
+async function pickStressProgram(
+  state: NonNullable<RoomClient["state"]>,
+  solution: string,
+  role: "generator" | "brute force"
+): Promise<string | undefined> {
+  const choices = runnableFiles(state.files, solution);
+
+  if (choices.length === 0) {
+    void vscode.window.showInformationMessage(`ICPC Live: no ${role} next to ${solution}. ${STRESS_HINT}`);
+    return undefined;
+  }
+
+  return vscode.window.showQuickPick(choices, {
+    title: `ICPC Live: choose the ${role} for ${solution}`,
+    placeHolder:
+      role === "generator"
+        ? "It prints one random input and uses its first argument as the random seed"
+        : "A simple, slow solution you trust",
+  });
+}
+
+/**
+ * Stress test the open solution with `gen.*` and `brute.*` next to it (or
+ * programs chosen here), with the server's default budget and a random
+ * first seed. A notification follows the search; cancelling it stops it.
+ */
+async function stressTest(): Promise<void> {
+  const state = requireRoom();
+
+  if (!client.can("stress")) {
+    throw new Error("This ICPC Live server cannot run stress tests. It needs a newer server.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Running resumes when the connection is back."
+        : "Only the member with control can run a stress test."
+    );
+  }
+
+  if (state.running) {
+    throw new Error("A run is in progress. Stop it, or wait until it ends.");
+  }
+
+  const solution = runTarget(state);
+
+  if (!solution || !findFile(state, solution) || !RUNNABLE.test(solution)) {
+    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to stress test it.");
+  }
+
+  const generator =
+    findStressProgram(state.files, solution, "gen") ?? (await pickStressProgram(state, solution, "generator"));
+
+  if (!generator) return;
+
+  const brute =
+    findStressProgram(state.files, solution, "brute") ?? (await pickStressProgram(state, solution, "brute force"));
+
+  if (!brute) return;
+
+  if (generator === brute) {
+    throw new Error("The generator and the brute force must be different files.");
+  }
+
+  // The server runs what it has, so what was just typed goes first.
+  flushTyping();
+  client.send({ type: "stress_start", solutionPath: solution, generatorPath: generator, brutePath: brute });
+  followStressTest(solution);
+}
+
+/** A notification with the search's progress until it ends; cancelling it stops the search. */
+function followStressTest(solution: string): void {
+  const earlier = client.stressRun?.id;
+
+  void vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Notification,
+      title: `ICPC Live: stress testing ${solution}`,
+      cancellable: client.can("stop"),
+    },
+    (progress, token) =>
+      new Promise<void>((resolve) => {
+        let shown = 0;
+
+        const done = (run?: StressRun): void => {
+          subscriptions.forEach((subscription) => subscription.dispose());
+          resolve();
+
+          if (run) void showStressOutcome(run);
+        };
+        const update = (run: StressRun | null): void => {
+          if (!run || run.id === earlier) return;
+
+          if (run.outcome !== "running") {
+            done(run);
+            return;
+          }
+
+          const share = run.budgetMs > 0 ? Math.min(100, (run.elapsedMs / run.budgetMs) * 100) : 0;
+
+          progress.report({ message: stressProgressText(run), increment: Math.max(0, share - shown) });
+          shown = Math.max(shown, share);
+        };
+        const subscriptions = [
+          client.onDidChangeStressRun(update),
+          // Refused before it started: the reason is in the output panel.
+          client.onDidReceiveRunResult((result) => {
+            if (result.kind === "stress" && result.status === "rejected" && client.stressRun?.id === earlier) {
+              done();
+            }
+          }),
+          client.onDidChangeStatus((status) => {
+            if (status === "ended" || status === "idle") done();
+          }),
+          token.onCancellationRequested(() => {
+            try {
+              client.send({ type: "stop_run" });
+            } catch {
+              done();
+            }
+          }),
+        ];
+
+        update(client.stressRun);
+      })
+  );
+}
+
+async function showStressOutcome(run: StressRun): Promise<void> {
+  const message = `ICPC Live: ${stressOutcomeMessage(run)}`;
+
+  if (stressFoundCase(run)) {
+    const choice = await vscode.window.showWarningMessage(message, "Compare Outputs", "Open Input");
+    const files = stressCaseFiles(run);
+    const seat = client.identity;
+
+    if (choice === "Compare Outputs") {
+      await showStressCase();
+    } else if (choice === "Open Input" && files && seat) {
+      await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(roomUri(seat, files.input)));
+    }
+
+    return;
+  }
+
+  if (run.outcome === "no_difference" || run.outcome === "stopped") {
+    void vscode.window.showInformationMessage(message);
+  } else {
+    void vscode.window.showWarningMessage(message);
+  }
+}
+
+/** Compare the brute force's and the solution's output on the saved failing case. */
+async function showStressCase(): Promise<void> {
+  const run = client.stressRun;
+  const files = run && stressCaseFiles(run);
+  const seat = client.identity;
+
+  if (!run || !files || !seat || !findFile(client.state, files.answer) || !findFile(client.state, files.output)) {
+    void vscode.window.showInformationMessage("ICPC Live: no stress test case has been saved yet.");
+    return;
+  }
+
+  await vscode.commands.executeCommand(
+    "vscode.diff",
+    roomUri(seat, files.answer),
+    roomUri(seat, files.output),
+    `Stress test, seed ${run.failingSeed}: brute force ↔ solution`,
+    { preview: true }
+  );
+
+  if (run.detail) vscode.window.setStatusBarMessage(run.detail.split("\n")[0], 10_000);
 }
 
 /** Compare a test's expected and actual output, or show what it printed. */

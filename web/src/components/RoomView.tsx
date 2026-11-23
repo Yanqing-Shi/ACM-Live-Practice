@@ -6,12 +6,14 @@ import {
   getEditorDisplayState,
 } from "../lib/permissions";
 import { hasSampleTests, TEST_NAMING_HINT } from "../lib/sampleTests";
+import { STRESS_HINT } from "../lib/stressTests";
 import type { RoomStateMessage, RunRecord } from "../protocol";
 import type { RoomConnection } from "../state/useRoomConnection";
 import { BottomPanel, recordStatus } from "./BottomPanel";
 import { ConfirmDialog } from "./Dialogs";
 import { FileTree, type FileTreeHandle, type TreeItem } from "./FileTree";
-import { PlayIcon, StopIcon, TestsIcon } from "./icons";
+import { PlayIcon, StopIcon, StressIcon, TestsIcon } from "./icons";
+import { StressDialog } from "./StressDialog";
 import { TopBar } from "./TopBar";
 
 const CodeEditor = lazy(() => import("./CodeEditor"));
@@ -20,6 +22,7 @@ type Dialog =
   | { kind: "delete"; item: TreeItem }
   | { kind: "import"; file: File }
   | { kind: "leave" }
+  | { kind: "stress" }
   | null;
 
 export function RoomView({
@@ -58,6 +61,8 @@ export function RoomView({
   const serverRunsTests = connection.can("tests");
   const hasTests = hasSampleTests(room.files, room.activeFilePath);
   const canRunTests = canRun && serverRunsTests && hasTests;
+  const serverStressTests = connection.can("stress");
+  const canStress = canRun && serverStressTests;
 
   useEffect(() => {
     // Taking control means working in the shared active file again.
@@ -103,6 +108,19 @@ export function RoomView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [run, runTests]);
+
+  // Why Stress test is not available, or what it will do.
+  const stressTitle = canStress
+    ? `Look for an input on which ${room.activeFilePath} and a brute force disagree. ${STRESS_HINT}`
+    : !serverStressTests
+      ? "This server cannot run stress tests"
+      : !canControl
+        ? "Only the member with control can run a stress test"
+        : room.running
+          ? "A run is in progress"
+          : !isRunnablePath(room.activeFilePath)
+            ? `Open the solution (.cpp, .c, .py, .java or .kt) to stress test it. ${STRESS_HINT}`
+            : "Not connected";
 
   // Why Run tests is not available, or what it will do.
   const runTestsTitle = canRunTests
@@ -316,6 +334,17 @@ export function RoomView({
               >
                 <TestsIcon /> {room.testRun?.state === "running" ? "Testing…" : "Run tests"}
               </button>
+              {serverStressTests ? (
+                <button
+                  type="button"
+                  className="button small stress-button"
+                  disabled={!canStress}
+                  onClick={() => setDialog({ kind: "stress" })}
+                  title={stressTitle}
+                >
+                  <StressIcon /> {room.stressRun?.outcome === "running" ? "Stress testing…" : "Stress test"}
+                </button>
+              ) : null}
             </header>
 
             <div className="editor-body">
@@ -368,11 +397,14 @@ export function RoomView({
             runHistory={room.runHistory}
             controlTimeline={room.controlTimeline}
             testRun={room.testRun}
+            stressRun={room.stressRun}
+            showStress={serverStressTests}
             files={room.files}
             onConsoleInput={connection.setConsoleInput}
             onStdinMode={(stdinMode) => send({ type: "update_stdin_mode", stdinMode })}
             onShowRecord={showRecord}
             onLoadInput={(record) => connection.setConsoleInput(record.stdinContent)}
+            onOpenFile={openFile}
           />
         </div>
       </div>
@@ -424,6 +456,28 @@ export function RoomView({
               await importSnapshot(roomId, sessionToken, file);
               addNotice("info", "Snapshot imported");
             });
+          }}
+        />
+      ) : null}
+
+      {dialog?.kind === "stress" ? (
+        <StressDialog
+          files={room.files}
+          solutionPath={room.activeFilePath}
+          onCancel={() => setDialog(null)}
+          onStart={(message) => {
+            setDialog(null);
+
+            // Control, the open file or the room's run may have changed while
+            // the dialog was open.
+            if (canStress && message.solutionPath === room.activeFilePath) {
+              send(message);
+            } else {
+              addNotice(
+                "error",
+                "The stress test was not started: control, the open file or the room's run changed meanwhile."
+              );
+            }
           }}
         />
       ) : null}

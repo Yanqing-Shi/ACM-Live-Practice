@@ -4,6 +4,7 @@ import type {
   RunResultMessage,
   ServerMessage,
   SessionMessage,
+  StressProgressMessage,
   TestCaseResultMessage,
 } from "./protocol";
 
@@ -14,6 +15,7 @@ export type ServerMessageEffect =
   | { kind: "console_input"; consoleInput: string }
   | { kind: "run"; result: RunResultMessage }
   | { kind: "test_case"; message: TestCaseResultMessage }
+  | { kind: "stress_progress"; message: StressProgressMessage }
   | { kind: "error"; message: string; code?: string }
   | { kind: "invalid"; message: string }
   | { kind: "ignored" };
@@ -61,6 +63,10 @@ export function parseServerMessage(raw: string): ServerMessageEffect {
 
   if (message.type === "test_case_result") {
     return { kind: "test_case", message };
+  }
+
+  if (message.type === "stress_progress") {
+    return { kind: "stress_progress", message };
   }
 
   if (message.type === "error") {

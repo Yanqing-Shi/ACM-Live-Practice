@@ -1,6 +1,15 @@
 import { useEffect, useRef, useState } from "react";
-import type { ControlEvent, FileItem, RunRecord, RunStatus, StdinMode, TestRun } from "../protocol";
+import type {
+  ControlEvent,
+  FileItem,
+  RunRecord,
+  RunStatus,
+  StdinMode,
+  StressRun,
+  TestRun,
+} from "../protocol";
 import type { RunOutput } from "../state/roomReducer";
+import { StressPanel } from "./StressPanel";
 import { TestsPanel } from "./TestsPanel";
 
 const STATUS_LABELS: Record<RunStatus, string> = {
@@ -70,7 +79,7 @@ function formatEvent(event: ControlEvent): string {
   }
 }
 
-type Tab = "input" | "output" | "tests" | "history" | "activity";
+type Tab = "input" | "output" | "tests" | "stress" | "history" | "activity";
 
 export function BottomPanel({
   canControl,
@@ -83,11 +92,14 @@ export function BottomPanel({
   runHistory,
   controlTimeline,
   testRun,
+  stressRun,
+  showStress = false,
   files,
   onConsoleInput,
   onStdinMode,
   onShowRecord,
   onLoadInput,
+  onOpenFile,
 }: {
   canControl: boolean;
   stdinMode: StdinMode;
@@ -101,24 +113,32 @@ export function BottomPanel({
   controlTimeline: ControlEvent[];
   /** The room's latest test run. */
   testRun: TestRun | undefined;
+  /** The room's latest stress test; its tab shows only when the server has them. */
+  stressRun: StressRun | undefined;
+  /** Whether the server stress tests, so the Stress tab is worth showing. */
+  showStress?: boolean;
   files: FileItem[];
   onConsoleInput: (value: string) => void;
   onStdinMode: (mode: StdinMode) => void;
   onShowRecord: (record: RunRecord) => void;
   onLoadInput: (record: RunRecord) => void;
+  /** Open a file in the editor, such as a stress test's saved case. */
+  onOpenFile: (path: string) => void;
 }) {
   const [tab, setTab] = useState<Tab>("input");
   const lastOutputAt = useRef(output?.receivedAt ?? 0);
   const lastTestRunId = useRef(testRun?.id);
+  const lastStressRunId = useRef(stressRun?.id);
   const testsRunning = testRun?.state === "running";
+  const stressRunning = stressRun?.outcome === "running";
 
-  // A new result is what people are waiting for: bring it to the front. A
-  // test run's results have their own tab, unless it was refused outright.
+  // A new result is what people are waiting for: bring it to the front. Test
+  // runs and stress tests have their own tabs, unless refused outright.
   useEffect(() => {
     if (output && output.receivedAt !== lastOutputAt.current) {
       lastOutputAt.current = output.receivedAt;
 
-      if (output.kind !== "tests" || output.status === "rejected") setTab("output");
+      if (output.kind === undefined || output.status === "rejected") setTab("output");
     }
   }, [output]);
 
@@ -131,6 +151,14 @@ export function BottomPanel({
       setTab("tests");
     }
   }, [testRun]);
+
+  // The same for a stress test that starts.
+  useEffect(() => {
+    if (stressRun && stressRun.id !== lastStressRunId.current) {
+      lastStressRunId.current = stressRun.id;
+      setTab("stress");
+    }
+  }, [stressRun]);
 
   const history = runHistory.slice().reverse();
   const testsLabel =
@@ -149,6 +177,7 @@ export function BottomPanel({
             ["input", "Input"],
             ["output", "Output"],
             ["tests", testsLabel],
+            ...(showStress || stressRun ? ([["stress", "Stress"]] as const) : []),
             ["history", `History${history.length ? ` (${history.length})` : ""}`],
             ["activity", "Activity"],
           ] as const
@@ -162,7 +191,9 @@ export function BottomPanel({
             onClick={() => setTab(id)}
           >
             {label}
-            {(id === "output" && running && !testsRunning) || (id === "tests" && testsRunning) ? (
+            {(id === "output" && running && !testsRunning && !stressRunning) ||
+            (id === "tests" && testsRunning) ||
+            (id === "stress" && stressRunning) ? (
               <span className="spinner" aria-label="running" />
             ) : null}
           </button>
@@ -246,6 +277,14 @@ export function BottomPanel({
         />
       ) : null}
 
+      {tab === "stress" ? (
+        <StressPanel
+          run={stressRun}
+          waiting={stressRunning && output?.kind === "stress" && output.status === "queued"}
+          onOpenFile={onOpenFile}
+        />
+      ) : null}
+
       {tab === "history" ? (
         <div className="tab-body history-tab" role="tabpanel">
           {history.length === 0 ? (
@@ -265,9 +304,10 @@ export function BottomPanel({
                     <span className="history-time">{formatTime(record.finishedAt)}</span>
                     <StatusBadge status={recordStatus(record)} stopped={record.stopped} />
                     <span className="history-file">{record.filePath}</span>
-                    {record.kind === "tests" ? (
+                    {record.kind ? (
                       <span className="history-kind">
-                        tests{record.summary ? `: ${record.summary}` : ""}
+                        {record.kind === "tests" ? "tests" : "stress test"}
+                        {record.summary ? `: ${record.summary}` : ""}
                       </span>
                     ) : null}
                     <span className="muted">{record.runner}</span>

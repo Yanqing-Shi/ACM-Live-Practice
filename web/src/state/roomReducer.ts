@@ -1,11 +1,13 @@
 import type {
   RoomStateMessage,
+  RunKind,
   RunResultMessage,
   RunStatus,
   ServerMessage,
   TestCaseResultMessage,
   TestRun,
 } from "../protocol";
+import { applyStressProgress, mergeStressRun } from "../lib/stressTests";
 
 export type RunOutput = {
   text: string;
@@ -13,8 +15,8 @@ export type RunOutput = {
   runner: string;
   /** Local time the message arrived, used to key animations and focus. */
   receivedAt: number;
-  /** "tests" for the results of a test run, which have a tab of their own. */
-  kind?: "tests";
+  /** "tests" or "stress" for the results of those runs, which have tabs of their own. */
+  kind?: RunKind;
   /** The run was stopped before it ended by itself. */
   stopped?: boolean;
 };
@@ -164,11 +166,13 @@ function applyRoomState(
       ? previous.consoleInput
       : message.consoleInput;
   const testRun = mergeTestRun(previous?.testRun, message.testRun);
+  const stressRun = mergeStressRun(previous?.stressRun, message.stressRun);
   const room: RoomStateMessage = {
     ...message,
     files,
     consoleInput,
     ...(testRun ? { testRun } : {}),
+    ...(stressRun ? { stressRun } : {}),
   };
 
   return {
@@ -219,13 +223,21 @@ export function applyServerMessage(
           status: statusOf(message),
           runner: message.runner,
           receivedAt,
-          ...(message.kind === "tests" ? { kind: "tests" as const } : {}),
+          ...(message.kind === "tests" || message.kind === "stress" ? { kind: message.kind } : {}),
           ...(message.stopped ? { stopped: true } : {}),
         },
       };
 
     case "test_case_result":
       return applyTestCase(state, message);
+
+    case "stress_progress": {
+      const stressRun = applyStressProgress(state.room?.stressRun, message);
+
+      return state.room && stressRun !== state.room.stressRun
+        ? { ...state, room: { ...state.room, stressRun } }
+        : state;
+    }
 
     default:
       return state;

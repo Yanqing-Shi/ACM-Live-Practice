@@ -1034,6 +1034,93 @@ select {
   white-space: nowrap;
 }
 
+/* --- stress tests ----------------------------------------------------------- */
+
+.stress-tab {
+  display: flex;
+  flex-direction: column;
+}
+
+.stress-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 12px;
+  font-size: 13px;
+}
+
+.stress-progress {
+  font-variant-numeric: tabular-nums;
+}
+
+.stress-bar {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--surface-3);
+  overflow: hidden;
+  max-width: 420px;
+}
+
+.stress-bar span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.2s linear;
+}
+
+.stress-detail {
+  font-family: var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.stress-warning {
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.stress-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.stress-programs {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 4px 0 0;
+}
+
+.stress-programs dt {
+  color: var(--muted);
+}
+
+.stress-programs dd {
+  margin: 0;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.stress-numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.link-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-family: var(--mono);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 /* --- sample tests ----------------------------------------------------------- */
 
 .tests-tab {

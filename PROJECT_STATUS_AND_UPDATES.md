@@ -11,12 +11,12 @@ The project was restarted in November 2026 to turn the May prototype into someth
 | Team codes and session tokens | Done. Names cannot be taken over; a refresh or reconnect resumes the seat. |
 | Server lock-down | Done. HTTP export needs a member token, import needs the controller, listing and deletion need an admin token; messages are validated and size-capped; joins and room creation are rate limited. |
 | Sync protocol | Done. Edits go to other members only, with per-connection acknowledgements so the typist's text is never rolled back. |
-| Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. Run tests shows every member a verdict per sample test, with expected and actual output side by side. |
+| Web app | Done. React + Vite, replaces the old `frontend/` test page. Files and folders are created and renamed inline in the tree. Run tests shows every member a verdict per sample test, with expected and actual output side by side. Stress test (a dialog for the generator, brute force, budget and seed) and a Stress tab with live progress and the saved case. |
 | Contest clock | Done. Any length from 1 minute to 30 days; any member can set, start, end and reset it. |
 | Runner | Reworked behind an executor interface with output caps, a run queue, and verdicts. Running unchanged code again reuses the compiled program (compile cache, per room); in the sandbox this waits for the container checks below. The image precompiles `bits/stdc++.h` for C++ compiles (not built yet, like the rest of the image). The server runs a folder's sample tests (`1.in` with `1.ans`) as one job: one build, a verdict and the first difference per test. The controller can stop a job, queued or running; it is also stopped when everyone leaves the room. The server stress tests a solution (generator, brute force and solution in a loop until the outputs differ; the failing case is saved as `stress.in`, `stress.ans` and `stress.out`): about 90 to 115 iterations a second with C and 11 to 15 with Python without the sandbox, not yet measured inside it. Killing a stopped program inside the sandbox waits for the container checks. |
 | Sandbox (nsjail) | **Written, not yet run.** See below. |
 | Deployment | Docker Compose + Caddy files written. **Never built.** |
-| VS Code extension | Rebuilt in 0.2.0 (now 0.2.3): the room opens as the window's folder in the Explorer. Run Tests and a Tests view for sample tests, and Stop Run, are in the unreleased changes. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. |
+| VS Code extension | Rebuilt in 0.2.0 (now 0.2.3): the room opens as the window's folder in the Explorer. Run Tests and a Tests view for sample tests, Stop Run and Stress Test are in the unreleased changes. Tested automatically inside a real VS Code on Linux. Packaged as a `.vsix`; not on the Marketplace. |
 | CI | Runs on every pull request and on pushes to `main`: unit tests, end-to-end tests in Chromium, and the extension inside a real VS Code. Green since 2026-11-16. |
 
 ## Not verified yet
@@ -24,7 +24,7 @@ The project was restarted in November 2026 to turn the May prototype into someth
 These are the things to check before relying on them:
 
 1. **The sandbox and the Docker image.** Docker was not available where this was built. Follow the checklist in [docs/sandbox.md](./docs/sandbox.md). Until it passes, code execution is effectively unsandboxed.
-2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run, Run Tests, Stop Run and Join Room are tested inside VS Code 1.146 on Linux. Not covered: the input prompts and menus, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
+2. **Parts of the VS Code extension.** File operations, typing, hand-over, Run, Run Tests, Stop Run, Stress Test and Join Room are tested inside VS Code 1.146 on Linux. Not covered: the input prompts and menus, Windows and macOS, VS Code connected to WSL or SSH, and the installed `.vsix` outside a development host.
 3. **Tunnels.** Cloudflare Quick Tunnel and Tailscale Funnel are documented as free hosting options but have not been tried with this app.
 4. **Java and Kotlin runs.** Their tests are skipped on machines without `javac` / `kotlinc`, including the one this was built on. GitHub's Ubuntu runners list both compilers in their installed software, so CI should run these tests (outside the sandbox) rather than skip them. Not confirmed: the job log, visible only to the repository owner, says which. Running them inside the sandbox is part of item 1.
 

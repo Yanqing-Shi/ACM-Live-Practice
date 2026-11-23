@@ -62,6 +62,12 @@ export const StopIcon = () => (
     <rect x="3.5" y="3.5" width="9" height="9" rx="1.5" fill="currentColor" />
   </Icon>
 );
+/** A bolt: hammer the solution with random inputs. */
+export const StressIcon = () => (
+  <Icon>
+    <path d="M9 1.75 3.75 9h4l-1 5.25L12.25 7h-4z" />
+  </Icon>
+);
 /** A checklist: run every test. */
 export const TestsIcon = () => (
   <Icon>

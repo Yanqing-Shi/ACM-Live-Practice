@@ -6,6 +6,7 @@
 - With a server that has the compile cache, running unchanged code again skips the compiler, and the run's output says so.
 - **Run Tests** (`Ctrl+Shift+Enter`, or the Run menu in the editor title) runs every sample test next to the open solution: `1.in` with the input and `1.ans` with the expected output, and so on. The new **Tests** view shows everyone in the room a verdict per test; click a test to compare the expected and the actual output side by side. Needs a server with sample tests.
 - **Stop Run**: while something runs, the run button in the editor title turns into a stop button (also **ICPC Live: Stop Run** and the room menu). It stops the room's program or test run, even one waiting for a free runner, and everyone sees who stopped it. Needs a server that can stop runs.
+- **Stress Test** (the editor title's Run menu, the palette or the room menu) looks for an input on which the open solution and a brute force disagree: the server runs `gen.*` with seed after seed and gives what it prints to `brute.*` and the solution (you choose the programs when they are not named that way). A notification shows the progress, and cancelling it stops the search. The failing case is saved next to the solution as `stress.in`, `stress.ans` and `stress.out`; **Compare the Stress Test Case** opens the two outputs side by side. Needs a server with stress tests.
 
 ## 0.2.3
 

@@ -720,6 +720,6 @@ describe("capability handshake", () => {
   });
 
   test("announces the features it understands", () => {
-    expect(CLIENT_CAPABILITIES).toEqual(["tests", "stop"]);
+    expect(CLIENT_CAPABILITIES).toEqual(["tests", "stop", "stress"]);
   });
 });

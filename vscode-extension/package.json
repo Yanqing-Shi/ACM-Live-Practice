@@ -106,6 +106,18 @@
         "icon": "$(debug-stop)"
       },
       {
+        "command": "icpcLive.stressTest",
+        "title": "Stress Test",
+        "category": "ICPC Live",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "icpcLive.showStressCase",
+        "title": "Compare the Stress Test Case",
+        "category": "ICPC Live",
+        "icon": "$(diff)"
+      },
+      {
         "command": "icpcLive.editInput",
         "title": "Edit Program Input",
         "category": "ICPC Live",
@@ -268,6 +280,14 @@
           "when": "icpcLive.joined && icpcLive.canStop"
         },
         {
+          "command": "icpcLive.stressTest",
+          "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.stressSupported"
+        },
+        {
+          "command": "icpcLive.showStressCase",
+          "when": "icpcLive.joined && icpcLive.stressCaseSaved"
+        },
+        {
           "command": "icpcLive.editInput",
           "when": "icpcLive.joined"
         },
@@ -298,6 +318,11 @@
           "command": "icpcLive.runTests",
           "when": "resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.testsSupported && !icpcLive.canStop",
           "group": "navigation@1"
+        },
+        {
+          "command": "icpcLive.stressTest",
+          "when": "resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.stressSupported && !icpcLive.canStop",
+          "group": "navigation@2"
         }
       ],
       "view/title": [

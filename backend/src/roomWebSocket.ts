@@ -49,6 +49,7 @@ import type {
   Room,
   RunCodeMessage,
   RunKind,
+  RunInteractiveMessage,
   RunResultMessage,
   RunTestsMessage,
   ServerMessage,
@@ -603,11 +604,16 @@ export function registerRoomWebSocket(
     );
   }
 
+  /**
+   * Run the tests of a solution, or with `interactive`, run it against its
+   * interactor on each of them. Either is a test run for the room.
+   */
   async function handleRunTests(
     context: ClientRoomContext,
-    data: RunTestsMessage
+    data: RunTestsMessage | RunInteractiveMessage
   ): Promise<void> {
     const { socket, room, userName } = context;
+    const interactive = data.type === "run_interactive";
 
     if (refuseWhileRunning(context, "tests")) return;
 
@@ -622,7 +628,7 @@ export function registerRoomWebSocket(
     let prepared: ReturnType<typeof prepareTestRun>;
 
     try {
-      prepared = prepareTestRun(room, userName, runner, solutionPath);
+      prepared = prepareTestRun(room, userName, runner, solutionPath, { interactive });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
 
@@ -642,7 +648,11 @@ export function registerRoomWebSocket(
 
     await runRoomJob(
       context,
-      { target: solutionPath, detail: `tests=${run.total}`, kind: "tests" },
+      {
+        target: solutionPath,
+        detail: `tests=${run.total}${run.interactorPath ? ` interactor=${run.interactorPath}` : ""}`,
+        kind: "tests",
+      },
       (signal) =>
         start({
           onProgress: (message) => sendToRoom(room, message),
@@ -697,6 +707,7 @@ export function registerRoomWebSocket(
   } = {
     run_code: handleRunCode,
     run_tests: handleRunTests,
+    run_interactive: handleRunTests,
     stress_start: handleStressStart,
 
     // Whoever holds control may stop the room's job, even one a teammate

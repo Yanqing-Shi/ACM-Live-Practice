@@ -25,6 +25,28 @@ export type SampleTestSet = {
   found: number;
 };
 
+/** Extensions tried for a helper program next to a solution, in this order. */
+const PROGRAM_EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
+
+/**
+ * A helper program such as `gen.*` or `interactor.*` directly next to the
+ * solution: the first that exists of `<name>.cpp`, `.c`, `.py`, `.java` and
+ * `.kt`.
+ */
+export function findProgramNextTo(
+  files: ReadonlyArray<{ path: string }>,
+  solutionPath: string,
+  name: string
+): string | undefined {
+  const paths = new Set(files.map((file) => file.path));
+  const dir = path.posix.dirname(solutionPath);
+  const prefix = dir === "." ? "" : `${dir}/`;
+
+  return PROGRAM_EXTENSIONS.map((extension) => `${prefix}${name}.${extension}`).find((candidate) =>
+    paths.has(candidate)
+  );
+}
+
 /** Split into runs of digits and runs of other characters. */
 function chunks(value: string): string[] {
   return value.match(/\d+|\D+/g) || [];

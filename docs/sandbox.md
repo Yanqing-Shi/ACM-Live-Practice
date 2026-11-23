@@ -31,6 +31,8 @@ A stress test (`backend/src/stressTest.ts`) is one job too: it builds the genera
 
 While a program of an ordinary run runs, the executor passes on what it prints as it arrives (`ExecRequest.onOutput`, decoded so that a character split between two reads arrives whole, and only up to the output cap). The server sends it in batches, at most every 100 ms, as `run_output` to clients with capability `live_output` (`backend/src/liveOutput.ts`); the final `run_result` is still the whole output. A program's stdout to a pipe is block-buffered, as it is on a judge, so what it does not flush (`flush=True`, `endl`, `fflush`) appears only when it exits. There is no pseudo-terminal, by choice: a program must behave here as it will on the judge.
 
+An interactive test (`backend/src/interactive.ts`) starts two jails at once on the job's one slot: the solution and the interactor, through `Executor.start`, which returns the process's input and output streams, a promise of its result and a kill function (`exec` is built on it). Each program's stdout is piped into the other's stdin. The interactor's argument is the test's input file as the interactor's own jail sees it (`/box/...`, since each jail mounts the workspace), or `/dev/null` for a folder without tests. When one side ends, the other's input is closed and it is killed a second later if it is still running. The interactor gets two more seconds of time limit than the solution, so the solution's timer goes first; a solution that ran out of wall-clock time while using at most a tenth of it on the CPU was waiting, and the verdict says "missing flush?". Without the sandbox, the CPU time of a killed program is read from `/proc` just before the kill. Each side may write at least 1 MiB, more than the usual output cap, so long conversations fit.
+
 A job can be stopped (Stop, or everyone leaving the room) through an abort signal that reaches every step. A step that is running is killed through the executor's own kill path, the same one the time limit uses: `cgroup.kill` on the step's cgroup plus `SIGKILL` to nsjail, or `SIGKILL` to the process group without the sandbox. A job still waiting for a slot leaves the queue without taking one. The result keeps an existing status (`runtime_error`, or `rejected` before it started) and says `stopped`.
 
 ### Compile cache
@@ -51,7 +53,7 @@ The image precompiles `bits/stdc++.h` once, while it is built (`node dist/sandbo
 
 ## What is and is not verified
 
-Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), a test run (one build, one execution per test, giving the slot to a waiting room, with a fake executor; and with real `g++` outside the sandbox), stopping a job while it runs, compiles or waits for a runner (with a fake executor; and a real program with a child process, outside the sandbox), when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox), and that a header precompiled by `buildPch.ts` is used by the runner's own compile command (real `g++`, outside the sandbox).
+Verified by unit tests: argument construction, verdict classification, cgroup stat parsing, limit parsing, the run queue, copy-back rules, the runner's behaviour for each verdict (with a fake executor), a test run (one build, one execution per test, giving the slot to a waiting room, with a fake executor; and with real `g++` outside the sandbox), stopping a job while it runs, compiles or waits for a runner (with a fake executor; and a real program with a child process, outside the sandbox), when the compile cache reuses a build (with a fake executor, and with real `g++` outside the sandbox), that a header precompiled by `buildPch.ts` is used by the runner's own compile command (real `g++`, outside the sandbox), live output arriving while a real program runs, and interactive tests with real Python programs outside the sandbox (a guess-the-number pair, a side that ends early, a missing flush, Stop).
 
 Verified against nsjail's source: every command-line flag and configuration field used exists in nsjail 3.6.
 
@@ -83,6 +85,7 @@ The suite runs real hostile programs and must pass completely:
 | Busy loop; `sleep(100)` | Time limit |
 | Fork bomb; `sleep(100)`; each stopped half a second in | Stopped within a second; no cgroup left behind |
 | A 5-second stress test with C programs, then with Python | No difference; the iterations per second are printed (a benchmark, not a pass mark) |
+| A guess-the-number pair (C++ interactor, Python solution) on two tests; the same without flush; Stop half a second in | Both accepted; the unflushed pair is a time limit that says "missing flush"; stopped within two seconds, no cgroup left |
 | Connect to 1.1.1.1 | Fails |
 | Read rooms data, server code, `/etc/shadow`, `/proc/1/environ` | Not found; environment shows only the jail's variables |
 | Symlink to rooms data left in the workspace | Not copied back |

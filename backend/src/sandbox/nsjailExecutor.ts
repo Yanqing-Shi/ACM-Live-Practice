@@ -1,14 +1,22 @@
 import { spawn } from "child_process";
 import fs from "fs";
 import path from "path";
+import type { Writable } from "stream";
 import type {
   ExecRequest,
   ExecResult,
   ExecVerdict,
   Executor,
   ExecutorPaths,
+  StartedProcess,
 } from "./executor";
-import { stoppedBeforeStart, supervise } from "./supervise";
+import {
+  execStarted,
+  finishedProcess,
+  stoppedBeforeStart,
+  supervise,
+  type SupervisedExit,
+} from "./supervise";
 
 // NOTE: this executor has unit tests for its pure parts (argument building,
 // verdict classification, cgroup stat parsing) but has not yet been run
@@ -231,8 +239,12 @@ export class NsjailExecutor implements Executor {
     }
   }
 
-  async exec(request: ExecRequest): Promise<ExecResult> {
-    if (request.signal?.aborted) return stoppedBeforeStart();
+  exec(request: ExecRequest): Promise<ExecResult> {
+    return execStarted(this.start(request), request.stdin);
+  }
+
+  start(request: ExecRequest): StartedProcess {
+    if (request.signal?.aborted) return finishedProcess(stoppedBeforeStart());
 
     const startedAt = Date.now();
     const id = `${process.pid}-${Date.now()}-${this.sequence++}`;
@@ -250,7 +262,7 @@ export class NsjailExecutor implements Executor {
       );
     } catch (error) {
       removeCgroup(cgroupDir);
-      return {
+      return finishedProcess({
         stdout: "",
         stderr: "",
         exitCode: null,
@@ -261,7 +273,7 @@ export class NsjailExecutor implements Executor {
         systemError: `Could not prepare the sandbox cgroup: ${
           error instanceof Error ? error.message : String(error)
         }`,
-      };
+      });
     }
 
     const child = spawn(
@@ -269,7 +281,7 @@ export class NsjailExecutor implements Executor {
       buildNsjailArgs(this.options, request, cgroupDir, logPath),
       { shell: false, env: {} }
     );
-    const exit = await supervise(child, {
+    const supervision = supervise(child, {
       // cgroup.kill reaches every process of the jail, including ones a fork
       // bomb is still creating; nsjail itself runs outside it.
       kill: () => {
@@ -278,11 +290,21 @@ export class NsjailExecutor implements Executor {
       },
       timeoutMs: request.limits.wallMs,
       outputBytes: request.limits.outputBytes,
-      stdin: request.stdin,
       signal: request.signal,
       startedAt,
       onOutput: request.onOutput,
     });
+
+    return {
+      stdin: child.stdin as Writable,
+      stdout: child.stdout as NonNullable<typeof child.stdout>,
+      result: supervision.exit.then((exit) => this.finish(request, exit, cgroupDir, logPath)),
+      kill: supervision.kill,
+    };
+  }
+
+  /** Read what the cgroup and nsjail's log say about a step that ended, and clean up. */
+  private finish(request: ExecRequest, exit: SupervisedExit, cgroupDir: string, logPath: string): ExecResult {
     const spawnError = exit.spawnError
       ? `Failed to start nsjail: ${exit.spawnError.message}`
       : undefined;

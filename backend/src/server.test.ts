@@ -9,6 +9,7 @@ import { SERVER_CAPABILITIES } from "./capabilities";
 import { createRateLimiter } from "./rateLimit";
 import type { RunnerDeps } from "./runJob";
 import { getDefaultBuildCache } from "./sandbox/buildCache";
+import { DirectExecutor } from "./sandbox/directExecutor";
 import type { Executor, OutputStream } from "./sandbox/executor";
 import { loadRunnerLimits, type RunnerLimits } from "./sandbox/limits";
 import { createRunQueue } from "./sandbox/runQueue";
@@ -1352,6 +1353,134 @@ test("Stop ends a stress test, and the room says how far it got", async () => {
 
     assert.equal(finished.stressRun?.outcome, "stopped");
     assert.equal(finished.stressRun?.iterations, 3);
+  });
+});
+
+const hasPython = spawnSync(process.platform === "win32" ? "python" : "python3", ["--version"]).status === 0;
+
+/** Real programs without a sandbox, with a one-second time limit. */
+function directRunner(): RunnerDeps {
+  const limits = loadRunnerLimits({ RUN_TIME_LIMIT_MS: "1000" });
+
+  return { executor: new DirectExecutor(), limits, queue: createRunQueue(limits), workDir: dataDir, buildCache: null };
+}
+
+const interactiveFiles = [
+  // The interactor thinks of the number in the test's input file.
+  {
+    path: "I/interactor.py",
+    content: [
+      "import sys",
+      "secret = int(open(sys.argv[1]).read())",
+      "while True:",
+      "    line = sys.stdin.readline()",
+      "    if not line:",
+      "        print('no guess', file=sys.stderr)",
+      "        sys.exit(1)",
+      "    guess = int(line)",
+      "    if guess == secret:",
+      "        sys.exit(0)",
+      "    print('higher' if guess < secret else 'lower', flush=True)",
+      "",
+    ].join("\n"),
+  },
+  // Counts up from 1, which is right only while the number is small.
+  {
+    path: "I/sol.py",
+    content: [
+      "import sys",
+      "for guess in range(1, 4):",
+      "    print(guess, flush=True)",
+      "    if not sys.stdin.readline():",
+      "        break",
+      "",
+    ].join("\n"),
+  },
+  { path: "I/1.in", content: "2\n" },
+  { path: "I/2.in", content: "9\n" },
+];
+
+test("an interactive run: the controller starts it, everyone sees the verdicts and conversations", { skip: !hasPython, timeout: 30_000 }, async () => {
+  await withServer({ runner: directRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests", "interactive"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests"]);
+    // Carol's client predates tests: it gets the summary.
+    const carol = await join(roomId, "Carol");
+
+    for (const file of interactiveFiles) alice.client.send({ type: "create_file", ...file });
+    await carol.client.state((state) => state.files.length === interactiveFiles.length);
+
+    bob.client.send({ type: "run_interactive", activeFilePath: "I/sol.py" });
+
+    const refused = await bob.client.error();
+
+    assert.equal(refused.code, "not_controller");
+    assert.equal(refused.message, "Only controller can run interactive tests");
+
+    alice.client.send({ type: "run_interactive", activeFilePath: "I/sol.py" });
+
+    const started = await carol.client.state((state) => state.running);
+
+    assert.equal(started.activeFilePath, "I/sol.py");
+    assert.equal(started.testRun?.interactorPath, "I/interactor.py");
+    assert.equal(started.testRun?.total, 2);
+
+    for (const member of [alice, bob]) {
+      const first = await member.client.next<TestCaseResultMessage>(
+        (message) => message.type === "test_case_result",
+        "the first test"
+      );
+      const second = await member.client.next<TestCaseResultMessage>(
+        (message) => message.type === "test_case_result",
+        "the second test"
+      );
+
+      assert.equal(first.case.verdict, "accepted");
+      assert.deepEqual(first.case.transcript, [
+        { from: "solution", text: "1" },
+        { from: "interactor", text: "higher" },
+        { from: "solution", text: "2" },
+      ]);
+      // The solution gives up after three guesses; the interactor finds its input closed.
+      assert.equal(second.case.verdict, "wrong_answer");
+      assert.equal(second.case.message, "no guess");
+      assert.equal(second.case.transcript?.length, 6);
+    }
+
+    const summary = await carol.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(summary.kind, "tests");
+    assert.equal(summary.status, "ok");
+    assert.match(summary.output, /^\[Interactive tests by Alice: 1 of 2 passed\]\nSolution: I\/sol\.py\nInteractor: I\/interactor\.py\n/);
+    assert.match(summary.output, /First failure: test 2 \(wrong answer\)\nno guess\n/);
+    assert.match(summary.output, /> 1\n< higher\n> 2\n< higher\n> 3\n< higher\n/);
+    assert.equal(carol.client.messages.some((message) => message.type === "test_case_result"), false);
+
+    const finished = await carol.client.state((state) => !state.running);
+
+    assert.equal(finished.testRun?.state, "finished");
+    assert.equal(finished.runHistory[0].summary, "1/2 passed");
+  });
+});
+
+test("an interactive run that cannot start is refused to the sender only", async () => {
+  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+    const roomId = await createRoom();
+    const alice = await join(roomId, "Alice", undefined, ["tests", "interactive"]);
+    const bob = await join(roomId, "Bob", undefined, ["tests", "interactive"]);
+
+    alice.client.send({ type: "create_file", path: "I/sol.py", content: "print(1)\n" });
+    await bob.client.state((state) => state.files.length === 1);
+    alice.client.send({ type: "run_interactive" });
+
+    const refused = await alice.client.next<RunResultMessage>(isFinalResult, "run_result");
+
+    assert.equal(refused.status, "rejected");
+    assert.equal(refused.kind, "tests");
+    // The stand-in runner cannot start programs that talk to each other.
+    assert.match(refused.output, /cannot run interactive problems/);
+    assert.deepEqual(await bob.client.quiet(), []);
   });
 });
 

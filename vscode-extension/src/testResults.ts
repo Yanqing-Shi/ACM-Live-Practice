@@ -8,6 +8,27 @@ export const TEST_OUTPUT_SCHEME = "icpc-test-output";
 export const TEST_NAMING_HINT =
   "Tests are files next to the solution: 1.in with the input and 1.ans with the expected output.";
 
+export const INTERACTIVE_HINT =
+  "With interactor.py (or .cpp, …) next to the solution, each test's .in file goes to the interactor as its first argument; it talks to the solution and accepts with exit code 0.";
+
+/** Extensions an interactor may have, in the order the server looks for them. */
+const PROGRAM_EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
+
+/**
+ * The interactor of a solution, `interactor.*` next to it, as the server
+ * finds it; undefined when there is none or the file is the interactor.
+ */
+export function findInteractor(files: ReadonlyArray<{ path: string }>, solutionPath: string): string | undefined {
+  const slash = solutionPath.lastIndexOf("/");
+  const prefix = slash < 0 ? "" : solutionPath.slice(0, slash + 1);
+  const paths = new Set(files.map((file) => file.path));
+  const found = PROGRAM_EXTENSIONS.map((extension) => `${prefix}interactor.${extension}`).find((candidate) =>
+    paths.has(candidate)
+  );
+
+  return found === solutionPath ? undefined : found;
+}
+
 /** The Run button's input file, which is a test only together with an answer file. */
 const RUN_INPUT_NAME = "input";
 
@@ -117,6 +138,12 @@ export function programFailed(verdict: TestVerdict): boolean {
 export function describeTest(testCase: TestCaseResult): string {
   const difference = testCase.firstDifference;
 
+  // The server's own explanation, such as the interactor's complaint.
+  if (testCase.message) return testCase.message;
+
+  if (testCase.transcript && testCase.verdict === "accepted") return "The interactor accepted the solution.";
+  if (testCase.transcript && testCase.verdict === "wrong_answer") return "The interactor rejected the solution.";
+
   switch (testCase.verdict) {
     case "accepted":
       return testCase.approximate
@@ -184,7 +211,7 @@ const FAILED = "testing.iconFailed";
 const SKIPPED = "testing.iconSkipped";
 
 function summaryItem(run: TestRun): TestViewItem {
-  const description = `${run.solutionPath} · ${run.runner}`;
+  const description = `${run.solutionPath}${run.interactorPath ? ` with ${run.interactorPath}` : ""} · ${run.runner}`;
   const extra = run.omitted ? `Only the first ${run.total} of ${run.total + run.omitted} tests were run.` : "";
   const tooltip = (lines: string[]) => [...lines, extra].filter(Boolean).join("\n");
 
@@ -282,7 +309,9 @@ export function testViewItems(run: TestRun | null): TestViewItem[] {
       index,
       label: `Test ${testCase.name}`,
       description: [verdictLabel(testCase), ...usage(testCase)].join(" · "),
-      tooltip: `${describeTest(testCase)}\nClick to compare the expected and the actual output.`,
+      tooltip: `${describeTest(testCase)}\n${
+        testCase.transcript ? "Click to see the conversation." : "Click to compare the expected and the actual output."
+      }`,
       ...testIcon(testCase.verdict),
     });
   });
@@ -304,10 +333,33 @@ function section(title: string, text: string): string {
   return `${title}:\n${text ? (text.endsWith("\n") ? text : `${text}\n`) : "(empty)\n"}\n`;
 }
 
-/** A test's result as text, for the output panel. */
+/**
+ * An interactive test's conversation as text, one line per line written:
+ * "> " for the solution, "< " for the interactor.
+ */
+export function transcriptText(testCase: TestCaseResult): string {
+  const lines = (testCase.transcript ?? []).map((line) => `${line.from === "solution" ? ">" : "<"} ${line.text}`);
+
+  if (lines.length === 0) lines.push("(Neither program wrote a line to the other.)");
+  if (testCase.transcriptOmitted) lines.push(`… and ${testCase.transcriptOmitted} more lines`);
+
+  return `${lines.join("\n")}\n`;
+}
+
+/** A test's result as text, for the output panel or, interactive, its own document. */
 export function testResultText(testCase: TestCaseResult): string {
   const header = [`Test ${testCase.name}: ${verdictLabel(testCase)}`, ...usage(testCase)].join(" · ");
   let text = `${header}\n${describeTest(testCase)}\n\n`;
+
+  if (testCase.transcript) {
+    if (testCase.inputPath) text += `Input of the interactor: ${testCase.inputPath}\n\n`;
+
+    text += section("Conversation (> solution, < interactor)", transcriptText(testCase));
+
+    if (testCase.stderr) text += section("stderr of the solution", testCase.stderr);
+
+    return text;
+  }
 
   text += `Input: ${testCase.inputPath}\n`;
   text += testCase.answerPath ? `Expected output: ${testCase.answerPath}\n\n` : "\n";
@@ -318,15 +370,22 @@ export function testResultText(testCase: TestCaseResult): string {
   return text;
 }
 
-/** Where a test's actual output document points: the run and the test. */
-export function testOutputQuery(runId: string, index: number): string {
-  return new URLSearchParams({ run: runId, test: String(index) }).toString();
+/**
+ * Where a test's document points: the run and the test, and whether it is
+ * the actual output or, for an interactive test, the whole result with its
+ * conversation.
+ */
+export function testOutputQuery(runId: string, index: number, kind: "output" | "conversation" = "output"): string {
+  return new URLSearchParams({ run: runId, test: String(index), ...(kind === "conversation" ? { show: kind } : {}) }).toString();
 }
 
-export function parseTestOutputQuery(query: string): { runId: string; index: number } | null {
+export function parseTestOutputQuery(
+  query: string
+): { runId: string; index: number; kind: "output" | "conversation" } | null {
   const params = new URLSearchParams(query);
   const runId = params.get("run");
   const index = params.get("test") ?? "";
+  const kind = params.get("show") === "conversation" ? "conversation" : "output";
 
-  return runId && /^\d+$/.test(index) ? { runId, index: Number(index) } : null;
+  return runId && /^\d+$/.test(index) ? { runId, index: Number(index), kind } : null;
 }

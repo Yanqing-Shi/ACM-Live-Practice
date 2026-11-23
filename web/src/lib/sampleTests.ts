@@ -7,6 +7,30 @@ const RUN_INPUT_NAME = "input";
 export const TEST_NAMING_HINT =
   "Tests are files next to the solution: 1.in with the input and 1.ans with the expected output (2.in and 2.ans, and so on).";
 
+/** What makes the tests interactive, for tooltips and empty states. */
+export const INTERACTIVE_HINT =
+  "With an interactor next to the solution (interactor.py, interactor.cpp, …), the tests are interactive: the interactor gets each test's .in file as its first argument, talks to the solution through their standard input and output, and accepts with exit code 0.";
+
+/** Extensions an interactor may have, in the order the server looks for them. */
+const PROGRAM_EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
+
+/**
+ * The interactor of a solution, `interactor.*` next to it, as the server
+ * finds it; undefined when there is none or the file is the interactor.
+ */
+export function findInteractor(
+  files: ReadonlyArray<{ path: string }>,
+  solutionPath: string
+): string | undefined {
+  const dir = folderOf(solutionPath);
+  const paths = new Set(files.map((file) => file.path));
+  const found = PROGRAM_EXTENSIONS.map((extension) => `${dir ? `${dir}/` : ""}interactor.${extension}`).find(
+    (candidate) => paths.has(candidate)
+  );
+
+  return found === solutionPath ? undefined : found;
+}
+
 function folderOf(path: string): string {
   const slash = path.lastIndexOf("/");
 
@@ -80,6 +104,12 @@ export function describeDifference(difference: TestDifference): string {
 
 /** One sentence on how a test went, shown above its outputs. */
 export function describeTest(testCase: TestCaseResult): string {
+  // The server's own explanation, such as the interactor's complaint.
+  if (testCase.message) return testCase.message;
+
+  if (testCase.transcript && testCase.verdict === "accepted") return "The interactor accepted the solution.";
+  if (testCase.transcript && testCase.verdict === "wrong_answer") return "The interactor rejected the solution.";
+
   switch (testCase.verdict) {
     case "accepted":
       return testCase.approximate

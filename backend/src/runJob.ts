@@ -14,7 +14,13 @@ import {
   getDefaultBuildCache,
   type BuildCache,
 } from "./sandbox/buildCache";
-import type { ExecResult, Executor, OutputListener } from "./sandbox/executor";
+import type {
+  ExecRequest,
+  ExecResult,
+  Executor,
+  OutputListener,
+  StartedProcess,
+} from "./sandbox/executor";
 import { getLanguageFromPath, type SupportedLanguage } from "./sandbox/languages";
 import { loadRunnerLimits, type RunnerLimits, type StepLimits } from "./sandbox/limits";
 import {
@@ -24,7 +30,7 @@ import {
   RunQueueTimeoutError,
   type RunQueue,
 } from "./sandbox/runQueue";
-import { stoppedBeforeStart } from "./sandbox/supervise";
+import { finishedProcess, stoppedBeforeStart } from "./sandbox/supervise";
 import type { FileItem, Room, RunKind, RunRecord, RunResultMessage } from "./types";
 import {
   mergeSyncedFilesIntoRoom,
@@ -269,6 +275,18 @@ export type Job = {
     }
   ): Promise<ExecResult>;
   /**
+   * Start a built program without waiting for it, as `execute` would run
+   * it: the caller connects its input and output (see `StartedProcess`).
+   * Several may run at once on the job's one slot. Throws when the
+   * executor cannot start programs this way (`Executor.start`).
+   */
+  start(
+    program: BuiltProgram,
+    options: { dir: string; args?: readonly string[]; limits?: StepLimits }
+  ): StartedProcess;
+  /** Where a workspace file such as `A/1.in` is, as the job's programs see it. */
+  programPath(workspacePath: string): string;
+  /**
    * Between two executions: when another room is waiting for a runner, give
    * this job's slot to it and queue again behind it. Rooms keep their order,
    * and a long job cannot hold a runner while others wait. When the job is
@@ -366,6 +384,35 @@ export async function runJob<T>(
     fs.mkdirSync(workspaceDir);
     writeWorkspaceToDisk(workspaceDir, [...files]);
 
+    /** How to run a built program in the job's workspace, from folder `dir`. */
+    const runRequest = (
+      program: BuiltProgram,
+      options: { dir: string; args?: readonly string[]; limits?: StepLimits }
+    ): ExecRequest => {
+      const { dir, args = [] } = options;
+      const top = dir === "" || dir === ".";
+
+      fs.mkdirSync(top ? workspaceDir : workspacePathToDiskPath(workspaceDir, dir), {
+        recursive: true,
+      });
+
+      const view = executor.paths({ workspaceDir, buildDir: program.buildDir });
+      // Inside the sandbox paths are always POSIX; on the host they follow the OS.
+      const join = executor.sandboxed ? path.posix.join : path.join;
+
+      return {
+        step: "run",
+        argv: [...program.run.argv, ...args],
+        env: program.run.env,
+        cwd: top ? view.ws : join(view.ws, ...dir.split("/")),
+        limits: options.limits ?? limits.run,
+        workspaceDir,
+        buildDir: program.buildDir,
+        logDir,
+        signal,
+      };
+    };
+
     const job: Job = {
       room,
       userName,
@@ -398,34 +445,26 @@ export async function runJob<T>(
       },
 
       async execute(program, options) {
-        const { dir, stdin, args = [] } = options;
-
         // Executors check this too; a stopped job must not even prepare one.
         if (signal.aborted) return stoppedBeforeStart();
 
-        const top = dir === "" || dir === ".";
+        return executor.exec({ ...runRequest(program, options), stdin: options.stdin, onOutput: options.onOutput });
+      },
 
-        fs.mkdirSync(top ? workspaceDir : workspacePathToDiskPath(workspaceDir, dir), {
-          recursive: true,
-        });
+      start(program, options) {
+        if (!executor.start) throw new Error("This server's runner cannot start programs that talk to each other.");
 
-        const view = executor.paths({ workspaceDir, buildDir: program.buildDir });
-        // Inside the sandbox paths are always POSIX; on the host they follow the OS.
-        const join = executor.sandboxed ? path.posix.join : path.join;
+        if (signal.aborted) return finishedProcess(stoppedBeforeStart());
 
-        return executor.exec({
-          step: "run",
-          argv: [...program.run.argv, ...args],
-          env: program.run.env,
-          cwd: top ? view.ws : join(view.ws, ...dir.split("/")),
-          stdin,
-          limits: options.limits ?? limits.run,
-          workspaceDir,
-          buildDir: program.buildDir,
-          logDir,
-          signal,
-          onOutput: options.onOutput,
-        });
+        return executor.start(runRequest(program, options));
+      },
+
+      programPath(workspacePath) {
+        const view = executor.paths({ workspaceDir, buildDir: workspaceDir });
+
+        return executor.sandboxed
+          ? path.posix.join(view.ws, ...workspacePath.split("/"))
+          : workspacePathToDiskPath(view.ws, workspacePath);
       },
 
       async yieldSlot() {

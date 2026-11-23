@@ -1,3 +1,4 @@
+import type { Readable, Writable } from "stream";
 import type { StepLimits } from "./limits";
 
 export type ExecVerdict =
@@ -74,11 +75,40 @@ export type ExecutorPaths = {
   build: string;
 };
 
+/**
+ * A program that was started and is not waited for: the caller feeds its
+ * input and reads its output while it runs. Attach to `stdout` before
+ * yielding, or the first output is missed.
+ */
+export type StartedProcess = {
+  /** The program's standard input. End it to give the program end of input. */
+  stdin: Writable;
+  /**
+   * The program's standard output as it arrives. The result's `stdout` has
+   * it too, up to the output cap, which applies as with `exec`.
+   */
+  stdout: Readable;
+  /** How the step ended, once it has, as `exec` reports it. */
+  result: Promise<ExecResult>;
+  /**
+   * Kill the program and everything it started now. Its result then says
+   * how it died (usually "runtime_error"), without `stopped`.
+   */
+  kill(): void;
+};
+
 export interface Executor {
   readonly mode: "direct" | "nsjail";
   /** False means submitted code runs with the server's own privileges. */
   readonly sandboxed: boolean;
   /** Where the given host directories appear to the program. */
   paths(dirs: ExecDirs): ExecutorPaths;
+  /** Run a step to its end with `request.stdin` as its whole input. */
   exec(request: ExecRequest): Promise<ExecResult>;
+  /**
+   * Start a step whose input and output the caller connects, such as a
+   * solution and an interactor talking to each other. `request.stdin` is
+   * ignored. Both real executors have it; a stand-in for tests may not.
+   */
+  start?(request: ExecRequest): StartedProcess;
 }

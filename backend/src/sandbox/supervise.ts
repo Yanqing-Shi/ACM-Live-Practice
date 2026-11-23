@@ -1,11 +1,14 @@
-// What both executors do with the process they start: feed its input,
-// collect its output up to the cap, and kill it when the wall-clock timer
-// runs out, when it writes too much, or when the request is stopped. Each
-// executor brings its own way to kill (a process group, or a cgroup) and its
-// own way to decide the verdict afterwards.
+// What both executors do with the process they start: collect its output
+// up to the cap, and kill it when the wall-clock timer runs out, when it
+// writes too much, when the request is stopped, or when the caller asks.
+// Each executor brings its own way to kill (a process group, or a cgroup)
+// and its own way to decide the verdict afterwards. Feeding the input is up
+// to whoever started the process: all of it at once (`execStarted`), or as
+// a conversation with another program.
 import type { ChildProcess } from "child_process";
+import { PassThrough } from "stream";
 import { StringDecoder } from "string_decoder";
-import type { ExecResult, OutputListener, OutputStream } from "./executor";
+import type { ExecResult, OutputListener, OutputStream, StartedProcess } from "./executor";
 
 export type SuperviseOptions = {
   /**
@@ -17,7 +20,6 @@ export type SuperviseOptions = {
   timeoutMs: number;
   /** Bytes kept per output stream; the step is killed when one exceeds it. */
   outputBytes: number;
-  stdin?: string;
   /** Kills the step when it fires. */
   signal?: AbortSignal;
   /** When the step was started; defaults to now. */
@@ -42,19 +44,31 @@ export type SupervisedExit = {
   spawnError?: Error;
 };
 
-/** Why a step was killed; only the first reason counts. */
-type KillReason = "time" | "output" | "stop";
+/**
+ * Why a step was killed; only the first reason counts. "kill" is the
+ * caller's own reason, such as the other side of a conversation having
+ * ended: the exit then simply says how the process died.
+ */
+type KillReason = "time" | "output" | "stop" | "kill";
+
+export type Supervision = {
+  /** Resolves once the process has exited and its output streams are closed. */
+  exit: Promise<SupervisedExit>;
+  /** Kill the process now; see `StartedProcess.kill`. */
+  kill: () => void;
+};
 
 /**
  * Watch a process that was just spawned until it has exited and its output
  * streams are closed. Call it right after `spawn`, before yielding, so no
- * output or error event is missed.
+ * output or error event is missed. The process's input is left open.
  */
-export function supervise(child: ChildProcess, options: SuperviseOptions): Promise<SupervisedExit> {
+export function supervise(child: ChildProcess, options: SuperviseOptions): Supervision {
   const startedAt = options.startedAt ?? Date.now();
   const { signal } = options;
+  let killFromOutside: () => void = () => {};
 
-  return new Promise((resolve) => {
+  const exit = new Promise<SupervisedExit>((resolve) => {
     const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
     const sizes = { stdout: 0, stderr: 0 };
     // A UTF-8 character can be split between two reads; each decoder holds
@@ -77,6 +91,8 @@ export function supervise(child: ChildProcess, options: SuperviseOptions): Promi
     };
 
     const onAbort = (): void => killFor("stop");
+
+    killFromOutside = () => killFor("kill");
     const timer = setTimeout(() => killFor("time"), options.timeoutMs);
 
     const forward = (stream: OutputStream, text: string): void => {
@@ -152,13 +168,30 @@ export function supervise(child: ChildProcess, options: SuperviseOptions): Promi
     // we are still writing. Without this handler that EPIPE is an unhandled
     // 'error' event and takes the whole server down.
     child.stdin?.on("error", () => {});
-
-    if (options.stdin) {
-      child.stdin?.write(options.stdin);
-    }
-
-    child.stdin?.end();
   });
+
+  return { exit, kill: () => killFromOutside() };
+}
+
+/** `exec` on top of `start`: the whole input at once, then end of input. */
+export function execStarted(started: StartedProcess, stdin: string | undefined): Promise<ExecResult> {
+  if (stdin) started.stdin.write(stdin);
+
+  started.stdin.end();
+  return started.result;
+}
+
+/** A started step that has already ended, or never began, with this result. */
+export function finishedProcess(result: ExecResult): StartedProcess {
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+
+  // Whatever is written goes nowhere, and there is no output.
+  stdin.on("error", () => {});
+  stdin.resume();
+  stdout.end();
+
+  return { stdin, stdout, result: Promise.resolve(result), kill: () => {} };
 }
 
 /**

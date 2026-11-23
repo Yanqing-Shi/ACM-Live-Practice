@@ -1279,6 +1279,43 @@ select {
   overflow-wrap: anywhere;
 }
 
+/* An interactive test's conversation: who wrote each line, then the line. */
+.transcript {
+  margin: 0;
+  padding: 6px 8px;
+  max-height: 320px;
+  overflow: auto;
+  list-style: none;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  column-gap: 10px;
+  row-gap: 1px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 12px/1.45 var(--mono);
+}
+
+.transcript-line {
+  display: contents;
+}
+
+.transcript-who {
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+}
+
+.transcript-text {
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.transcript-line.from-interactor .transcript-text {
+  color: var(--accent);
+}
+
 /* --- contest clock --------------------------------------------------------- */
 
 .clock {

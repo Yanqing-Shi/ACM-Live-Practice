@@ -768,6 +768,6 @@ describe("capability handshake", () => {
   });
 
   test("announces the features it understands", () => {
-    expect(CLIENT_CAPABILITIES).toEqual(["tests", "stop", "stress", "live_output"]);
+    expect(CLIENT_CAPABILITIES).toEqual(["tests", "stop", "stress", "live_output", "interactive"]);
   });
 });

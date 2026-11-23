@@ -27,7 +27,7 @@ import type { BuiltProgram } from "./sandbox/build";
 import type { ExecResult } from "./sandbox/executor";
 import type { SupportedLanguage } from "./sandbox/languages";
 import type { StepLimits } from "./sandbox/limits";
-import { compareOutputs, describeDifference } from "./sampleTests";
+import { compareOutputs, describeDifference, findProgramNextTo } from "./sampleTests";
 import type {
   FileItem,
   Room,
@@ -55,9 +55,6 @@ const PROGRESS_INTERVAL_MS = 250;
 /** Each block of input or output in the text summary. */
 const SUMMARY_BLOCK = 2000;
 const MAX_DETAIL = 1000;
-
-/** Extensions tried for `gen.*` and `brute.*`, in this order. */
-const PROGRAM_EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
 
 /** The failing case is saved under these names, next to the solution. */
 export const STRESS_FILE_NAMES = { input: "stress.in", answer: "stress.ans", output: "stress.out" };
@@ -114,12 +111,7 @@ export function findStressProgram(
   solutionPath: string,
   name: "gen" | "brute"
 ): string | undefined {
-  const paths = new Set(files.map((file) => file.path));
-  const dir = folderOf(solutionPath);
-
-  return PROGRAM_EXTENSIONS.map((extension) => inFolder(dir, `${name}.${extension}`)).find((candidate) =>
-    paths.has(candidate)
-  );
+  return findProgramNextTo(files, solutionPath, name);
 }
 
 function withTime(base: StepLimits, cpuMs: number, outputBytes = base.outputBytes): StepLimits {

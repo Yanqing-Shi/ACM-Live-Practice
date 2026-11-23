@@ -5,6 +5,7 @@ import path from "path";
 import test from "node:test";
 import { createDefaultRoom } from "../roomActions";
 import { runCodeInRoom } from "../runner";
+import { prepareTestRun } from "../runTests";
 import { prepareStressRun } from "../stressTest";
 import type { FileItem, Room, RunResultMessage } from "../types";
 import type { Executor } from "./executor";
@@ -242,6 +243,98 @@ test("sandbox: stress test iterations per second (benchmark)", options, async (t
       ).toFixed(1)} per second)`
     );
   }
+});
+
+test("sandbox: an interactive pair talks across two jails; a missing flush and Stop are reported", options, async () => {
+  assert.ok(executor);
+
+  // The interactor reads the secret from /box/<test>.in inside its own jail.
+  const interactor = {
+    path: "G/interactor.cpp",
+    content: `#include <cstdio>
+int main(int argc, char **argv) {
+  FILE *in = fopen(argv[1], "r");
+  int secret = 500;
+  if (in && fscanf(in, "%d", &secret) != 1) secret = 500;
+  for (int turn = 0; turn < 20; turn++) {
+    int guess;
+    if (scanf("%d", &guess) != 1) { fprintf(stderr, "no guess\\n"); return 1; }
+    if (guess == secret) { puts("correct"); fflush(stdout); return 0; }
+    puts(guess < secret ? "higher" : "lower");
+    fflush(stdout);
+  }
+  fprintf(stderr, "too many guesses\\n");
+  return 1;
+}
+`,
+  };
+  const solution = (flush: boolean) => ({
+    path: "G/sol.py",
+    content: `import sys
+low, high = 1, 1000
+while True:
+    guess = (low + high) // 2
+    print(guess${flush ? ", flush=True" : ""})
+    reply = sys.stdin.readline().strip()
+    if reply == "correct":
+        break
+    if reply == "higher":
+        low = guess + 1
+    else:
+        high = guess - 1
+`,
+  });
+  const files = (flush: boolean): FileItem[] => [
+    solution(flush),
+    interactor,
+    { path: "G/1.in", content: "37\n" },
+    { path: "G/2.in", content: "999\n" },
+  ];
+
+  const good = room(files(true), "G/sol.py");
+  const prepared = prepareTestRun(good, "tester", { executor, limits, queue }, "G/sol.py", { interactive: true });
+
+  assert.ok(prepared.ok, prepared.ok ? "" : prepared.reason);
+
+  const result = await prepared.start();
+
+  assert.deepEqual(
+    good.testRun?.cases.map((testCase) => testCase.verdict),
+    ["accepted", "accepted"],
+    result.output
+  );
+  assert.deepEqual(good.testRun?.cases[0].transcript?.slice(-1), [{ from: "interactor", text: "correct" }]);
+
+  // Without flush, both jails wait until the solution's timer ends it.
+  const stuck = room(files(false), "G/sol.py");
+  const stuckRun = prepareTestRun(stuck, "tester", { executor, limits, queue }, "G/sol.py", { interactive: true });
+
+  assert.ok(stuckRun.ok);
+  await stuckRun.start();
+  assert.equal(stuck.testRun?.cases[0].verdict, "time_limit");
+  assert.match(stuck.testRun?.cases[0].message || "", /missing flush/);
+
+  // Stop half a second in ends both jails at once and leaves no cgroup.
+  const stopped = room(files(false), "G/sol.py");
+  const stoppedRun = prepareTestRun(stopped, "tester", { executor, limits, queue }, "G/sol.py", { interactive: true });
+  const stop = new AbortController();
+
+  assert.ok(stoppedRun.ok);
+  setTimeout(() => stop.abort({ stoppedBy: "tester" }), 500);
+
+  const startedAt = Date.now();
+  const stoppedResult = await stoppedRun.start({ signal: stop.signal });
+
+  assert.equal(stoppedResult.stopped, true, stoppedResult.output);
+  assert.ok(Date.now() - startedAt < 2000, `stopped after ${Date.now() - startedAt} ms`);
+
+  const cgroupRoot = process.env.RUNNER_CGROUP_ROOT || "/sys/fs/cgroup/svc/runs";
+
+  assert.deepEqual(
+    fs.readdirSync(cgroupRoot).filter((name) => name.startsWith("run-")),
+    [],
+    "per-run cgroups are removed"
+  );
 });
 
 test("sandbox: memory above the limit is a memory-limit verdict", options, async () => {

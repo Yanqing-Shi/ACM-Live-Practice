@@ -384,7 +384,7 @@ export function registerRoomWebSocket(
       userName,
       sessionToken: claim.sessionToken,
       caps: [...SERVER_CAPABILITIES],
-      ...(caps.has("run_config") ? { runOptions: runOptionsFor() } : {}),
+      ...(caps.has("run_config") ? { runOptions: runOptionsFor(runner) } : {}),
     });
 
     log(`[JOIN] ${userName} joined room ${roomId} (${describeClient(data.client)})`);
@@ -665,7 +665,7 @@ export function registerRoomWebSocket(
     },
 
     update_run_config(context, data) {
-      const result = updateRunConfig(context.room, data.config, runOptionsFor());
+      const result = updateRunConfig(context.room, data.config, runOptionsFor(runner));
 
       if (finishAction(context, result, "Could not change the run settings")) {
         appendAuditEvent(context.room, {

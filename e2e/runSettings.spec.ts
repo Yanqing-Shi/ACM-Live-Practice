@@ -46,14 +46,14 @@ test("the controller switches the room to C++20, and code that needs it runs for
   ]);
 
   for (const page of [alice, bob]) {
-    await expect(page.getByTestId("run-settings-summary")).toHaveText("C++17");
+    await expect(page.getByTestId("run-settings-summary")).toHaveText("C++17 · release");
   }
 
   await run.click();
 
   for (const page of [alice, bob]) {
     await expect(page.getByTestId("run-output")).toContainText("[Compile failed]", { timeout: 30_000 });
-    await expect(page.getByTestId("run-output")).toContainText("[C++17]");
+    await expect(page.getByTestId("run-output")).toContainText("[C++17, release]");
   }
 
   // Everyone can look; only the member with control can change them.
@@ -72,13 +72,13 @@ test("the controller switches the room to C++20, and code that needs it runs for
 
   // Bob's open settings follow the change.
   await expect(bob.getByRole("radio", { name: "C++20" })).toHaveAttribute("aria-checked", "true");
-  await expect(bob.getByTestId("run-settings-summary")).toHaveText("C++20");
+  await expect(bob.getByTestId("run-settings-summary")).toHaveText("C++20 · release");
 
   await expect(run).toBeEnabled();
   await run.click();
 
   for (const page of [alice, bob]) {
     await expect(page.getByTestId("run-output")).toContainText("answer=421", { timeout: 30_000 });
-    await expect(page.getByTestId("run-output")).toContainText("[C++20]");
+    await expect(page.getByTestId("run-output")).toContainText("[C++20, release]");
   }
 });

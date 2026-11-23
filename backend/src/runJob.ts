@@ -48,6 +48,8 @@ export type RunnerDeps = {
    * process-wide cache; `null` compiles every time.
    */
   buildCache?: BuildCache | null;
+  /** Optional parts of the toolchain, for tests; looked for on this machine when omitted. */
+  features?: { debugBuild?: boolean };
 };
 
 /** `RunnerDeps` with every default filled in. */
@@ -365,7 +367,7 @@ export async function runJob<T>(
           env: program.run.env,
           cwd: top ? view.ws : join(view.ws, ...dir.split("/")),
           stdin,
-          limits: limits.run,
+          limits: program.limits,
           workspaceDir,
           buildDir: program.buildDir,
           logDir,

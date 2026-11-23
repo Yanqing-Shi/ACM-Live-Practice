@@ -114,6 +114,31 @@ export function RunSettings({
               onChoose={(cppStandard) => change({ cppStandard })}
             />
           ) : null}
+
+          {/* Shown without the sanitizers only to let a room that came with debug go back. */}
+          {options.debugBuild || config.buildMode === "debug" ? (
+            <Choice
+              label="C and C++ build"
+              value={config.buildMode}
+              choices={
+                options.debugBuild
+                  ? [
+                      ["release", "Release"],
+                      ["debug", "Debug"],
+                    ]
+                  : [["release", "Release"]]
+              }
+              disabled={!canChange}
+              onChoose={(buildMode) => change({ buildMode })}
+            />
+          ) : null}
+          {config.buildMode === "debug" ? (
+            <p className="field-hint">
+              Debug builds stop at an out-of-bounds access, a signed overflow or a bad
+              iterator and show where. They run slower, so they get three times the time and
+              more memory.
+            </p>
+          ) : null}
         </div>
       ) : null}
     </div>

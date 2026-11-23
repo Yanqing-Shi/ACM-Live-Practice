@@ -840,6 +840,7 @@ async function pickRunSetting(
     items.push({
       label: choice.current ? `$(check) ${choice.label}` : choice.label,
       description: choice.current ? "current" : undefined,
+      detail: choice.detail,
       change: choice.change,
     });
   }

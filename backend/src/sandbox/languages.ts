@@ -1,14 +1,52 @@
 import fs from "fs";
 import path from "path";
-import type { CppStandard, RunConfig } from "../protocol";
+import type { BuildMode, CppStandard, RunConfig } from "../protocol";
 
 export type SupportedLanguage = "cpp" | "c" | "python" | "java" | "kotlin";
 
 /** The C++ standards a room can choose, oldest first. GCC 11 and newer know them all. */
 export const CPP_STANDARDS: readonly CppStandard[] = ["17", "20", "23"];
 
+export const BUILD_MODES: readonly BuildMode[] = ["release", "debug"];
+
 /** What a room's run settings are until someone changes them: how runs worked before there were any. */
-export const DEFAULT_RUN_CONFIG: Readonly<RunConfig> = Object.freeze({ cppStandard: "17" });
+export const DEFAULT_RUN_CONFIG: Readonly<RunConfig> = Object.freeze({
+  cppStandard: "17",
+  buildMode: "release",
+});
+
+/**
+ * What a debug build compiles with instead of `-O2`: line numbers, light
+ * optimisation that keeps them accurate, and the sanitizers. The first
+ * error ends the program (`-fno-sanitize-recover`), so it is a runtime error
+ * with the report on stderr instead of a run that carries on.
+ */
+const SANITIZER_FLAGS = ["-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"];
+
+/**
+ * How a debug build's sanitizers behave. LeakSanitizer is off: it needs
+ * ptrace, which the sandbox's seccomp policy denies, and a contest program
+ * may end without freeing its memory. UBSan also prints where it stopped.
+ */
+const SANITIZER_ENV: Readonly<Record<string, string>> = {
+  ASAN_OPTIONS: "detect_leaks=0",
+  UBSAN_OPTIONS: "print_stacktrace=1",
+};
+
+function buildModeFlags(mode: BuildMode, language: "c" | "cpp"): string[] {
+  if (mode === "release") return ["-O2"];
+
+  // libstdc++'s checked mode reports a bad index or iterator by name.
+  return language === "cpp" ? [...SANITIZER_FLAGS, "-D_GLIBCXX_DEBUG"] : SANITIZER_FLAGS;
+}
+
+/** Whether programs in this language are built with the sanitizers under these settings. */
+export function usesSanitizers(
+  language: SupportedLanguage,
+  config: RunConfig = DEFAULT_RUN_CONFIG
+): boolean {
+  return (language === "c" || language === "cpp") && config.buildMode === "debug";
+}
 
 export function getLanguageFromPath(
   filePath: string
@@ -65,8 +103,8 @@ export type CppProfile = {
  */
 export function cppProfile(config: RunConfig = DEFAULT_RUN_CONFIG): CppProfile {
   return {
-    name: `cpp${config.cppStandard}-release`,
-    flags: [`-std=c++${config.cppStandard}`, "-O2", "-Wall"],
+    name: `cpp${config.cppStandard}-${config.buildMode}`,
+    flags: [`-std=c++${config.cppStandard}`, ...buildModeFlags(config.buildMode, "cpp"), "-Wall"],
   };
 }
 
@@ -75,7 +113,9 @@ export const CPP_PROFILE: CppProfile = cppProfile();
 
 /** Every C++ profile a room can choose, the default first. */
 export function allCppProfiles(): CppProfile[] {
-  return CPP_STANDARDS.map((cppStandard) => cppProfile({ ...DEFAULT_RUN_CONFIG, cppStandard }));
+  return BUILD_MODES.flatMap((buildMode) =>
+    CPP_STANDARDS.map((cppStandard) => cppProfile({ ...DEFAULT_RUN_CONFIG, cppStandard, buildMode }))
+  );
 }
 
 const LANGUAGE_NAMES: Record<SupportedLanguage, string> = {
@@ -88,13 +128,16 @@ const LANGUAGE_NAMES: Record<SupportedLanguage, string> = {
 
 /**
  * How the output names what a program ran as: the language and the run
- * settings that apply to it, such as "C++20".
+ * settings that apply to it, such as "C++20, debug".
  */
 export function describeProfile(
   language: SupportedLanguage,
   config: RunConfig = DEFAULT_RUN_CONFIG
 ): string {
-  return language === "cpp" ? `C++${config.cppStandard}` : LANGUAGE_NAMES[language];
+  if (language === "cpp") return `C++${config.cppStandard}, ${config.buildMode}`;
+  if (language === "c") return `C, ${config.buildMode}`;
+
+  return LANGUAGE_NAMES[language];
 }
 
 /** Where the image keeps precompiled headers: under /usr, which the jail mounts. */
@@ -191,7 +234,7 @@ export function compileCommand(context: LanguageContext): Command | null {
       argv: [
         tool(context, "gcc"),
         sourcePath,
-        "-O2",
+        ...buildModeFlags((context.config ?? DEFAULT_RUN_CONFIG).buildMode, "c"),
         "-Wall",
         "-o",
         programPath(context),
@@ -263,5 +306,7 @@ export function runCommand(
     };
   }
 
-  return { argv: [programPath(context)] };
+  return usesSanitizers(language, context.config)
+    ? { argv: [programPath(context)], env: { ...SANITIZER_ENV } }
+    : { argv: [programPath(context)] };
 }

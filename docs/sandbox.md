@@ -41,7 +41,17 @@ The image precompiles `bits/stdc++.h` once, while it is built (`node dist/sandbo
 
 - GCC uses a precompiled header only if it was built with exactly the flags of the compile, and silently ignores it otherwise. Both therefore take the flags from one place, `cppProfile()` in `languages.ts`. It gives each combination of run settings a profile name (`cpp17-release`, `cpp20-release`, `cpp23-release`), which is also the header's folder: `/usr/local/lib/icpc-pch/cpp17-release/bits/stdc++.h.gch` (about 115 MB), next to a copy of the header itself.
 - When the profile's file exists, C++ compiles add `-I /usr/local/lib/icpc-pch/<profile> -Winvalid-pch`; the second flag makes GCC say why when it cannot use the header. The jail sees the folder through its read-only `/usr` mount.
-- The image precompiles the default settings only (C++17), to keep it small. A room that chooses another C++ standard compiles without a precompiled header, so its first compile of `bits/stdc++.h` is slower; the compile cache works as usual. To precompile more, name their profiles on the Dockerfile's line, about 100 MB each: `RUN node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch cpp17-release cpp20-release`.
+- The image precompiles the default settings only (C++17), to keep it small. A room that chooses another C++ standard, or a debug build, compiles without a precompiled header, so its first compile of `bits/stdc++.h` is slower; the compile cache works as usual. To precompile more, name their profiles on the Dockerfile's line, about 100 MB each: `RUN node dist/sandbox/buildPch.js /usr/local/lib/icpc-pch cpp17-release cpp20-release`.
+
+### Debug builds
+
+A room can switch C and C++ to a debug build (run settings, `buildMode: "debug"`):
+
+- Compiled with `-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all`, and for C++ also `-D_GLIBCXX_DEBUG`. The first sanitizer error ends the program, so it is a runtime error whose report (with file and line) is on stderr.
+- Run with `ASAN_OPTIONS=detect_leaks=0` and `UBSAN_OPTIONS=print_stacktrace=1`. LeakSanitizer is off because it needs `ptrace`, which the seccomp policy denies.
+- Sanitizers multiply time and memory, so a debug run gets three times the CPU time (at most 10 seconds) and its own memory limit, `RUN_DEBUG_MEMORY_LIMIT_MB` (768 MB by default). That limit is never above the container's memory limit (read from `/sys/fs/cgroup/memory.max`) divided by `RUN_MAX_CONCURRENT`, nor below `RUN_MEMORY_LIMIT_MB`. With the default `mem_limit` of 3 GB in `deploy/compose.yaml` and two runs at once, 768 MB fits.
+- The run step keeps `--rlimit_as inf`: AddressSanitizer reserves terabytes of address space it never touches. Real memory is still capped by the cgroup.
+- The server offers debug builds only when `g++ -print-file-name=libasan.so` (and `libubsan.so`) finds the runtime libraries; Debian's `build-essential` installs them. A room set to debug on a server without them is asked to choose Release.
 - `ICPC_PCH_DIR` moves it, for example to a folder built with the same script on a development machine. With the sandbox it must stay under `/usr`, the only host folder the jail mounts.
 
 ## What is and is not verified
@@ -58,6 +68,7 @@ Verified against nsjail's source: every command-line flag and configuration fiel
 4. `g++`, CPython and the JVM run under the seccomp policy and the mount list, and the JVM fits in 64 processes.
 5. The Kafel policy file parses.
 6. The image builds the precompiled header, and compiles inside the jail use it.
+7. Debug builds run under the jail: AddressSanitizer maps its shadow memory with the address-space limit off and the seccomp policy in place. Older sanitizer runtimes (before GCC 14) can fail at start on hosts whose kernel uses more address-space randomisation (`vm.mmap_rnd_bits` of 32, as on recent Ubuntu); the host fix is `sysctl vm.mmap_rnd_bits=28`.
 
 ## Checklist for a new host
 
@@ -84,6 +95,8 @@ The suite runs real hostile programs and must pass completely:
 | The same program run twice | The second run reuses the build, which is still read-only |
 | A C++ compile with `-H` | Lists `! /usr/local/lib/icpc-pch/cpp17-release/bits/stdc++.h.gch`: the precompiled header was used |
 | C++20 and C++23 programs in rooms set to those standards | Compile and run |
+| Debug build: a heap overflow, a signed overflow | Runtime error, with the sanitizer's report on stderr |
+| Debug build: a correct program | Exits 0 |
 | `unshare(CLONE_NEWUSER)` | Refused; `NoNewPrivs: 1`, `Seccomp: 2`, no capabilities |
 | `#include "/dev/zero"` | Compile error |
 | 200 KB of input the program never reads | Normal result |

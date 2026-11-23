@@ -774,13 +774,14 @@ test("without tests, only the sender is told why, and nothing changes", async ()
   });
 });
 
-/** `summingRunner`, also noting every request its executor gets. */
-function recordingRunner(seen: ExecRequest[]): RunnerDeps {
+/** `summingRunner` on a server with the given toolchain, also noting every request its executor gets. */
+function recordingRunner(seen: ExecRequest[], features: RunnerDeps["features"] = {}): RunnerDeps {
   const runner = summingRunner();
   const executor = runner.executor as Executor;
 
   return {
     ...runner,
+    features,
     executor: {
       ...executor,
       exec: (req) => {
@@ -795,7 +796,10 @@ const sessionOf = (client: TestClient) =>
   client.messages.find((message): message is SessionMessage => message.type === "session");
 
 test("only the controller changes the run settings, and only to values the server offers", async () => {
-  await withServer({ runner: summingRunner() }, async ({ createRoom, join }) => {
+  // This server has no sanitizer runtime, so it has no debug builds.
+  const runner = recordingRunner([], { debugBuild: false });
+
+  await withServer({ runner }, async ({ createRoom, join }) => {
     const roomId = await createRoom();
     const alice = await join(roomId, "Alice", undefined, ["run_config"]);
     const bob = await join(roomId, "Bob", undefined, ["run_config"]);
@@ -805,9 +809,12 @@ test("only the controller changes the run settings, and only to values the serve
 
     // What may be chosen goes to the clients that understand it; the room's
     // settings are in everyone's room state.
-    assert.deepEqual(sessionOf(alice.client)?.runOptions, { cppStandards: ["17", "20", "23"] });
+    assert.deepEqual(sessionOf(alice.client)?.runOptions, {
+      cppStandards: ["17", "20", "23"],
+      debugBuild: false,
+    });
     assert.equal(sessionOf(carol.client)?.runOptions, undefined);
-    assert.deepEqual(carol.state.runConfig, { cppStandard: "17" });
+    assert.deepEqual(carol.state.runConfig, { cppStandard: "17", buildMode: "release" });
 
     bob.client.send({ type: "update_run_config", config: { cppStandard: "20" } });
 
@@ -822,6 +829,12 @@ test("only the controller changes the run settings, and only to values the serve
 
     assert.equal(invalid.code, "action_failed");
     assert.equal(invalid.message, "The C++ standard can be C++17, C++20 or C++23.");
+
+    alice.client.send({ type: "update_run_config", config: { buildMode: "debug" } });
+    assert.equal(
+      (await alice.client.error()).message,
+      "Debug builds are not available on this server: the sanitizer runtime is not installed."
+    );
 
     alice.client.send({ type: "update_run_config", config: "20" });
     assert.equal((await alice.client.error()).code, "invalid_message");
@@ -839,15 +852,20 @@ test("only the controller changes the run settings, and only to values the serve
 test("a run from a client that predates run settings uses the room's settings", async () => {
   const seen: ExecRequest[] = [];
 
-  await withServer({ runner: recordingRunner(seen) }, async ({ createRoom, join }) => {
+  await withServer({ runner: recordingRunner(seen, { debugBuild: true }) }, async ({ createRoom, join }) => {
     const roomId = await createRoom();
     const nina = await join(roomId, "Nina", undefined, ["run_config"]);
     const olga = await join(roomId, "Olga");
 
+    assert.equal(sessionOf(nina.client)?.runOptions?.debugBuild, true);
+
     nina.client.send({ type: "create_file", path: "main.cpp", content: "int main() {}\n" });
-    nina.client.send({ type: "update_run_config", config: { cppStandard: "23" } });
+    nina.client.send({ type: "update_run_config", config: { cppStandard: "23", buildMode: "debug" } });
     await olga.client.state(
-      (state) => state.files.length === 1 && state.runConfig?.cppStandard === "23"
+      (state) =>
+        state.files.length === 1 &&
+        state.runConfig?.cppStandard === "23" &&
+        state.runConfig.buildMode === "debug"
     );
 
     olga.client.send({ type: "request_control" });
@@ -860,17 +878,20 @@ test("a run from a client that predates run settings uses the room's settings", 
     const result = await olga.client.next<RunResultMessage>(isFinalResult, "run_result");
 
     assert.equal(result.status, "ok", result.output);
-    assert.equal(result.profile, "C++23");
-    assert.match(result.output, /\n\[C\+\+23\]\n/);
-    assert.equal(
-      seen.some((req) => req.step === "compile" && req.argv.includes("-std=c++23")),
-      true,
-      JSON.stringify(seen.map((req) => req.argv))
-    );
+    assert.equal(result.profile, "C++23, debug");
+    assert.match(result.output, /\n\[C\+\+23, debug\]\n/);
+
+    const compile = seen.find((req) => req.step === "compile");
+    const execution = seen.find((req) => req.step === "run");
+
+    assert.equal(compile?.argv.includes("-std=c++23"), true, JSON.stringify(compile?.argv));
+    assert.equal(compile?.argv.includes("-fsanitize=address,undefined"), true);
+    assert.equal(execution?.env?.ASAN_OPTIONS, "detect_leaks=0");
+    assert.equal(execution?.limits.cpuMs, 9000, "a debug run gets three times the time");
 
     const after = await nina.client.state((state) => state.runHistory.length === 1);
 
-    assert.equal(after.runHistory[0].profile, "C++23");
+    assert.equal(after.runHistory[0].profile, "C++23, debug");
   });
 });
 

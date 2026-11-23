@@ -328,13 +328,13 @@ test("sandbox: C++20 and C++23 code compiles when the room chooses those standar
     "main.cpp"
   );
 
-  cpp20.runConfig = { cppStandard: "20" };
+  cpp20.runConfig.cppStandard = "20";
 
   const twenty = await run(cpp20);
 
   assert.equal(twenty.status, "ok", twenty.output);
   assert.equal(twenty.stdout.trim(), "42 1");
-  assert.equal(twenty.profile, "C++20");
+  assert.equal(twenty.profile, "C++20, release");
 
   const cpp23 = room(
     [
@@ -347,12 +347,60 @@ test("sandbox: C++20 and C++23 code compiles when the room chooses those standar
     "main.cpp"
   );
 
-  cpp23.runConfig = { cppStandard: "23" };
+  cpp23.runConfig.cppStandard = "23";
 
   const twentyThree = await run(cpp23);
 
   assert.equal(twentyThree.status, "ok", twentyThree.output);
   assert.equal(twentyThree.stdout.trim(), "10");
+});
+
+/** A C++ program built in debug mode, with the sanitizers. */
+function debugRoom(body: string, consoleInput: string): Room {
+  const target = room(
+    [{ path: "main.cpp", content: `#include <bits/stdc++.h>\nint main() {\n${body}\n}\n` }],
+    "main.cpp",
+    consoleInput
+  );
+
+  target.runConfig.buildMode = "debug";
+  return target;
+}
+
+test("sandbox: a debug build stops a heap overflow with a sanitizer report", options, async () => {
+  // The index comes from the input, so the compiler cannot see the overflow.
+  const result = await run(
+    debugRoom(
+      "  int n; std::cin >> n;\n  int *p = (int *)malloc(n * sizeof(int));\n  volatile int i = n;\n  p[i] = 1;\n  std::printf(\"%d\\n\", p[0]);\n  free(p);",
+      "4\n"
+    )
+  );
+
+  assert.equal(result.status, "runtime_error", result.output);
+  assert.equal(result.profile, "C++17, debug");
+  assert.match(result.stderr, /AddressSanitizer|runtime error/, result.output);
+});
+
+test("sandbox: a debug build stops a signed overflow with a sanitizer report", options, async () => {
+  const result = await run(
+    debugRoom("  int x; std::cin >> x;\n  int y = x + 1;\n  std::printf(\"%d\\n\", y);", "2147483647\n")
+  );
+
+  assert.equal(result.status, "runtime_error", result.output);
+  assert.match(result.stderr, /runtime error: signed integer overflow/, result.output);
+});
+
+test("sandbox: a clean program built in debug mode exits normally", options, async () => {
+  const result = await run(
+    debugRoom(
+      "  std::vector<long long> v(1000);\n  std::iota(v.begin(), v.end(), 1);\n  long long n; std::cin >> n;\n  std::cout << std::accumulate(v.begin(), v.begin() + n, 0LL) << '\\n';",
+      "1000\n"
+    )
+  );
+
+  assert.equal(result.status, "ok", result.output);
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.stdout.trim(), "500500");
 });
 
 test("sandbox: namespace and tracing syscalls are refused", options, async () => {

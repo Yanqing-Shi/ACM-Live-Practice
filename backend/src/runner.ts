@@ -1,4 +1,5 @@
 import path from "path";
+import { checkRunConfig, runOptionsFor } from "./runConfig";
 import {
   appendRunRecord,
   languageFor,
@@ -119,6 +120,8 @@ export async function runCodeInRoom(
   const config = { ...room.runConfig };
   const profile = describeProfile(language, config);
 
+  checkRunConfig(language, config, runOptionsFor(deps));
+
   const outcome = await runJob(runner, { room, userName, files, config, onProgress }, async (job) => {
     // Known once the build step is done; absent for languages without a compile.
     let compileCached: boolean | undefined;
@@ -210,7 +213,8 @@ export async function runCodeInRoom(
     }
 
     const sync = job.syncBack();
-    let output = verdictHeader(runResult, userName, limits);
+    // A debug build ran with its own, higher limits.
+    let output = verdictHeader(runResult, userName, { ...limits, run: program.limits });
 
     output +=
       stdinMode === "console" ? `[Input mode: Console]\n` : `[Input mode: File input.in]\n`;

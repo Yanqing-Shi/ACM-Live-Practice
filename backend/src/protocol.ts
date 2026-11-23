@@ -55,6 +55,14 @@ export type ClientDescription = {
 export type CppStandard = "17" | "20" | "23";
 
 /**
+ * "release" compiles C and C++ with `-O2`. "debug" compiles with `-O1 -g`,
+ * AddressSanitizer and UndefinedBehaviorSanitizer (and, for C++, the checked
+ * standard library), so an out-of-bounds access or a signed overflow stops
+ * the program with a report; such runs get more time and memory.
+ */
+export type BuildMode = "release" | "debug";
+
+/**
  * How the room's code is built and run. Every run and test run uses the
  * room's settings, whichever client asked for it. The defaults are what a
  * server without run settings does. A setting added later may be missing
@@ -63,12 +71,16 @@ export type CppStandard = "17" | "20" | "23";
 export type RunConfig = {
   /** The `-std=c++NN` of C++ compiles. Default "17". */
   cppStandard: CppStandard;
+  /** For C and C++. Default "release". */
+  buildMode: BuildMode;
 };
 
 /** The run settings this server lets a room choose. */
 export type RunOptions = {
   /** The C++ standards its compiler is used with, oldest first. */
   cppStandards: CppStandard[];
+  /** Whether "debug" builds work here (the sanitizer runtime is installed). Absent: no. */
+  debugBuild?: boolean;
 };
 
 // ---------------------------------------------------------------------------
@@ -274,7 +286,7 @@ export type RunRecord = {
   summary?: string;
   /**
    * The language and run settings the program was built and run with, as
-   * the output shows them, such as "C++20". Absent from older servers.
+   * the output shows them, such as "C++20, debug". Absent from older servers.
    */
   profile?: string;
 };

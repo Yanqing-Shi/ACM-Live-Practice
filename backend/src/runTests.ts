@@ -3,6 +3,7 @@
 // clients with capability "tests"; everyone gets the room's `testRun` and a
 // readable summary in a final `run_result`.
 import path from "path";
+import { checkRunConfig, runOptionsFor } from "./runConfig";
 import { compileFailureOutput, profileLine, seconds, syncNotes } from "./runner";
 import {
   appendRunRecord,
@@ -294,6 +295,9 @@ export function prepareTestRun(
   const files = snapshotFiles(room);
   const config = { ...room.runConfig };
   const profile = describeProfile(language, config);
+
+  checkRunConfig(language, config, runOptionsFor(deps));
+
   const { tests, found } = findSampleTests(files, solutionPath);
   const solutionDir = path.posix.dirname(solutionPath);
 
@@ -488,7 +492,8 @@ export function prepareTestRun(
                 input: contents.get(firstFailure.inputPath) ?? "",
                 answer: firstFailure.answerPath ? contents.get(firstFailure.answerPath) : undefined,
               },
-              limits,
+              // A debug build ran with its own, higher limits.
+              limits: { ...limits, run: program.limits },
             }) + syncNotes(compileCached, sync.incomplete);
           const failed = executed.find((testCase) => !COMPLETED.has(testCase.verdict));
           const most = (pick: (testCase: TestCaseResult) => number | undefined) => {

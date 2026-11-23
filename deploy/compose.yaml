@@ -31,6 +31,8 @@ services:
       RUN_MAX_CONCURRENT: ${RUN_MAX_CONCURRENT:-2}
       RUN_TIME_LIMIT_MS: ${RUN_TIME_LIMIT_MS:-3000}
       RUN_MEMORY_LIMIT_MB: ${RUN_MEMORY_LIMIT_MB:-256}
+      # Debug builds (sanitizers); capped so concurrent runs fit in mem_limit.
+      RUN_DEBUG_MEMORY_LIMIT_MB: ${RUN_DEBUG_MEMORY_LIMIT_MB:-768}
     # Per-run scratch space. `exec` matters: compiled programs run from here
     # and Docker mounts tmpfs noexec by default.
     tmpfs:

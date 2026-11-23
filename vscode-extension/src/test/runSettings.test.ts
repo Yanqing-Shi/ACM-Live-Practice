@@ -13,32 +13,45 @@ import {
   runSettingsSummary,
 } from "../runSettings";
 
+const DEFAULTS = { cppStandard: "17", buildMode: "release" } as const;
+
 test("the room's settings and the server's choices are read defensively", () => {
-  assert.deepEqual(readRunConfig(undefined), { cppStandard: "17" });
-  assert.deepEqual(readRunConfig({ cppStandard: "23" }), { cppStandard: "23" });
-  assert.deepEqual(readRunConfig({ cppStandard: "11" as never }), { cppStandard: "17" });
+  assert.deepEqual(readRunConfig(undefined), DEFAULTS);
+  // From a server that has the C++ standard but not yet the build mode.
+  assert.deepEqual(readRunConfig({ cppStandard: "23" }), { ...DEFAULTS, cppStandard: "23" });
+  assert.deepEqual(readRunConfig({ cppStandard: "11" as never, buildMode: "fast" as never }), DEFAULTS);
+  assert.deepEqual(readRunConfig({ cppStandard: "20", buildMode: "debug" }), {
+    cppStandard: "20",
+    buildMode: "debug",
+  });
 
   assert.equal(readRunOptions(undefined), null);
   assert.equal(readRunOptions(["17"]), null);
-  assert.deepEqual(readRunOptions({}), { cppStandards: [] });
-  assert.deepEqual(readRunOptions({ cppStandards: ["17", 20, "20", "26"] }), { cppStandards: ["17", "20"] });
+  assert.deepEqual(readRunOptions({}), { cppStandards: [], debugBuild: false });
+  assert.deepEqual(readRunOptions({ cppStandards: ["17", 20, "20", "26"], debugBuild: true }), {
+    cppStandards: ["17", "20"],
+    debugBuild: true,
+  });
 });
 
 test("a change can be passed to the command instead of picked", () => {
   assert.deepEqual(readRunConfigChange({ cppStandard: "20" }), { cppStandard: "20" });
+  assert.deepEqual(readRunConfigChange({ buildMode: "debug", other: 1 }), { buildMode: "debug" });
   // What VS Code passes from a menu or a tree item is not a change.
-  for (const value of [undefined, "20", ["20"], {}, { cppStandard: "98" }, { label: "x" }]) {
+  for (const value of [undefined, "20", ["20"], {}, { cppStandard: "98" }, { buildMode: "fast" }, { label: "x" }]) {
     assert.equal(readRunConfigChange(value), null, JSON.stringify(value));
   }
 
-  assert.equal(hasRunConfig({ cppStandard: "20" }, { cppStandard: "20" }), true);
-  assert.equal(hasRunConfig({ cppStandard: "20" }, { cppStandard: "23" }), false);
+  assert.equal(hasRunConfig({ ...DEFAULTS, cppStandard: "20" }, { cppStandard: "20" }), true);
+  assert.equal(hasRunConfig({ ...DEFAULTS, cppStandard: "20" }, { cppStandard: "23" }), false);
+  assert.equal(hasRunConfig({ ...DEFAULTS, buildMode: "debug" }, { cppStandard: "17", buildMode: "debug" }), true);
   // A server without settings runs as the defaults.
-  assert.equal(hasRunConfig(undefined, { cppStandard: "17" }), true);
+  assert.equal(hasRunConfig(undefined, { cppStandard: "17", buildMode: "release" }), true);
 });
 
 test("the picker offers each value the server allows, marking the current one", () => {
-  const choices = runSettingChoices({ cppStandard: "20" }, { cppStandards: ["17", "20", "23"] });
+  const all = { cppStandards: ["17", "20", "23"] as Array<"17" | "20" | "23">, debugBuild: true };
+  const choices = runSettingChoices({ cppStandard: "20", buildMode: "debug" }, all);
 
   assert.deepEqual(
     choices.map((choice) => [choice.group, choice.label, choice.current, choice.change]),
@@ -46,9 +59,26 @@ test("the picker offers each value the server allows, marking the current one", 
       ["C++ standard", "C++17", false, { cppStandard: "17" }],
       ["C++ standard", "C++20", true, { cppStandard: "20" }],
       ["C++ standard", "C++23", false, { cppStandard: "23" }],
+      ["C and C++ build", "Release", false, { buildMode: "release" }],
+      ["C and C++ build", "Debug", true, { buildMode: "debug" }],
     ]
   );
-  assert.equal(runSettingsSummary({ cppStandard: "20" }), "C++20");
+  assert.equal(runSettingsSummary({ cppStandard: "20", buildMode: "debug" }), "C++20 · debug");
+
+  // Without the sanitizers there is no debug build to choose...
+  const without = { ...all, debugBuild: false };
+
+  assert.deepEqual(
+    runSettingChoices(DEFAULTS, without).map((choice) => choice.label),
+    ["C++17", "C++20", "C++23"]
+  );
+  // ...but a room that came with one can go back to Release.
+  assert.deepEqual(
+    runSettingChoices({ ...DEFAULTS, buildMode: "debug" }, without)
+      .filter((choice) => choice.group === "C and C++ build")
+      .map((choice) => [choice.label, choice.current]),
+    [["Release", false]]
+  );
 });
 
 // --- against the real server -------------------------------------------------------
@@ -99,9 +129,10 @@ test("the client learns the server's choices and changes the room's settings", o
     await older.connect({ serverUrl, roomId, userName: "Old" });
 
     assert.equal(alice.can("run_config"), true);
-    assert.deepEqual(alice.runOptions, { cppStandards: ["17", "20", "23"] });
+    assert.deepEqual(alice.runOptions?.cppStandards, ["17", "20", "23"]);
+    assert.equal(typeof alice.runOptions?.debugBuild, "boolean");
     assert.equal(older.runOptions, null);
-    assert.deepEqual(alice.state?.runConfig, { cppStandard: "17" });
+    assert.deepEqual(alice.state?.runConfig, DEFAULTS);
 
     const toCpp20 = { type: "update_run_config", config: { cppStandard: "20" } } as const;
 

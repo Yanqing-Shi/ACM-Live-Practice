@@ -52,8 +52,9 @@ export function buildNsjailArgs(
     String(Math.ceil(limits.wallMs / 1000) + 1),
     "--rlimit_cpu",
     String(Math.ceil(limits.cpuMs / 1000) + 1),
-    // Memory is limited by the cgroup. An address-space limit breaks the JVM,
-    // which reserves far more virtual memory than it uses.
+    // Memory is limited by the cgroup. An address-space limit breaks the JVM
+    // and AddressSanitizer (debug builds), which reserve far more virtual
+    // memory than they use.
     "--rlimit_as",
     "inf",
     "--rlimit_fsize",

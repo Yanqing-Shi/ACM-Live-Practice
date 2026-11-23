@@ -16,11 +16,12 @@ import {
   findPrecompiledHeader,
   pchRoot,
   runCommand,
+  usesSanitizers,
   type Command,
   type LanguageContext,
   type SupportedLanguage,
 } from "./languages";
-import type { RunnerLimits } from "./limits";
+import { runStepLimits, type RunnerLimits, type StepLimits } from "./limits";
 
 export type BuildRequest = {
   executor: Executor;
@@ -45,6 +46,8 @@ export type BuiltProgram = {
   buildDir: string;
   /** How to run the program, with paths as it sees them in this job's workspace. */
   run: Command;
+  /** What each run of it may use: a debug build gets more (see `runStepLimits`). */
+  limits: StepLimits;
   /** "cached" when a kept build was reused; "none" when the language has no compile step. */
   compile: "compiled" | "cached" | "none";
   /** Call once the program is no longer run: its directory is deleted unless the cache keeps it. */
@@ -313,6 +316,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
   const { executor, language, cache } = request;
   const dirs = (buildDir: string) => ({ workspaceDir: request.workspaceDir, buildDir });
   const key = buildKey(request);
+  const limits = runStepLimits(request.limits, usesSanitizers(language, request.config));
 
   if (key === null) {
     // Nothing to compile, but a run still mounts a (here empty) build directory.
@@ -325,6 +329,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
       program: {
         buildDir,
         run: runCommand(languageContext(request, executor.paths(dirs(buildDir))), ""),
+        limits,
         compile: "none",
         release: () => {},
       },
@@ -341,6 +346,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
       program: {
         buildDir: kept.dir,
         run: runCommand(context, kept.build.javaClassName),
+        limits,
         compile: "cached",
         release: kept.release,
       },
@@ -388,6 +394,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
   const program: BuiltProgram = {
     buildDir,
     run: runCommand(context, javaClassName),
+    limits,
     compile: "compiled",
     release: discard,
   };

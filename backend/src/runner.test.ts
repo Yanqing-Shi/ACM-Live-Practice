@@ -4,6 +4,7 @@ import { spawnSync } from "child_process";
 import test from "node:test";
 import { runCodeInRoom } from "./runner";
 import { runTestsInRoom } from "./runTests";
+import { sanitizersAvailable } from "./sandbox/toolchain";
 import type { FileItem, Room, RunResultMessage, TestCaseResultMessage } from "./types";
 
 function commandExists(command: string): boolean {
@@ -170,7 +171,7 @@ test("the room's C++ standard reaches the real compiler: C++20 and C++23 code", 
   const before = await runRoom(room);
 
   assert.equal(before.result.status, "compile_error", before.result.output);
-  assert.match(before.result.output, /\n\[C\+\+17\]\n$/);
+  assert.match(before.result.output, /\n\[C\+\+17, release\]\n$/);
 
   room.runConfig.cppStandard = "20";
 
@@ -178,8 +179,8 @@ test("the room's C++ standard reaches the real compiler: C++20 and C++23 code", 
 
   assert.equal(twenty.result.status, "ok", twenty.result.output);
   assert.equal(twenty.result.stdout, "42 1\n");
-  assert.equal(twenty.result.profile, "C++20");
-  assert.match(twenty.result.output, /\n\[C\+\+20\]\n/);
+  assert.equal(twenty.result.profile, "C++20, release");
+  assert.match(twenty.result.output, /\n\[C\+\+20, release\]\n/);
 
   room.files = [{ path: "main.cpp", content: cpp23 }];
   room.runConfig.cppStandard = "23";
@@ -190,9 +191,53 @@ test("the room's C++ standard reaches the real compiler: C++20 and C++23 code", 
   assert.equal(twentyThree.result.stdout, "10\n");
   assert.deepEqual(
     room.runHistory.map((record) => record.profile),
-    ["C++17", "C++20", "C++23"]
+    ["C++17, release", "C++20, release", "C++23, release"]
   );
 });
+
+test(
+  "a debug build stops a real heap overflow with the sanitizer's report",
+  { skip: !commandExists("g++") || !sanitizersAvailable() },
+  async () => {
+    const overflow = [
+      "#include <cstdio>",
+      "#include <cstdlib>",
+      "#include <iostream>",
+      "int main() {",
+      "  int n; std::cin >> n;",
+      // The index comes from the input, so the compiler cannot see the overflow.
+      "  int *p = (int *)std::malloc(n * sizeof(int));",
+      "  volatile int i = n;",
+      "  p[i] = 1;",
+      '  std::printf("%d\\n", p[0]);',
+      "  std::free(p);",
+      "}",
+      "",
+    ].join("\n");
+    const clean = "#include <bits/stdc++.h>\nint main() { std::vector<int> v(10); std::iota(v.begin(), v.end(), 1); std::cout << std::accumulate(v.begin(), v.end(), 0) << '\\n'; }\n";
+    const room = createRoom([{ path: "main.cpp", content: overflow }], "main.cpp", {
+      consoleInput: "4\n",
+    });
+
+    room.runConfig.buildMode = "debug";
+
+    const caught = await runRoom(room);
+
+    assert.equal(caught.result.status, "runtime_error", caught.result.output);
+    // AddressSanitizer, or UBSan's object-size check when it sees it first.
+    assert.match(caught.result.stderr, /AddressSanitizer: heap-buffer-overflow|runtime error/);
+    assert.equal(caught.result.profile, "C++17, debug");
+    assert.match(caught.result.output, /\n\[C\+\+17, debug\]\n/);
+
+    // A correct program built the same way runs normally.
+    room.files = [{ path: "main.cpp", content: clean }];
+
+    const fine = await runRoom(room);
+
+    assert.equal(fine.result.status, "ok", fine.result.output);
+    assert.equal(fine.result.stdout, "55\n");
+  }
+);
 
 test("sample tests run a real compiled solution: one passes, one fails", { skip: !commandExists("g++") }, async () => {
   const room = createRoom(

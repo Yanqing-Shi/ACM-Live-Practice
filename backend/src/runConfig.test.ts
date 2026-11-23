@@ -3,39 +3,66 @@ import test from "node:test";
 import { checkMessagePermission } from "./permissions";
 import { buildRoomStateMessage } from "./roomBroadcast";
 import { createDefaultRoom } from "./roomActions";
-import { runOptionsFor, sanitizeRunConfig, updateRunConfig } from "./runConfig";
+import { checkRunConfig, runOptionsFor, sanitizeRunConfig, updateRunConfig } from "./runConfig";
+import { sanitizersAvailable } from "./sandbox/toolchain";
+import type { RunConfig, RunOptions } from "./types";
 import { parseClientMessage } from "./validation";
+
+const DEFAULTS: RunConfig = { cppStandard: "17", buildMode: "release" };
+/** A server with everything installed. */
+const options: RunOptions = { cppStandards: ["17", "20", "23"], debugBuild: true };
 
 test("a room starts with the defaults, which are how runs worked before there were settings", () => {
   const room = createDefaultRoom();
 
-  assert.deepEqual(room.runConfig, { cppStandard: "17" });
-  assert.deepEqual(runOptionsFor(), { cppStandards: ["17", "20", "23"] });
+  assert.deepEqual(room.runConfig, DEFAULTS);
   // Every member's room state carries them, whatever the client.
-  assert.deepEqual(buildRoomStateMessage("ABCDEF", room).runConfig, { cppStandard: "17" });
+  assert.deepEqual(buildRoomStateMessage("ABCDEF", room).runConfig, DEFAULTS);
+});
+
+test("the server offers what it has: debug builds only with the sanitizer runtime", () => {
+  assert.deepEqual(runOptionsFor(), {
+    cppStandards: ["17", "20", "23"],
+    debugBuild: sanitizersAvailable(),
+  });
+  assert.equal(runOptionsFor({ features: { debugBuild: false } }).debugBuild, false);
+  assert.equal(runOptionsFor({ features: { debugBuild: true } }).debugBuild, true);
 });
 
 test("saved settings are read defensively: a missing or unknown value takes the default", () => {
-  assert.deepEqual(sanitizeRunConfig(undefined), { cppStandard: "17" });
-  assert.deepEqual(sanitizeRunConfig({ cppStandard: "23" }), { cppStandard: "23" });
+  assert.deepEqual(sanitizeRunConfig(undefined), DEFAULTS);
+  assert.deepEqual(sanitizeRunConfig({ cppStandard: "23", buildMode: "debug" }), {
+    cppStandard: "23",
+    buildMode: "debug",
+  });
+  // A room saved before the build mode existed.
+  assert.deepEqual(sanitizeRunConfig({ cppStandard: "20" }), { ...DEFAULTS, cppStandard: "20" });
 
-  for (const saved of [null, [], "20", { cppStandard: 20 }, { cppStandard: "98" }, { cppStandard: "2b" }]) {
-    assert.deepEqual(sanitizeRunConfig(saved), { cppStandard: "17" }, JSON.stringify(saved));
+  for (const saved of [
+    null,
+    [],
+    "20",
+    { cppStandard: 20 },
+    { cppStandard: "98" },
+    { cppStandard: "2b", buildMode: "fast" },
+    { buildMode: true },
+  ]) {
+    assert.deepEqual(sanitizeRunConfig(saved), DEFAULTS, JSON.stringify(saved));
   }
 });
 
 test("an update changes only what it names, and only to a value the server offers", () => {
   const room = createDefaultRoom();
 
-  assert.deepEqual(updateRunConfig(room, { cppStandard: "20" }), { ok: true });
-  assert.equal(room.runConfig.cppStandard, "20");
+  assert.deepEqual(updateRunConfig(room, { cppStandard: "20" }, options), { ok: true });
+  assert.deepEqual(room.runConfig, { ...DEFAULTS, cppStandard: "20" });
 
   // Settings this server does not know, from a newer client, are ignored.
-  assert.deepEqual(updateRunConfig(room, { somethingNew: true }), { ok: true });
-  assert.deepEqual(room.runConfig, { cppStandard: "20" });
+  assert.deepEqual(updateRunConfig(room, { somethingNew: true }, options), { ok: true });
+  assert.deepEqual(room.runConfig, { ...DEFAULTS, cppStandard: "20" });
 
   for (const cppStandard of ["98", 23, null, "c++20", ""]) {
-    const result = updateRunConfig(room, { cppStandard });
+    const result = updateRunConfig(room, { cppStandard }, options);
 
     assert.equal(result.ok, false, JSON.stringify(cppStandard));
     assert.equal(result.error, "The C++ standard can be C++17, C++20 or C++23.");
@@ -44,9 +71,38 @@ test("an update changes only what it names, and only to a value the server offer
   assert.equal(room.runConfig.cppStandard, "20", "a refused update changes nothing");
 
   // A server that offers fewer standards refuses the others.
-  const narrow = updateRunConfig(room, { cppStandard: "23" }, { cppStandards: ["17", "20"] });
+  const narrow = updateRunConfig(room, { cppStandard: "23" }, { ...options, cppStandards: ["17", "20"] });
 
   assert.deepEqual(narrow, { ok: false, error: "The C++ standard can be C++17 or C++20." });
+});
+
+test("the debug build can be chosen only where the sanitizers are installed", () => {
+  const room = createDefaultRoom();
+
+  assert.deepEqual(updateRunConfig(room, { buildMode: "debug" }, options), { ok: true });
+  assert.equal(room.runConfig.buildMode, "debug");
+
+  assert.deepEqual(updateRunConfig(room, { buildMode: "fast" }, options), {
+    ok: false,
+    error: "The build can be release or debug.",
+  });
+
+  const without = { ...options, debugBuild: false };
+
+  assert.deepEqual(updateRunConfig(room, { buildMode: "release" }, without), { ok: true });
+  assert.deepEqual(updateRunConfig(room, { buildMode: "debug", cppStandard: "23" }, without), {
+    ok: false,
+    error: "Debug builds are not available on this server: the sanitizer runtime is not installed.",
+  });
+  assert.deepEqual(room.runConfig, DEFAULTS, "nothing of a refused update is applied");
+
+  // A room that brought the setting from elsewhere is told what to do.
+  const debug: RunConfig = { ...DEFAULTS, buildMode: "debug" };
+
+  assert.throws(() => checkRunConfig("cpp", debug, without), /Choose Release in the run settings\./);
+  assert.throws(() => checkRunConfig("c", debug, without), /Debug builds are not available/);
+  assert.doesNotThrow(() => checkRunConfig("python", debug, without));
+  assert.doesNotThrow(() => checkRunConfig("cpp", debug, options));
 });
 
 test("update_run_config needs a config object and is for the controller only", () => {

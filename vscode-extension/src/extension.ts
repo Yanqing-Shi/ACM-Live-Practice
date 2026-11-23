@@ -52,6 +52,7 @@ import type {
 } from "./protocol";
 import { fetchReview, formatReviewReport, localTime, runSourcePath } from "./review";
 import { JoinError, RoomClient } from "./roomClient";
+import { RunOutputLog, type ChannelUpdate } from "./runOutput";
 import {
   inputUri,
   InputFileSystemProvider,
@@ -94,10 +95,12 @@ import {
   stressOutcomeMessage,
   stressProgressText,
 } from "./stressResults";
-import { TestOutputProvider, testOutputUri } from "./testOutputProvider";
+import { testConversationUri, TestOutputProvider, testOutputUri } from "./testOutputProvider";
 import {
   describeTest,
+  findInteractor,
   hasSampleTests,
+  INTERACTIVE_HINT,
   programFailed,
   TEST_NAMING_HINT,
   TEST_OUTPUT_SCHEME,
@@ -133,6 +136,8 @@ const CAPABILITIES: Capability[] = [
   "stop",
   "stress",
   "run_config",
+  "live_output",
+  "interactive",
 ];
 /** Read-only documents that commands open: a run's file, a review. */
 const VIEW_SCHEME = "icpc-live-view";
@@ -152,6 +157,8 @@ let runDetails: { room: string; cache: RunDetailsCache } | undefined;
 /** The text of each open read-only document, by URI. */
 const viewDocuments = new Map<string, string>();
 const viewDocumentChanged = new vscode.EventEmitter<vscode.Uri>();
+/** What the output channel shows of the room's runs, with live output. */
+const runLog = new RunOutputLog();
 let lastControlRequestKey: string | null = null;
 let restoringText = false;
 const pendingSync = new Map<string, { document: vscode.TextDocument; timer: ReturnType<typeof setTimeout> }>();
@@ -246,6 +253,8 @@ export type ExtensionApi = {
   testViewItems: () => TestViewItem[];
   /** What the run settings item in the status bar shows; undefined while hidden. */
   runSettingsStatus: () => string | undefined;
+  /** The output channel's text for the latest run, with its live output. */
+  runOutputText: () => string;
 };
 
 export function activate(context: vscode.ExtensionContext): ExtensionApi {
@@ -295,6 +304,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     // Run turns into Stop in the editor title while something runs.
     set("canStop", client.canEdit && Boolean(state?.running) && client.can("stop"));
     set("stressSupported", client.can("stress"));
+    set("interactiveSupported", client.can("interactive"));
     set("stressCaseSaved", Boolean(client.stressRun && stressCaseFiles(client.stressRun)));
 
     // Which optional features this room's server has, e.g. `icpcLive.server.handoff`
@@ -391,6 +401,7 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     command("icpcLive.unlockRoom", () => setRoomLock(false)),
     command("icpcLive.runCode", runCode),
     command("icpcLive.runTests", runTests),
+    command("icpcLive.runInteractive", runInteractive),
     command("icpcLive.stopRun", stopRun),
     command("icpcLive.stressTest", stressTest),
     command("icpcLive.showStressCase", showStressCase),
@@ -450,13 +461,16 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
 
   client.onDidReceiveRunResult((result) => {
     outputRunId = undefined;
-    output.clear();
-    output.append(result.output);
+    showInOutput(runLog.result(result));
 
     if (result.status !== "queued" && result.status !== "running") {
       output.show(true);
     }
   });
+
+  // What a running program prints is added as it arrives. The final result
+  // then replaces it with the whole output.
+  client.onDidReceiveRunOutput((message) => showInOutput(runLog.output(message)));
 
   // Everyone watches a test run that starts, in the Tests view.
   let shownTestRunId = "";
@@ -516,7 +530,21 @@ export function activate(context: vscode.ExtensionContext): ExtensionApi {
     presence: () => client.presence.snapshot(Date.now()),
     testViewItems: () => testViewItems(client.testRun),
     runSettingsStatus: () => statusBar.settingsText(),
+    runOutputText: () => runLog.text,
   };
+}
+
+function showInOutput(update: ChannelUpdate | null): void {
+  if (!update) return;
+
+  if ("replace" in update) {
+    output.clear();
+    output.append(update.replace);
+  } else {
+    output.append(update.append);
+  }
+
+  if (update.reveal) output.show(true);
 }
 
 export function deactivate(): void {
@@ -1135,6 +1163,9 @@ function runDetailsCache(): RunDetailsCache {
 async function showRunOutput(run?: RunSummary | RunRecord): Promise<RunRecord | undefined> {
   if (!run) return undefined;
 
+  // Live output of a run in progress stops being added to the panel.
+  runLog.detach();
+
   let record = inlineRecord(run);
 
   outputRunId = run.id;
@@ -1314,6 +1345,15 @@ function runTests(): void {
     throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to run the tests next to it.");
   }
 
+  // With an interactor next to the solution the tests are interactive, as
+  // in the web app: feeding the interactor's input to the solution would
+  // make no sense.
+  if (client.can("interactive") && findInteractor(state.files, target)) {
+    flushTyping();
+    client.send({ type: "run_interactive", activeFilePath: target });
+    return;
+  }
+
   if (!hasSampleTests(state.files, target)) {
     void vscode.window.showInformationMessage(
       `ICPC Live: no tests next to ${target} yet. ${TEST_NAMING_HINT}`
@@ -1324,6 +1364,42 @@ function runTests(): void {
   // The server runs what it has, so what was just typed goes first.
   flushTyping();
   client.send({ type: "run_tests", activeFilePath: target });
+}
+
+/**
+ * Run the open solution against `interactor.*` next to it, on each test in
+ * its folder (once with no input when there are none). The results are a
+ * test run, in the Tests view.
+ */
+function runInteractive(): void {
+  const state = requireRoom();
+
+  if (!client.can("interactive")) {
+    throw new Error("This ICPC Live server cannot run interactive problems. It needs a newer server.");
+  }
+
+  if (!client.canEdit) {
+    throw new Error(
+      client.isController
+        ? "You are offline. Running resumes when the connection is back."
+        : "Only the member with control can run interactive tests."
+    );
+  }
+
+  const target = runTarget(state);
+
+  if (!target || !findFile(state, target) || !RUNNABLE.test(target)) {
+    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to run it against its interactor.");
+  }
+
+  if (!findInteractor(state.files, target)) {
+    void vscode.window.showInformationMessage(`ICPC Live: no interactor next to ${target}. ${INTERACTIVE_HINT}`);
+    return;
+  }
+
+  // The server runs what it has, so what was just typed goes first.
+  flushTyping();
+  client.send({ type: "run_interactive", activeFilePath: target });
 }
 
 /** Stop the room's run or test run, whoever started it. */
@@ -1622,11 +1698,22 @@ async function showTestResult(runId?: string, index?: number): Promise<void> {
     return;
   }
 
+  // An interactive test has a conversation, not an output to compare.
+  if (testCase.transcript) {
+    await vscode.window.showTextDocument(
+      await vscode.workspace.openTextDocument(testConversationUri(run.id, index, testCase.name)),
+      { preview: true }
+    );
+    vscode.window.setStatusBarMessage(`Test ${testCase.name}: ${describeTest(testCase)}`, 10_000);
+    return;
+  }
+
   const hasAnswer = Boolean(testCase.answerPath && findFile(client.state, testCase.answerPath));
 
   // Without an answer to compare with, or when the program crashed, the
   // test's output and error output are shown in full.
   if (!hasAnswer || programFailed(testCase.verdict) || testCase.stderr) {
+    runLog.detach();
     output.clear();
     output.append(testResultText(testCase));
     output.show(true);

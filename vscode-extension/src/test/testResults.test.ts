@@ -4,6 +4,7 @@ import type { TestCaseResult, TestRun } from "../protocol";
 import {
   applyTestCase,
   describeTest,
+  findInteractor,
   hasSampleTests,
   mergeTestRun,
   parseTestOutputQuery,
@@ -230,8 +231,68 @@ test("a solution has tests when a .in file is beside it", () => {
 });
 
 test("a test's output document names its run and test", () => {
-  assert.deepEqual(parseTestOutputQuery(testOutputQuery("tests_1&x", 3)), { runId: "tests_1&x", index: 3 });
+  assert.deepEqual(parseTestOutputQuery(testOutputQuery("tests_1&x", 3)), {
+    runId: "tests_1&x",
+    index: 3,
+    kind: "output",
+  });
+  assert.deepEqual(parseTestOutputQuery(testOutputQuery("tests_1", 0, "conversation")), {
+    runId: "tests_1",
+    index: 0,
+    kind: "conversation",
+  });
   assert.equal(parseTestOutputQuery("run=tests_1"), null);
   assert.equal(parseTestOutputQuery("run=tests_1&test=-1"), null);
   assert.equal(parseTestOutputQuery("test=2"), null);
+});
+
+test("an interactor next to the solution makes its tests interactive", () => {
+  const files = (...paths: string[]) => paths.map((path) => ({ path }));
+
+  assert.equal(findInteractor(files("A/sol.py", "A/interactor.py"), "A/sol.py"), "A/interactor.py");
+  assert.equal(findInteractor(files("sol.cpp", "interactor.py", "interactor.cpp"), "sol.cpp"), "interactor.cpp");
+  assert.equal(findInteractor(files("A/sol.py", "B/interactor.py"), "A/sol.py"), undefined);
+  assert.equal(findInteractor(files("A/interactor.py"), "A/interactor.py"), undefined);
+});
+
+test("an interactive test shows what the interactor said and the conversation", () => {
+  const conversation = testCase({
+    name: "2",
+    verdict: "wrong_answer",
+    answerPath: undefined,
+    message: "expected 7, got 42",
+    stderr: "debug\n",
+    transcript: [
+      { from: "interactor", text: "guess" },
+      { from: "solution", text: "42" },
+    ],
+    transcriptOmitted: 3,
+  });
+  const run = testRun({ state: "finished", interactorPath: "A/interactor.py", total: 1, cases: [conversation] });
+  const items = testViewItems(run);
+
+  assert.equal(describeTest(conversation), "expected 7, got 42");
+  assert.equal(describeTest({ ...conversation, message: undefined }), "The interactor rejected the solution.");
+  assert.equal(describeTest({ ...conversation, message: undefined, verdict: "accepted" }), "The interactor accepted the solution.");
+  assert.equal(items[0].description, "A/sol.py with A/interactor.py · Alice");
+  assert.match(items[1].tooltip, /Click to see the conversation\./);
+  assert.equal(
+    testResultText(conversation),
+    [
+      "Test 2: wrong answer · 8 ms · 2.0 MB",
+      "expected 7, got 42",
+      "",
+      "Input of the interactor: A/1.in",
+      "",
+      "Conversation (> solution, < interactor):",
+      "< guess",
+      "> 42",
+      "… and 3 more lines",
+      "",
+      "stderr of the solution:",
+      "debug",
+      "",
+      "",
+    ].join("\n")
+  );
 });

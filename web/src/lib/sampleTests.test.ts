@@ -10,6 +10,7 @@ import {
   defaultTestIndex,
   describeDifference,
   describeTest,
+  findInteractor,
   formatTestMemory,
   formatTestTime,
   hasSampleTests,
@@ -89,6 +90,16 @@ describe("finding tests", () => {
     expect(hasSampleTests(files("A/sol.py", "A/input.in"), "A/sol.py")).toBe(false);
     expect(hasSampleTests(files("A/sol.py", "A/input.in", "A/input.ans"), "A/sol.py")).toBe(true);
   });
+
+  test("an interactor next to the solution makes its tests interactive", () => {
+    expect(findInteractor(files("A/sol.py", "A/interactor.py"), "A/sol.py")).toBe("A/interactor.py");
+    // Looked for in the server's order, only directly beside the solution.
+    expect(findInteractor(files("sol.cpp", "interactor.py", "interactor.cpp"), "sol.cpp")).toBe("interactor.cpp");
+    expect(findInteractor(files("A/sol.py", "B/interactor.py", "A/sub/interactor.py"), "A/sol.py")).toBeUndefined();
+    expect(findInteractor(files("A/sol.py", "A/interactor.txt"), "A/sol.py")).toBeUndefined();
+    // The interactor itself is not run against itself.
+    expect(findInteractor(files("A/interactor.py"), "A/interactor.py")).toBeUndefined();
+  });
 });
 
 describe("describing results", () => {
@@ -130,6 +141,19 @@ describe("describing results", () => {
     expect(describeTest(testCase({ verdict: "runtime_error", exitCode: 3 }))).toMatch(/exit code 3/);
     expect(describeTest(testCase({ verdict: "runtime_error", exitCode: null }))).toMatch(/killed/);
     expect(describeTest(testCase({ verdict: "time_limit" }))).toMatch(/out of time/);
+  });
+
+  test("an interactive test says what the interactor decided, or the server's explanation", () => {
+    const transcript = [{ from: "solution" as const, text: "42" }];
+
+    expect(describeTest(testCase({ transcript }))).toBe("The interactor accepted the solution.");
+    expect(describeTest(testCase({ transcript, verdict: "wrong_answer" }))).toBe("The interactor rejected the solution.");
+    expect(describeTest(testCase({ transcript, verdict: "wrong_answer", message: "expected 7, got 42" }))).toBe(
+      "expected 7, got 42"
+    );
+    expect(describeTest(testCase({ transcript: [], verdict: "time_limit", message: "Both programs were waiting" }))).toBe(
+      "Both programs were waiting"
+    );
   });
 
   test("time and memory show what was measured", () => {

@@ -874,6 +874,56 @@ describe("room state reducer", () => {
 
     expect(finished?.stopped).toBeUndefined();
   });
+
+  test("a running program's output shows as it arrives, until the final result replaces it", () => {
+    const result = (status: "running" | "ok", output: string) =>
+      ({ type: "run_result", output, stdout: "", stderr: "", exitCode: status === "ok" ? 0 : null, timedOut: false, runner: "Alice", status, runId: "run_1" }) as const;
+    const chunk = (stream: "stdout" | "stderr", data: string, reset?: boolean) =>
+      ({ type: "run_output", runId: "run_1", stream, data, ...(reset ? { reset } : {}) }) as const;
+
+    let state = applyServerMessage(joined, result("running", "[Running by Alice...]\n"), 5, editContext());
+
+    expect(state.output?.live).toEqual({ stdout: "", stderr: "" });
+
+    state = applyServerMessage(state, chunk("stdout", "step 1\n"), 6, editContext());
+    state = applyServerMessage(state, chunk("stderr", "warn\n"), 7, editContext());
+    state = applyServerMessage(state, chunk("stdout", "step 2\n"), 8, editContext());
+
+    expect(state.output).toMatchObject({
+      text: "[Running by Alice...]\n",
+      status: "running",
+      runner: "Alice",
+      liveRunId: "run_1",
+      live: { stdout: "step 1\nstep 2\n", stderr: "warn\n" },
+    });
+    // A live run is shown as it is, not fetched from the history like a picked run.
+    expect(displayedOutput(state.output, undefined, () => undefined)).toBe(state.output);
+    // Output arriving is not a new result: the tab is not brought forward again.
+    expect(state.output?.receivedAt).toBe(5);
+
+    // A second "running" result of the same run keeps what arrived.
+    state = applyServerMessage(state, result("running", "[Running by Alice...]\n"), 9, editContext());
+    expect(state.output?.live?.stdout).toBe("step 1\nstep 2\n");
+
+    state = applyServerMessage(state, result("ok", "[Finished by Alice]\nstdout:\nstep 1\nstep 2\n"), 10, editContext());
+    expect(state.output?.live).toBeUndefined();
+    expect(state.output?.text).toMatch(/^\[Finished by Alice\]/);
+
+    // Output of a run that has ended changes nothing.
+    expect(applyServerMessage(state, chunk("stdout", "late\n"), 11, editContext())).toBe(state);
+  });
+
+  test("someone who joins mid-run is caught up with the output so far", () => {
+    const reset = (stream: "stdout" | "stderr", data: string) =>
+      ({ type: "run_output", runId: "run_2", stream, data, reset: true }) as const;
+    let state = applyServerMessage(joined, reset("stdout", "so far\n"), 5, editContext());
+
+    expect(state.output).toMatchObject({ status: "running", liveRunId: "run_2", live: { stdout: "so far\n", stderr: "" } });
+
+    state = applyServerMessage(state, reset("stderr", "oops\n"), 6, editContext());
+    state = applyServerMessage(state, reset("stdout", "again\n"), 7, editContext());
+    expect(state.output?.live).toEqual({ stdout: "again\n", stderr: "oops\n" });
+  });
 });
 
 describe("contest clock", () => {
@@ -1378,6 +1428,10 @@ describe("capability handshake", () => {
   test("introduces itself as the web app", () => {
     expect(WEB_CLIENT.app).toBe("web");
     expect(typeof WEB_CLIENT.version).toBe("string");
+  });
+
+  test("announces live output and interactive problems", () => {
+    expect(CLIENT_CAPABILITIES).toEqual(expect.arrayContaining(["live_output", "interactive"]));
   });
 
   test("announces run settings", () => {

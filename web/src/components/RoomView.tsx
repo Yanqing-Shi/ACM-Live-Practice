@@ -9,7 +9,7 @@ import {
 import { describeLines, nextPointerChange, pointerPhase } from "../lib/presence";
 import { readRunConfig } from "../lib/runConfig";
 import { errorText, inlineRunRecord, listRuns, type RunDetailsState } from "../lib/runs";
-import { hasSampleTests, TEST_NAMING_HINT } from "../lib/sampleTests";
+import { findInteractor, hasSampleTests, INTERACTIVE_HINT, TEST_NAMING_HINT } from "../lib/sampleTests";
 import { STRESS_HINT } from "../lib/stressTests";
 import { roomTitle } from "../lib/validation";
 import type { RoomStateMessage, RunSummary } from "../protocol";
@@ -103,7 +103,12 @@ export function RoomView({
   const canRun = !availability.runCodeDisabled && isRunnablePath(room.activeFilePath);
   const serverRunsTests = connection.can("tests");
   const hasTests = hasSampleTests(room.files, room.activeFilePath);
-  const canRunTests = canRun && serverRunsTests && hasTests;
+  // With an interactor next to the solution, Run tests runs each test as a
+  // conversation with it (and once without input when there are no tests):
+  // reading the interactor's input directly would make no sense.
+  const interactorPath =
+    serverRunsTests && connection.can("interactive") ? findInteractor(room.files, room.activeFilePath) : undefined;
+  const canRunTests = canRun && serverRunsTests && (hasTests || interactorPath !== undefined);
   const serverStressTests = connection.can("stress");
   const canStress = canRun && serverStressTests;
 
@@ -249,8 +254,11 @@ export function RoomView({
   const runTests = useCallback(() => {
     if (!canRunTests) return;
 
-    send({ type: "run_tests", activeFilePath: room.activeFilePath });
-  }, [canRunTests, room.activeFilePath, send]);
+    send({
+      type: interactorPath ? "run_interactive" : "run_tests",
+      activeFilePath: room.activeFilePath,
+    });
+  }, [canRunTests, interactorPath, room.activeFilePath, send]);
 
   const stopRun = () => {
     if (!availability.canStopRun) return;
@@ -295,7 +303,9 @@ export function RoomView({
 
   // Why Run tests is not available, or what it will do.
   const runTestsTitle = canRunTests
-    ? `Run every test next to ${room.activeFilePath} (Ctrl+Shift+Enter). ${TEST_NAMING_HINT}`
+    ? interactorPath
+      ? `Run ${room.activeFilePath} against ${interactorPath} on every test next to it (Ctrl+Shift+Enter). ${INTERACTIVE_HINT}`
+      : `Run every test next to ${room.activeFilePath} (Ctrl+Shift+Enter). ${TEST_NAMING_HINT}`
     : !serverRunsTests
       ? "This server cannot run tests"
       : !canControl
@@ -622,7 +632,8 @@ export function RoomView({
                 onClick={runTests}
                 title={runTestsTitle}
               >
-                <TestsIcon /> {room.testRun?.state === "running" ? "Testing…" : "Run tests"}
+                <TestsIcon />{" "}
+                {room.testRun?.state === "running" ? "Testing…" : interactorPath ? "Run interactive" : "Run tests"}
               </button>
               {serverStressTests ? (
                 <button

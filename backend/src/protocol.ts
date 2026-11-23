@@ -59,6 +59,10 @@ export type ContestState = {
  *   `room_state.stressRun`).
  * - "run_config": run settings per room (`update_run_config`,
  *   `room_state.runConfig`, `session.runOptions`).
+ * - "live_output": a run's output while it runs (`run_output`; `runId` on
+ *   `run_result`).
+ * - "interactive": interactive problems (`run_interactive`; `transcript`
+ *   and `message` on test results, `TestRun.interactorPath`).
  *
  * `GET /health` lists the same features as `caps`, so a client can find out
  * before joining, for example whether to offer joining as a coach.
@@ -75,7 +79,9 @@ export type Capability =
   | "tests"
   | "stop"
   | "stress"
-  | "run_config";
+  | "run_config"
+  | "live_output"
+  | "interactive";
 
 /**
  * A seat's role, when it is not a team member's. A coach watches: never
@@ -281,6 +287,20 @@ export type RunTestsMessage = {
 };
 
 /**
+ * Run the solution against the interactor next to it (`interactor.*`, in
+ * any language that runs) on each sample test of its folder, or once with
+ * no input when there are none. Each program's output is the other's input;
+ * the interactor gets the test's input file as its first argument, and its
+ * exit code decides the verdict. Results arrive as a test run. Capability
+ * `interactive`.
+ */
+export type RunInteractiveMessage = {
+  type: "run_interactive";
+  /** The solution; the room's active file switches to it first, as with `run_code`. */
+  activeFilePath?: string;
+};
+
+/**
  * Stop the room's run, test run or other job, whether it is running or still
  * waiting for a runner. Its result says so with `stopped`. Ignored when
  * nothing is running. Capability `stop`.
@@ -409,6 +429,7 @@ export type ClientMessage =
   | SwitchFileMessage
   | RunCodeMessage
   | RunTestsMessage
+  | RunInteractiveMessage
   | StopRunMessage
   | StressStartMessage
   | CreateFileMessage
@@ -519,6 +540,14 @@ export type TestVerdict =
   | "output_limit"
   | "not_run";
 
+/** One line of an interactive test's conversation. */
+export type TranscriptLine = {
+  /** "solution": the solution wrote it to the interactor; "interactor": the other way. */
+  from: "solution" | "interactor";
+  /** The line without its line break, shortened when very long. */
+  text: string;
+};
+
 /** Where the program's output first parts from the expected output. */
 export type TestDifference = {
   /**
@@ -556,6 +585,19 @@ export type TestCaseResult = {
   stderr: string;
   /** Set with "wrong_answer". */
   firstDifference?: TestDifference;
+  /**
+   * Why the test failed, in a sentence or two, when the verdict alone does
+   * not say: in an interactive test, the interactor's error output, or that
+   * both programs were waiting for each other.
+   */
+  message?: string;
+  /**
+   * An interactive test's conversation, in the order it happened; shown
+   * instead of the expected and actual output. Its first lines only, when
+   * long: `transcriptOmitted` says how many more there were.
+   */
+  transcript?: TranscriptLine[];
+  transcriptOmitted?: number;
 };
 
 export type TestRunState =
@@ -569,8 +611,9 @@ export type TestRunState =
 
 /**
  * The room's latest test run, kept in memory only. Outputs here are
- * shortened (stdout to about 2 KiB, stderr to about 1 KiB) because the room
- * state is sent often; `test_case_result` carries them in full.
+ * shortened (stdout to about 2 KiB, stderr to about 1 KiB, a transcript to
+ * its first 40 lines) because the room state is sent often;
+ * `test_case_result` carries them in full (a transcript up to 500 lines).
  */
 export type TestRun = {
   id: string;
@@ -600,6 +643,12 @@ export type TestRun = {
   omitted?: number;
   /** As in `RunRecord`. */
   compileCached?: boolean;
+  /**
+   * Set for an interactive run (capability `interactive`): the interactor
+   * the solution talked to. Its tests have transcripts instead of outputs to
+   * compare, and a test without input files is named "no input".
+   */
+  interactorPath?: string;
   /**
    * In test order, as far as the run got; every test once it has ended
    * (tests it did not get to are "not_run").
@@ -926,6 +975,35 @@ export type RunResultMessage = {
   profile?: string;
   /** As in `RunRecord`. */
   timeLimitMs?: number;
+  /**
+   * Names the run on every result of an ordinary run, from "queued" to the
+   * final one, and on its `run_output` messages. The final result replaces
+   * whatever arrived live: it is the whole, authoritative output. A run
+   * that ran is listed under the same id in the history (`room_state.runs`,
+   * `GET /rooms/:roomId/runs/:runId`).
+   */
+  runId?: string;
+};
+
+/**
+ * What a running program printed since the last message, a few times a
+ * second (at most every 100 ms), for ordinary runs. Sent only to connections
+ * that announced capability `live_output`, and never more per stream than
+ * the run output limit. A program's stdout to a pipe is block-buffered, so
+ * what it does not flush arrives only with the final `run_result`.
+ */
+export type RunOutputMessage = {
+  type: "run_output";
+  /** `RunResultMessage.runId`. */
+  runId: string;
+  stream: "stdout" | "stderr";
+  data: string;
+  /**
+   * `data` is everything the run printed to this stream so far and replaces
+   * what was received for it before. A member who joins while a program runs
+   * gets the output so far this way, after the run's latest "running" result.
+   */
+  reset?: boolean;
 };
 
 /**
@@ -965,5 +1043,6 @@ export type ServerMessage =
   | ControlCountdownMessage
   | CursorUpdatedMessage
   | PointedMessage
+  | RunOutputMessage
   | TestCaseResultMessage
   | StressProgressMessage;

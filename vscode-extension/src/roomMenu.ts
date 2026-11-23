@@ -48,6 +48,14 @@ export function roomMenuItems(state: RoomStateMessage, me: RoomMenuViewer): Room
       });
     }
 
+    if (me.can("interactive")) {
+      items.push({
+        label: "$(comment-discussion) Run the open file against its interactor",
+        description: "interactor.* next to it",
+        run: "icpcLive.runInteractive",
+      });
+    }
+
     if (me.can("stress")) {
       items.push({
         label: "$(zap) Stress test the open file",

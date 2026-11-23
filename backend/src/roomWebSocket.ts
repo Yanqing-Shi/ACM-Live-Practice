@@ -10,6 +10,7 @@ import { describeClient, offeredCapabilities, readCapabilities } from "./capabil
 import { recordControlHolder } from "./events";
 import { idleCountdown, trackRequestTimes, type IdleCountdown } from "./idleHandover";
 import { ROOM_LIMITS } from "./limits";
+import { LiveOutput } from "./liveOutput";
 import { flushRoomSave, loadRoomFromDisk, queueRoomSave } from "./persistence";
 import { checkMessagePermission } from "./permissions";
 import { copySelections, pointedMessage } from "./presence";
@@ -36,9 +37,15 @@ import {
 } from "./roomActions";
 import { sendToRoom } from "./roomBroadcast";
 import { runOptionsFor, updateRunConfig } from "./runConfig";
-import { findRun, findRunDetails } from "./runDetails";
+import { createRunId, findRun, findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
-import { forgetRoomBuilds, rejectedResult, type RunnerDeps, type StopReason } from "./runJob";
+import {
+  forgetRoomBuilds,
+  rejectedResult,
+  runnerLimits,
+  type RunnerDeps,
+  type StopReason,
+} from "./runJob";
 import { prepareTestRun } from "./runTests";
 import { prepareStressRun } from "./stressTest";
 import { claimSeat, releaseSeat, touchSeat } from "./session";
@@ -51,6 +58,7 @@ import type {
   Room,
   RunCodeMessage,
   RunKind,
+  RunInteractiveMessage,
   RunResultMessage,
   RunTestsMessage,
   ServerMessage,
@@ -607,6 +615,11 @@ export function registerRoomWebSocket(
     ) {
       sendMessage(socket, { type: "cursor_updated", ...cursor });
     }
+
+    // Someone who joins while a program runs sees what it printed so far.
+    if (room.liveOutput && caps.has("live_output")) {
+      for (const message of room.liveOutput.replay()) sendMessage(socket, message);
+    }
   }
 
   /** Reply with the action's error, or broadcast the new state. */
@@ -662,22 +675,29 @@ export function registerRoomWebSocket(
   async function runRoomJob(
     context: ClientRoomContext,
     job: (signal: AbortSignal) => Promise<RunResultMessage>,
-    kind?: RunKind
+    kind?: RunKind,
+    live?: LiveOutput
   ): Promise<void> {
     const { room, roomId, userName } = context;
     const stop = new AbortController();
+    // The final result names the run whose output was sent live.
+    const ofRun = live ? { runId: live.runId } : {};
 
     room.runInProgress = true;
     room.runStop = stop;
+    room.liveOutput = live;
     broadcastRoomState(roomId);
 
     try {
       const runResult = await job(stop.signal);
 
-      sendToRoom(room, runResult);
+      // What is still waiting goes out first: the result comes last.
+      live?.close();
+      sendToRoom(room, { ...runResult, ...ofRun });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
 
+      live?.close();
       sendToRoom(room, {
         type: "run_result",
         output: `[Run system error]\n${message}`,
@@ -688,6 +708,7 @@ export function registerRoomWebSocket(
         runner: userName,
         status: "system_error",
         ...(kind ? { kind } : {}),
+        ...ofRun,
       });
     } finally {
       room.runInProgress = false;
@@ -695,6 +716,7 @@ export function registerRoomWebSocket(
       // A job counts as the controller's activity until it ends, so control
       // never passes while a program runs.
       room.controllerActiveAt = Date.now();
+      room.liveOutput = undefined;
 
       // Everyone may have left while the program was running.
       if (rooms[roomId] === room && !unloadRoomIfEmpty(roomId, room)) {
@@ -744,16 +766,47 @@ export function registerRoomWebSocket(
       room.consoleInput = data.consoleInput;
     }
 
-    await runRoomJob(context, (signal) =>
-      runCodeInRoom(room, userName, (message) => sendToRoom(room, message), runner, signal)
+    // What the program prints goes to members with the feature while it
+    // runs; every result of the run carries its id, which is also its id in
+    // the room's history.
+    const live = new LiveOutput({
+      runId: createRunId(),
+      send: (message) => sendToRoom(room, message, { cap: "live_output" }),
+      maxChars: runnerLimits(runner).run.outputBytes,
+    });
+
+    await runRoomJob(
+      context,
+      (signal) =>
+        runCodeInRoom(
+          room,
+          userName,
+          (message) => {
+            const progress = { ...message, runId: live.runId };
+
+            live.progress(progress);
+            sendToRoom(room, progress);
+          },
+          runner,
+          signal,
+          (stream, text) => live.push(stream, text),
+          live.runId
+        ),
+      undefined,
+      live
     );
   }
 
+  /**
+   * Run the tests of a solution, or with `interactive`, run it against its
+   * interactor on each of them. Either is a test run for the room.
+   */
   async function handleRunTests(
     context: ClientRoomContext,
-    data: RunTestsMessage
+    data: RunTestsMessage | RunInteractiveMessage
   ): Promise<void> {
     const { socket, room, userName } = context;
+    const interactive = data.type === "run_interactive";
 
     if (refuseWhileRunning(context, "tests")) return;
 
@@ -768,7 +821,7 @@ export function registerRoomWebSocket(
     let prepared: ReturnType<typeof prepareTestRun>;
 
     try {
-      prepared = prepareTestRun(room, userName, runner, solutionPath);
+      prepared = prepareTestRun(room, userName, runner, solutionPath, { interactive });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
 
@@ -839,6 +892,7 @@ export function registerRoomWebSocket(
   } = {
     run_code: handleRunCode,
     run_tests: handleRunTests,
+    run_interactive: handleRunTests,
     stress_start: handleStressStart,
 
     // Whoever holds control may stop the room's job, even one a teammate

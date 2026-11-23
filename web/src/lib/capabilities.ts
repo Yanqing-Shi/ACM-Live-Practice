@@ -14,6 +14,8 @@ export const CLIENT_CAPABILITIES: Capability[] = [
   "stop",
   "stress",
   "run_config",
+  "live_output",
+  "interactive",
 ];
 
 /** How this app introduces itself in `join_room`. */

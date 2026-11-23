@@ -78,6 +78,22 @@ export function formatEvent(event: ControlEvent): string {
   }
 }
 
+/**
+ * What a running program has printed so far, laid out as its final result
+ * will be. Only what it flushed is here: output a program keeps in its
+ * buffer arrives when it exits.
+ */
+function LiveText({ live }: { live: { stdout: string; stderr: string } }) {
+  const gap = (text: string) => (text.endsWith("\n") ? "" : "\n");
+
+  return (
+    <>
+      {live.stdout ? `stdout:\n${live.stdout}${gap(live.stdout)}` : null}
+      {live.stderr ? <span className="live-stderr">{`stderr:\n${live.stderr}${gap(live.stderr)}`}</span> : null}
+    </>
+  );
+}
+
 type Tab = "input" | "output" | "tests" | "stress" | "history" | "activity";
 
 export function BottomPanel({
@@ -162,6 +178,19 @@ export function BottomPanel({
       setTab("stress");
     }
   }, [stressRun]);
+
+  // While a program prints, the Output tab keeps its newest lines in view,
+  // unless the member scrolled up to read.
+  const outputBody = useRef<HTMLDivElement>(null);
+  const followOutput = useRef(true);
+  const liveText = output?.live ? output.live.stdout.length + output.live.stderr.length : -1;
+
+  useEffect(() => {
+    const body = outputBody.current;
+
+    if (body && liveText >= 0 && followOutput.current) body.scrollTop = body.scrollHeight;
+  }, [liveText]);
+
 
   const history = runs.slice().reverse();
 
@@ -262,15 +291,33 @@ export function BottomPanel({
       ) : null}
 
       {tab === "output" ? (
-        <div className="tab-body output-tab" role="tabpanel">
+        <div
+          className="tab-body output-tab"
+          role="tabpanel"
+          ref={outputBody}
+          onScroll={(event) => {
+            const body = event.currentTarget;
+
+            followOutput.current = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+          }}
+        >
           {output ? (
             <>
               <div className="output-meta">
                 <StatusBadge status={output.status} stopped={output.stopped} />
-                <span className="muted">run by {output.runner}</span>
+                {output.runner ? <span className="muted">run by {output.runner}</span> : null}
+                {output.live && output.status === "running" ? (
+                  <span
+                    className="muted live-note"
+                    title="A program's output reaches the pipe when it is flushed (flush=True in Python, endl or fflush in C++); the rest arrives when it exits."
+                  >
+                    · live: output appears as the program flushes it
+                  </span>
+                ) : null}
               </div>
               <pre className="console-output" data-testid="run-output">
                 {output.text}
+                {output.live ? <LiveText live={output.live} /> : null}
               </pre>
             </>
           ) : (

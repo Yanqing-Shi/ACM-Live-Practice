@@ -146,6 +146,12 @@
         "icon": "$(beaker)"
       },
       {
+        "command": "icpcLive.runInteractive",
+        "title": "Run Interactive",
+        "category": "ICPC Live",
+        "icon": "$(comment-discussion)"
+      },
+      {
         "command": "icpcLive.stopRun",
         "title": "Stop Run",
         "category": "ICPC Live",
@@ -313,7 +319,7 @@
       {
         "view": "icpcLive.tests",
         "when": "icpcLive.joined && icpcLive.testsSupported",
-        "contents": "No tests have run yet. Tests are files next to the solution: 1.in with the input and 1.ans with the expected output (2.in and 2.ans, and so on).\n[Run Tests](command:icpcLive.runTests)\nThe member with control runs them with Ctrl+Shift+Enter; everyone sees the results here."
+        "contents": "No tests have run yet. Tests are files next to the solution: 1.in with the input and 1.ans with the expected output (2.in and 2.ans, and so on). With an interactor next to the solution (interactor.py, interactor.cpp, …), the tests run the solution against it.\n[Run Tests](command:icpcLive.runTests)\nThe member with control runs them with Ctrl+Shift+Enter; everyone sees the results here."
       },
       {
         "view": "icpcLive.tests",
@@ -370,6 +376,10 @@
         {
           "command": "icpcLive.runTests",
           "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.testsSupported"
+        },
+        {
+          "command": "icpcLive.runInteractive",
+          "when": "icpcLive.joined && icpcLive.canEdit && icpcLive.interactiveSupported"
         },
         {
           "command": "icpcLive.stopRun",
@@ -446,6 +456,11 @@
           "command": "icpcLive.stressTest",
           "when": "resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.stressSupported && !icpcLive.canStop",
           "group": "navigation@2"
+        },
+        {
+          "command": "icpcLive.runInteractive",
+          "when": "resourceScheme == icpc-room && icpcLive.canEdit && icpcLive.interactiveSupported && !icpcLive.canStop",
+          "group": "navigation@3"
         }
       ],
       "view/title": [

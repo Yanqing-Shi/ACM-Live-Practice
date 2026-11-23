@@ -17,6 +17,8 @@ export const SERVER_CAPABILITIES: readonly Capability[] = [
   "stop",
   "stress",
   "run_config",
+  "live_output",
+  "interactive",
 ];
 
 const KNOWN = new Set<string>(SERVER_CAPABILITIES);

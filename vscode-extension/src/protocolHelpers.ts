@@ -3,6 +3,7 @@ import type {
   FileItem,
   PointedMessage,
   RoomStateMessage,
+  RunOutputMessage,
   RunResultMessage,
   ServerMessage,
   SessionMessage,
@@ -19,6 +20,7 @@ export type ServerMessageEffect =
   | { kind: "countdown"; requester: unknown; deadline: unknown }
   | { kind: "cursor"; message: CursorUpdatedMessage }
   | { kind: "pointed"; message: PointedMessage }
+  | { kind: "run_output"; message: RunOutputMessage }
   | { kind: "test_case"; message: TestCaseResultMessage }
   | { kind: "stress_progress"; message: StressProgressMessage }
   | { kind: "error"; message: string; code?: string }
@@ -76,6 +78,10 @@ export function parseServerMessage(raw: string): ServerMessageEffect {
 
   if (message.type === "pointed") {
     return { kind: "pointed", message };
+  }
+
+  if (message.type === "run_output") {
+    return { kind: "run_output", message };
   }
 
   if (message.type === "test_case_result") {

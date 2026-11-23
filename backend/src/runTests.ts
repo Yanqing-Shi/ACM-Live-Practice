@@ -1,8 +1,16 @@
 // "Run tests": build the solution once, run it on every sample test next to
 // it, and judge each output against the expected one. Live results go to
 // clients with capability "tests"; everyone gets the room's `testRun` and a
-// readable summary in a final `run_result`.
+// readable summary in a final `run_result`. An interactive run is the same
+// machinery, with the solution talking to an interactor on each test instead
+// of reading the test's input (see `interactive.ts`).
 import path from "path";
+import {
+  findInteractor,
+  interactiveLimits,
+  NO_INPUT_TEST,
+  runInteractiveTest,
+} from "./interactive";
 import { checkRunConfig, runOptionsFor } from "./runConfig";
 import { compileFailureOutput, profileLine, seconds, syncNotes } from "./runner";
 import {
@@ -19,7 +27,7 @@ import {
   type RunnerDeps,
 } from "./runJob";
 import type { ExecResult } from "./sandbox/executor";
-import { describeProfile } from "./sandbox/languages";
+import { describeProfile, type SupportedLanguage } from "./sandbox/languages";
 import type { RunnerLimits } from "./sandbox/limits";
 import {
   compareOutputs,
@@ -42,6 +50,7 @@ import type {
 /** What the room state keeps of each test's output; see `TestRun`. */
 const KEPT_STDOUT = 2 * 1024;
 const KEPT_STDERR = 1024;
+const KEPT_TRANSCRIPT_LINES = 40;
 const KEPT_COMPILE_OUTPUT = 8 * 1024;
 /** Each block of the first failure in the text summary. */
 const SUMMARY_BLOCK = 2000;
@@ -122,11 +131,19 @@ function notRun(test: SampleTest): TestCaseResult {
 
 /** The copy of a test kept in the room state, which is sent often. */
 function forRoomState(testCase: TestCaseResult): TestCaseResult {
-  return {
+  const kept: TestCaseResult = {
     ...testCase,
     stdout: clipText(testCase.stdout, KEPT_STDOUT),
     stderr: clipText(testCase.stderr, KEPT_STDERR),
   };
+  const transcript = testCase.transcript;
+
+  if (transcript && transcript.length > KEPT_TRANSCRIPT_LINES) {
+    kept.transcript = transcript.slice(0, KEPT_TRANSCRIPT_LINES);
+    kept.transcriptOmitted = (testCase.transcriptOmitted ?? 0) + transcript.length - KEPT_TRANSCRIPT_LINES;
+  }
+
+  return kept;
 }
 
 /** Verdicts of tests that ran to the end; the others stopped the program. */
@@ -179,6 +196,33 @@ function block(title: string, text: string): string {
   return `${title}:\n${body}${body.endsWith("\n") ? "" : "\n"}\n`;
 }
 
+/** An interactive test's conversation as text: "> " for the solution, "< " for the interactor. */
+function transcriptText(testCase: TestCaseResult): string {
+  const lines = (testCase.transcript ?? []).map((line) => `${line.from === "solution" ? ">" : "<"} ${line.text}`);
+
+  if (testCase.transcriptOmitted) lines.push(`(${testCase.transcriptOmitted} more lines)`);
+
+  return lines.join("\n");
+}
+
+/** Why a test failed, in a sentence: the server's own explanation, or from its verdict. */
+function failureReason(testCase: TestCaseResult, limits: RunnerLimits): string {
+  if (testCase.message) return testCase.message;
+
+  switch (testCase.verdict) {
+    case "wrong_answer":
+      return testCase.firstDifference ? describeDifference(testCase.firstDifference) : "";
+    case "time_limit":
+      return `Stopped after ${seconds(limits.run.cpuMs)} seconds.`;
+    case "memory_limit":
+      return `Used more than ${limits.run.memoryMb} MB.`;
+    case "output_limit":
+      return `Output was cut off at ${Math.round(limits.run.outputBytes / 1024)} KiB.`;
+    default:
+      return `Exit code: ${testCase.exitCode ?? "none (killed)"}.`;
+  }
+}
+
 /** Why the first failing test failed, with its input and outputs. */
 function failureDetails(
   testCase: TestCaseResult,
@@ -186,32 +230,21 @@ function failureDetails(
   answer: string | undefined,
   limits: RunnerLimits
 ): string {
-  let reason: string;
-
-  switch (testCase.verdict) {
-    case "wrong_answer":
-      reason = testCase.firstDifference ? describeDifference(testCase.firstDifference) : "";
-      break;
-    case "time_limit":
-      reason = `Stopped after ${seconds(limits.run.cpuMs)} seconds.`;
-      break;
-    case "memory_limit":
-      reason = `Used more than ${limits.run.memoryMb} MB.`;
-      break;
-    case "output_limit":
-      reason = `Output was cut off at ${Math.round(limits.run.outputBytes / 1024)} KiB.`;
-      break;
-    default:
-      reason = `Exit code: ${testCase.exitCode ?? "none (killed)"}.`;
-  }
-
+  const reason = failureReason(testCase, limits);
   let text = `First failure: test ${testCase.name} (${verdictText(testCase)})\n${reason}\n\n`;
 
-  text += block(`Input (${testCase.inputPath})`, input);
-  text += block("Output", testCase.stdout);
+  if (testCase.transcript) {
+    // Interactive: the conversation says what the outputs would.
+    if (testCase.inputPath) text += block(`Input of the interactor (${testCase.inputPath})`, input);
 
-  if (testCase.answerPath && answer !== undefined) {
-    text += block(`Expected (${testCase.answerPath})`, answer);
+    text += block("Conversation (> solution, < interactor)", transcriptText(testCase));
+  } else {
+    text += block(`Input (${testCase.inputPath})`, input);
+    text += block("Output", testCase.stdout);
+
+    if (testCase.answerPath && answer !== undefined) {
+      text += block(`Expected (${testCase.answerPath})`, answer);
+    }
   }
 
   if (testCase.stderr) text += block("stderr", testCase.stderr);
@@ -239,18 +272,23 @@ function summaryText(
 ): string {
   const { systemError, stopped, firstFailure } = details;
   const ran = run.cases.filter((testCase) => testCase.verdict !== "not_run").length;
+  const interactive = run.interactorPath !== undefined;
   let text = systemError
     ? `[Run system error]\n${systemError}\n\n`
     : stopped
       ? `[${stopped}]\n${ran} of ${run.total} tests ran, ${run.passed} passed.\n`
-      : `[Tests by ${details.userName}: ${run.passed} of ${run.total} passed]\n`;
+      : `[${interactive ? "Interactive tests" : "Tests"} by ${details.userName}: ${run.passed} of ${run.total} passed]\n`;
   const unanswered = run.cases.filter((testCase) => !testCase.answerPath).length;
 
-  if (!systemError && unanswered > 0) {
+  // The interactor judges an interactive test; an .ans file is not needed.
+  if (!systemError && !interactive && unanswered > 0) {
     text += `(${unanswered} ${unanswered === 1 ? "test has" : "tests have"} no .ans file to compare with)\n`;
   }
 
   text += `Solution: ${run.solutionPath}\n`;
+
+  if (interactive) text += `Interactor: ${run.interactorPath}\n`;
+
   text += `${profileLine(details.profile, details.timeLimitMs)}\n${testTable(run.cases)}\n`;
 
   if (run.omitted) {
@@ -288,12 +326,15 @@ function endRun(
  * its tests and make the room's `testRun` show that it is about to run.
  * Nothing waits here, so the room update sent when the run starts already
  * includes it. Throws, like `runCodeInRoom`, when the file cannot be run.
+ * With `interactive`, the solution talks to `interactor.*` next to it on
+ * each test, or once with no input when the folder has no tests.
  */
 export function prepareTestRun(
   room: Room,
   userName: string,
   deps: RunnerDeps = {},
-  solutionPath = room.activeFilePath
+  solutionPath = room.activeFilePath,
+  options: { interactive?: boolean } = {}
 ): PreparedTestRun | { ok: false; reason: string } {
   if (!room.files.some((file) => file.path === solutionPath)) {
     throw new Error(
@@ -312,14 +353,52 @@ export function prepareTestRun(
   const config = { ...room.runConfig };
   const profile = describeProfile(language, config);
 
-  checkRunConfig(language, config, runOptionsFor(deps));
+  const runOptions = runOptionsFor(deps);
+
+  checkRunConfig(language, config, runOptions);
 
   const { tests, found } = findSampleTests(files, solutionPath);
   const solutionDir = path.posix.dirname(solutionPath);
+  const folder = solutionDir === "." ? "the top folder" : solutionDir;
+  let interactor: { path: string; language: SupportedLanguage; dir: string } | null = null;
+
+  if (options.interactive) {
+    if (!runner.executor.start) {
+      return { ok: false, reason: "This server's runner cannot run interactive problems." };
+    }
+
+    const interactorPath = findInteractor(files, solutionPath);
+
+    if (interactorPath === solutionPath) {
+      return { ok: false, reason: `${solutionPath} is the interactor. Open the solution next to it to run it against the interactor.` };
+    }
+
+    if (!interactorPath) {
+      return {
+        ok: false,
+        reason: `No interactor next to ${solutionPath}. Add one to ${folder}, such as interactor.py or interactor.cpp: it reads the test's input file named by its first argument, talks to the solution through its standard input and output, and exits with 0 when the solution is right.`,
+      };
+    }
+
+    try {
+      interactor = {
+        path: interactorPath,
+        language: languageFor(interactorPath, runner.executor),
+        dir: path.posix.dirname(interactorPath),
+      };
+      // It is built and run with the room's settings, like the solution.
+      checkRunConfig(interactor.language, config, runOptions);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+
+      return { ok: false, reason: `The interactor, ${interactorPath}, cannot run: ${why.replace(/\.$/, "")}.` };
+    }
+
+    // Without input files the interactor still gets one run, reading nothing.
+    if (tests.length === 0) tests.push(NO_INPUT_TEST);
+  }
 
   if (tests.length === 0) {
-    const folder = solutionDir === "." ? "the top folder" : solutionDir;
-
     return {
       ok: false,
       reason: `No tests next to ${solutionPath}. Add tests to ${folder}: 1.in with the input, and 1.ans with the expected output.`,
@@ -336,6 +415,7 @@ export function prepareTestRun(
     passed: 0,
     total: tests.length,
     ...(found > tests.length ? { omitted: found - tests.length } : {}),
+    ...(interactor ? { interactorPath: interactor.path } : {}),
     cases: [],
   };
 
@@ -453,14 +533,11 @@ export function prepareTestRun(
           };
 
           job.progress(
-            `[Running ${tests.length} test${tests.length === 1 ? "" : "s"} by ${userName}...]\n`
+            `[Running ${tests.length}${interactor ? " interactive" : ""} test${tests.length === 1 ? "" : "s"} by ${userName}...]\n`
           );
 
-          const build = await job.build(solutionPath, language);
-
-          if (!build.ok) {
-            const compile = build.compile;
-
+          /** A program did not compile, or its compile was stopped or could not start. */
+          const notCompiled = (compile: ExecResult, whose: string, compiledAs: string): RunResultMessage => {
             compileCached = false;
 
             if (compile.stopped) return finishStopped([]);
@@ -476,18 +553,34 @@ export function prepareTestRun(
 
             endRun(run, "compile_error", tests, {
               compileOutput: clipText(
-                compile.stderr || compile.stdout || "Compilation failed.",
+                whose + (compile.stderr || compile.stdout || "Compilation failed."),
                 KEPT_COMPILE_OUTPUT
               ),
             });
-            return finish("compile_error", compileFailureOutput(compile, profile), {
-              exitCode: compile.exitCode,
-              wallTimeMs: compile.wallTimeMs,
-            });
+            return finish(
+              "compile_error",
+              compileFailureOutput(compile, compiledAs).replace("[Compile failed]\n", `[Compile failed]\n${whose}`),
+              { exitCode: compile.exitCode, wallTimeMs: compile.wallTimeMs }
+            );
+          };
+
+          const build = await job.build(solutionPath, language);
+
+          if (!build.ok) return notCompiled(build.compile, "", profile);
+
+          // The interactor is built once the solution compiles.
+          const interactorBuild = interactor ? await job.build(interactor.path, interactor.language) : null;
+
+          if (interactorBuild && !interactorBuild.ok) {
+            return notCompiled(
+              interactorBuild.compile,
+              `${interactor?.path} did not compile.\n`,
+              interactor ? describeProfile(interactor.language, config) : profile
+            );
           }
 
           const program = build.program;
-
+          const interactorProgram = interactorBuild?.ok ? interactorBuild.program : null;
           timeLimitMs = program.limits.cpuMs;
           runLimits = program.limits;
 
@@ -501,25 +594,43 @@ export function prepareTestRun(
           for (const [index, test] of tests.entries()) {
             if (index > 0) await job.yieldSlot();
 
-            const result = await job.execute(program, {
-              dir: solutionDir,
-              stdin: contents.get(test.inputPath) ?? "",
-            });
+            let testCase: TestCaseResult;
 
-            // The test that was cut short has no verdict: it is "not_run",
-            // like the ones after it.
-            if (result.stopped) return finishStopped(executed);
+            if (interactor && interactorProgram) {
+              const outcome = await runInteractiveTest(job, {
+                test,
+                programs: { solution: program, interactor: interactorProgram },
+                dirs: { solution: solutionDir, interactor: interactor.dir },
+                // The interactor's timers run longer than the room's time limit.
+                limits: interactiveLimits(program.limits, interactorProgram.limits, limits.maxRunCpuMs),
+              });
 
-            if (result.verdict === "system_error") {
-              systemError = result.systemError || "The program could not be started.";
-              break;
+              // As below: the test that was cut short is "not_run".
+              if (outcome.kind === "stopped") return finishStopped(executed);
+
+              if (outcome.kind === "system_error") {
+                systemError = outcome.reason;
+                break;
+              }
+
+              testCase = outcome.testCase;
+            } else {
+              const result = await job.execute(program, {
+                dir: solutionDir,
+                stdin: contents.get(test.inputPath) ?? "",
+              });
+
+              // The test that was cut short has no verdict: it is "not_run",
+              // like the ones after it.
+              if (result.stopped) return finishStopped(executed);
+
+              if (result.verdict === "system_error") {
+                systemError = result.systemError || "The program could not be started.";
+                break;
+              }
+
+              testCase = judgeTest(test, result, test.answerPath ? contents.get(test.answerPath) : undefined);
             }
-
-            const testCase = judgeTest(
-              test,
-              result,
-              test.answerPath ? contents.get(test.answerPath) : undefined
-            );
 
             executed.push(testCase);
             run.cases.push(forRoomState(testCase));

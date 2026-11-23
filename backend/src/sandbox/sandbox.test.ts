@@ -2011,6 +2011,47 @@ test("direct executor starts nothing for a request that is already stopped", { s
   assert.equal(fs.existsSync(path.join(request.cwd, "ran")), false);
 });
 
+test("direct executor passes on what a program prints while it runs", { skip: !hasPython }, async () => {
+  const chunks: Array<{ stream: string; text: string; at: number }> = [];
+  const startedAt = Date.now();
+  const result = await direct.exec(
+    directRequest(
+      [
+        "import sys, time",
+        "for step in range(3):",
+        "    print('step', step, flush=True)",
+        "    time.sleep(0.3)",
+        "print('to stderr', file=sys.stderr, flush=True)",
+        // A character whose bytes arrive in two reads.
+        "sys.stdout.buffer.write(b'\\xc3'); sys.stdout.flush(); time.sleep(0.2)",
+        "sys.stdout.buffer.write(b'\\xa9 done\\n'); sys.stdout.flush()",
+      ].join("\n"),
+      {
+        limits: { ...limits.run, cpuMs: 10_000, wallMs: 10_000 },
+        onOutput: (stream, text) => chunks.push({ stream, text, at: Date.now() - startedAt }),
+      }
+    )
+  );
+
+  assert.equal(result.verdict, "ok", result.stderr);
+  assert.equal(result.stdout, "step 0\nstep 1\nstep 2\né done\n");
+
+  const stdout = chunks.filter((chunk) => chunk.stream === "stdout");
+
+  assert.equal(stdout.map((chunk) => chunk.text).join(""), result.stdout, "nothing is lost or doubled");
+  assert.equal(
+    chunks.filter((chunk) => chunk.stream === "stderr").map((chunk) => chunk.text).join(""),
+    "to stderr\n"
+  );
+  assert.equal(chunks.some((chunk) => chunk.text.includes("�")), false, "no character was cut in half");
+  assert.ok(stdout.length >= 3, `the steps arrived separately: ${JSON.stringify(stdout)}`);
+  assert.equal(stdout[0].text, "step 0\n");
+  assert.ok(
+    result.wallTimeMs - stdout[0].at >= 600,
+    `the first step arrived ${stdout[0].at} ms in, long before the end at ${result.wallTimeMs} ms`
+  );
+});
+
 test("direct executor reports a missing command as a system error", async () => {
   const result = await direct.exec({
     step: "compile",

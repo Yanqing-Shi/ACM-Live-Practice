@@ -562,7 +562,7 @@ export async function run(): Promise<void> {
     step("Run Tests runs every sample test; the Tests view shows each verdict and opens a comparison");
 
     // --- Stop ----------------------------------------------------------------------------------
-    await fs.writeFile(at("loop.py"), text("while True:\n    pass\n"));
+    await fs.writeFile(at("loop.py"), text("import time\nwhile True:\n    print('tick', flush=True)\n    time.sleep(0.2)\n"));
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("loop.py")));
     await until("the room to switch to the endless program", () => client.state?.activeFilePath === "loop.py");
     assert.equal(client.can("stop"), true, "the server can stop a run");
@@ -571,8 +571,9 @@ export async function run(): Promise<void> {
 
     await vscode.commands.executeCommand("icpcLive.runCode");
     await until("the program to be running", () => client.state?.running === true);
-    // Long enough for Python to start, well within the time limit.
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // What it flushes is in the output panel while it runs.
+    await until("the program's output to appear while it runs", () => /^\[Running by Alice\.\.\.\]\ntick\n/.test(api.runOutputText()));
+    assert.equal(client.state?.running, true);
     await vscode.commands.executeCommand("icpcLive.stopRun");
 
     const stopped = await until(
@@ -592,7 +593,8 @@ export async function run(): Promise<void> {
     await until("the room to show that nothing runs", () => client.state?.running === false);
     // This window announced "runs", so its room updates list summaries.
     assert.equal(client.state?.runs?.at(-1)?.stopped, true);
-    step("Stop Run ends an endless program; the teammate sees that it was stopped");
+    assert.match(api.runOutputText(), /^\[Stopped by Alice\]/, "the result replaced the live output");
+    step("an endless program's output appears while it runs; Stop Run ends it; the teammate sees that it was stopped");
 
     // --- Stress test ---------------------------------------------------------------------------
     // The generator prints its seed modulo 7; the solution is wrong from 3 on.
@@ -652,6 +654,77 @@ export async function run(): Promise<void> {
 
     assert.equal(stressDiff.modified.toString(), at("S/stress.out").toString());
     step("Stress Test finds the failing input, saves it next to the solution and opens a comparison");
+
+    // --- Interactive ---------------------------------------------------------------------------
+    // The interactor asks once and accepts only the number in the test's input file.
+    await fs.writeFile(
+      at("I/interactor.py"),
+      text(
+        "import sys\nsecret = open(sys.argv[1]).read().strip()\nprint('guess', flush=True)\n" +
+          "reply = sys.stdin.readline().strip()\nsys.exit(0 if reply == secret else f'expected {secret}, got {reply}')\n"
+      )
+    );
+    await fs.writeFile(at("I/sol.py"), text("input()\nprint(42, flush=True)\n"));
+    await fs.writeFile(at("I/1.in"), text("42\n"));
+    await fs.writeFile(at("I/2.in"), text("7\n"));
+    await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(at("I/sol.py")));
+    await until("the room to switch to the interactive solution", () => client.state?.activeFilePath === "I/sol.py");
+    assert.equal(client.can("interactive"), true, "the server runs interactive problems");
+
+    const beforeInteractive = bob.messages.length;
+
+    await vscode.commands.executeCommand("icpcLive.runInteractive");
+
+    const interactiveItems = await until(
+      "the Tests view to show the interactive results",
+      () => {
+        const view = api.testViewItems();
+
+        return view[0]?.label === "1 of 2 passed" && view[0].description.includes("interactor") ? view : undefined;
+      },
+      30_000
+    );
+
+    assert.deepEqual(
+      interactiveItems.map((item) => [item.label, item.description.split(" · ")[0]]),
+      [
+        ["1 of 2 passed", "I/sol.py with I/interactor.py"],
+        ["Test 1", "accepted"],
+        ["Test 2", "wrong answer"],
+      ]
+    );
+
+    // Bob's client predates tests: it gets the summary, with the conversation.
+    const interactiveSummary = await until("the teammate to get the interactive summary", () =>
+      bob.messages
+        .slice(beforeInteractive)
+        .find(
+          (message): message is RunResultMessage =>
+            message.type === "run_result" && message.kind === "tests" && message.status === "ok"
+        )
+    );
+
+    assert.match(interactiveSummary.output, /^\[Interactive tests by Alice: 1 of 2 passed\]/);
+    assert.match(interactiveSummary.output, /< guess\n> 42\n/);
+
+    // Clicking the failing test opens its conversation instead of a comparison.
+    const rejected = interactiveItems[2];
+
+    assert.ok(rejected.kind === "test");
+    await vscode.commands.executeCommand("icpcLive.showTestResult", rejected.runId, rejected.index);
+
+    const conversation = await until("the conversation to open", () => {
+      const document = vscode.window.activeTextEditor?.document;
+
+      return document?.uri.scheme === "icpc-test-output" && document.uri.path.endsWith("conversation")
+        ? document
+        : undefined;
+    });
+
+    assert.match(conversation.getText(), /^Test 2: wrong answer/);
+    assert.match(conversation.getText(), /\nexpected 7, got 42\n/);
+    assert.match(conversation.getText(), /< guess\n> 42\n/);
+    step("Run Interactive runs the solution against interactor.py on each test; the Tests view and the conversation show it");
 
     // --- Run settings ---------------------------------------------------------------------------
     assert.equal(client.can("run_config"), true, "the server has run settings");

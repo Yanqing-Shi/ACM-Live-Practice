@@ -260,6 +260,7 @@ export function parseClientMessage(value: unknown): ParsedClientMessage {
       break;
 
     case "run_tests":
+    case "run_interactive":
       if (!isOptionalString(value.activeFilePath, path)) {
         return invalid("Invalid activeFilePath");
       }

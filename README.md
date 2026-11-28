@@ -36,7 +36,7 @@ A file's ending decides how it runs. The versions are those of the Docker image 
 | Python | `.py` | Python 3.13, PyPy 7.3 | CPython, or PyPy as a run setting |
 | Java | `.java` | OpenJDK 21 | `javac`, then the class named like the file, or `Main`. Java 8 code runs on it too. |
 | Kotlin | `.kt` | when built in | Off in the sandbox unless enabled (`ENABLE_KOTLIN`): a compile needs about 1 GB |
-| JavaScript | `.js` | Node.js 22 | Node, with Codeforces' V8 functions added: `readline()` returns the next input line (undefined at the end), `print()` and `write()` write with and without a newline. Programs written for Codeforces' "JavaScript" or "Node.js" both run. |
+| JavaScript | `.js` | Node.js 22 | Node, with Codeforces' V8 functions added: `readline()` returns the next input line (undefined at the end), `print()` writes a line and flushes, `write()` writes without a newline and, as on Codeforces, without flushing. Programs written for Codeforces' "JavaScript" or "Node.js" both run. |
 | Perl | `.pl` | Perl 5.40 | `perl` |
 | Ruby | `.rb` | Ruby 3.3 | `ruby` |
 | PHP | `.php` | PHP 8.4 | `php` without a `php.ini`, without PHP's own memory limit (the run's applies), errors on stderr |

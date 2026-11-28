@@ -249,6 +249,40 @@ test("guess the number: the solution and the interactor talk, and every test is 
   assert.match(result.output, /^\[Interactive tests by Alice: 2 of 2 passed\]\nSolution: G\/sol\.py\nInteractor: G\/interactor\.py\n/);
 });
 
+test("a JavaScript solution reads each reply with Codeforces' readline() as it arrives", options, async () => {
+  const room = { ...roomWith([]), activeFilePath: "G/sol.js" };
+
+  room.files = [
+    {
+      path: "G/sol.js",
+      content: `let low = 1, high = 1000;
+for (;;) {
+  const guess = (low + high) >> 1;
+  print(guess);
+  const reply = readline();
+  if (reply === "correct") break;
+  if (reply === "higher") low = guess + 1;
+  else high = guess - 1;
+}
+`,
+    },
+    { path: "G/interactor.py", content: guessInteractor },
+    { path: "G/1.in", content: "37\n" },
+  ];
+
+  const prepared = prepareTestRun(room, "Alice", deps(), "G/sol.js", { interactive: true });
+
+  assert.ok(prepared.ok, prepared.ok ? "" : prepared.reason);
+  await prepared.start({ onCase: () => {} });
+
+  const run = room.testRun as TestRun;
+
+  assert.deepEqual(
+    run.cases.map((testCase) => [testCase.name, testCase.verdict]),
+    [["1", "accepted"]]
+  );
+});
+
 test("the interactor's complaint is the message of a wrong answer, whichever side ends first", options, async () => {
   // The solution guesses 500 and leaves: the interactor finds its input closed.
   const leaves = await runInteractive(guessFiles(guessSolution({ first: "print(500, flush=True)\nraise SystemExit" })));

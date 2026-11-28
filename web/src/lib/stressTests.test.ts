@@ -56,6 +56,9 @@ const files = (...paths: string[]) => paths.map((path) => ({ path }));
 describe("finding the programs", () => {
   test("gen.* and brute.* are looked for next to the solution, as the server does", () => {
     expect(findStressProgram(files("A/sol.cpp", "A/gen.py", "A/gen.kt"), "A/sol.cpp", "gen")).toBe("A/gen.py");
+    // The added languages come after the old ones.
+    expect(findStressProgram(files("A/sol.go", "A/gen.rs", "A/gen.js"), "A/sol.go", "gen")).toBe("A/gen.js");
+    expect(findStressProgram(files("A/sol.go", "A/brute.go"), "A/sol.go", "brute")).toBe("A/brute.go");
     expect(findStressProgram(files("A/sol.cpp", "A/gen.py", "A/gen.cpp"), "A/sol.cpp", "gen")).toBe("A/gen.cpp");
     expect(findStressProgram(files("sol.py", "brute.java"), "sol.py", "brute")).toBe("brute.java");
     expect(findStressProgram(files("A/sol.py", "gen.py", "A/B/gen.py"), "A/sol.py", "gen")).toBeUndefined();

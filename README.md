@@ -10,7 +10,7 @@ Three people open the same link, enter a team code, and work in one workspace. O
 - **One controller.** The server enforces it: observers cannot edit, run, or change input. Control passes on request, or the controller hands it to a teammate by clicking their name. A request does not wait forever on a controller who walked away: if they do nothing for a minute while someone asks (and at least 10 seconds after the request), control passes to whoever asked first. Both see the countdown; typing, running code or declining keeps the keyboard.
 - **Shared editing.** Monaco editor, live for everyone. Each member picks their own font size, tab size, line wrapping and Vim keys (room menu, **Editor settings**); these stay in their browser.
 - **See where the controller is, and point.** Observers see the controller's cursor and selection, and their editor scrolls along when the cursor leaves the view (scrolling by hand pauses that until Follow). Anyone, a coach too, can highlight lines for everyone for a few seconds: click a line number, or use **Point Here for Everyone** in the editor's right-click menu (in VS Code, **ICPC Live: Point Here**).
-- **Run code.** C, C++, Python, Java, and optionally Kotlin, with typed input or an `input.in` file. Results show time and memory when the sandbox is on. While the program runs, everyone sees its error output and the output it flushes as it comes; output it keeps in its buffer (stdout to a pipe is block-buffered, as on a judge) appears when it exits, with the complete result. While something runs, the controller's Run button turns into **Stop**: it ends a program that hangs, or a run still waiting for a free runner, and everyone sees who stopped it.
+- **Run code.** C, C++, Python, Java, JavaScript, Perl, Ruby, PHP, Pike, Pascal, Rust and Go, and optionally Kotlin (see [Languages](#languages)), with typed input or an `input.in` file. Results show time and memory when the sandbox is on. While the program runs, everyone sees its error output and the output it flushes as it comes; output it keeps in its buffer (stdout to a pipe is block-buffered, as on a judge) appears when it exits, with the complete result. While something runs, the controller's Run button turns into **Stop**: it ends a program that hangs, or a run still waiting for a free runner, and everyone sees who stopped it.
 - **Sample tests.** Put `1.in` (the input) and `1.ans` (the expected output) next to the solution, and so on for more tests, then press **Run tests** (`Ctrl+Shift+Enter`). The solution is compiled once and run on every test; everyone sees a verdict per test and the expected output beside the actual one. Outputs are compared token by token; letter case and numbers within 1e-6 pass as "approximately".
 - **Interactive problems.** Put the interactor next to the solution as `interactor.py` (or `.cpp`, …): it gets each test's `.in` file as its first argument, talks to the solution through their standard input and output, and exits with 0 to accept (anything else is a wrong answer, with what it printed to stderr as the reason). **Run tests** then reads **Run interactive**: both programs run at the same time with each one's output piped into the other's input, once per test (or once with no input when the folder has no tests), and everyone sees the verdicts and each test's conversation. Both programs must flush after each line; when both end up waiting for each other, the verdict says so ("missing flush?").
 - **Stress testing.** Put a generator (`gen.py` or `gen.cpp`, …, printing one random input from the seed given as its first argument) and a brute force (`brute.py`, …, a simple solution you trust) next to the solution and press **Stress test**. The server runs the generator with seed after seed and feeds both solutions until their outputs differ, for up to 10 seconds by default; everyone watches the progress in the Stress tab. The failing case is saved as `stress.in`, `stress.ans` and `stress.out`, which makes it a sample test for Run tests.
@@ -25,9 +25,31 @@ Three people open the same link, enter a team code, and work in one workspace. O
 
 Problem statements and judging stay on Codeforces, QOJ, or wherever the contest lives. This app does not know about problems and does not judge submissions.
 
+## Languages
+
+A file's ending decides how it runs. The versions are those of the Docker image (Debian trixie); without the sandbox, whatever is installed runs. Sample tests, stress testing and interactive problems work in every language, and the helper programs (`gen.*`, `brute.*`, `interactor.*`) may be in any of them.
+
+| Language | Ending | In the image | How it runs |
+| --- | --- | --- | --- |
+| C++ | `.cpp` | GCC 14 | `g++ -std=c++17 -O2` (the standard and a debug build are run settings) |
+| C | `.c` | GCC 14 | `gcc -O2` (a debug build is a run setting) |
+| Python | `.py` | Python 3.13, PyPy 7.3 | CPython, or PyPy as a run setting |
+| Java | `.java` | OpenJDK 21 | `javac`, then the class named like the file, or `Main`. Java 8 code runs on it too. |
+| Kotlin | `.kt` | when built in | Off in the sandbox unless enabled (`ENABLE_KOTLIN`): a compile needs about 1 GB |
+| JavaScript | `.js` | Node.js 22 | Node, with Codeforces' V8 functions added: `readline()` returns the next input line (undefined at the end), `print()` and `write()` write with and without a newline. Programs written for Codeforces' "JavaScript" or "Node.js" both run. |
+| Perl | `.pl` | Perl 5.40 | `perl` |
+| Ruby | `.rb` | Ruby 3.3 | `ruby` |
+| PHP | `.php` | PHP 8.4 | `php` without a `php.ini`, without PHP's own memory limit (the run's applies), errors on stderr |
+| Pike | `.pike` | Pike 8.0 | `pike` |
+| Pascal | `.pas` | Free Pascal 3.2.2 | `fpc -O2`, in Free Pascal's default mode; `{$mode delphi}` or `{$mode objfpc}` at the top switches. Units (`uses`) and include files next to the program are found. |
+| Rust | `.rs` | Rust 1.85 | `rustc --edition=2021 -O`; modules (`mod x;`) next to the program are found |
+| Go | `.go` | Go 1.24 | One file, compiled against the standard library the image compiles once. It has the packages contest code uses: `bufio`, `bytes`, `cmp`, `container/*`, `encoding/binary`, `encoding/json`, `errors`, `fmt`, `hash/crc32`, `hash/fnv`, `io`, `io/ioutil`, `iter`, `log`, `maps`, `math`, `math/big`, `math/bits`, `math/cmplx`, `math/rand`, `math/rand/v2`, `os`, `reflect`, `regexp`, `runtime`, `runtime/debug`, `slices`, `sort`, `strconv`, `strings`, `sync`, `sync/atomic`, `text/tabwriter`, `time`, `unicode/*`. Importing another one is a compile error; the Dockerfile says how to include the whole library. |
+
+Codeforces judges on Windows and this server runs Linux, so a few things differ even in the same language. For example `long` is 32 bits in C and C++ on Codeforces and 64 bits here.
+
 ## Run it locally
 
-Requires Node.js 22 and, for running code, the compilers you want (`g++`, `gcc`, `python3`, `javac`, `kotlinc`, and optionally `pypy3`).
+Requires Node.js 22 and, for running code, the compilers and interpreters you want: `g++`, `gcc`, `python3`, `javac`, `kotlinc`, `perl`, `ruby`, `php`, `pike`, `fpc`, `rustc`, `go`, and optionally `pypy3`. JavaScript runs on the server's own Node.
 
 ```sh
 npm install

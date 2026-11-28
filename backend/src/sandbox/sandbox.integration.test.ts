@@ -119,6 +119,53 @@ test("sandbox: Python and Java run", options, async () => {
   assert.match(java.stdout, /java-ok/);
 });
 
+test("sandbox: JavaScript, Perl, Ruby, PHP, Pike, Free Pascal, Rust and Go run", options, async () => {
+  // Each adds the two numbers of its input. The compiled ones compile in a
+  // read-only workspace, and Go against the image's precompiled library.
+  const programs: Array<[string, string]> = [
+    ["a.js", 'const [a, b] = readline().split(" ").map(Number);\nprint(a + b);\n'],
+    ["b.js", 'const [a, b] = require("fs").readFileSync(0, "utf8").split(" ").map(Number);\nconsole.log(a + b);\n'],
+    ["a.pl", 'my ($a, $b) = split " ", <STDIN>;\nprint $a + $b, "\\n";\n'],
+    ["a.rb", "a, b = gets.split.map(&:to_i)\nputs a + b\n"],
+    ["a.php", '<?php\n[$a, $b] = array_map("intval", explode(" ", trim(fgets(STDIN))));\necho $a + $b, "\\n";\n'],
+    [
+      "a.pike",
+      'int main() {\n  array(int) v = (array(int)) (Stdio.stdin->gets() / " ");\n  write("%d\\n", v[0] + v[1]);\n  return 0;\n}\n',
+    ],
+    ["a.pas", "program a;\nvar x, y: longint;\nbegin\n  readln(x, y);\n  writeln(x + y);\nend.\n"],
+    [
+      "a.rs",
+      'use std::io::Read;\nfn main() {\n    let mut s = String::new();\n    std::io::stdin().read_to_string(&mut s).unwrap();\n    let v: Vec<i64> = s.split_whitespace().map(|x| x.parse().unwrap()).collect();\n    println!("{}", v[0] + v[1]);\n}\n',
+    ],
+    [
+      "a.go",
+      'package main\n\nimport (\n\t"bufio"\n\t"fmt"\n\t"os"\n)\n\nfunc main() {\n\tvar a, b int\n\tfmt.Fscan(bufio.NewReader(os.Stdin), &a, &b)\n\tfmt.Println(a + b)\n}\n',
+    ],
+  ];
+
+  for (const [path, content] of programs) {
+    const result = await run(room([{ path, content }], path, "20 22\n"));
+
+    assert.equal(result.status, "ok", `${path}: ${result.output}`);
+    assert.equal(result.stdout.trim(), "42", path);
+  }
+});
+
+test("sandbox: Rust and Go builds are kept, and run again without compiling", options, async () => {
+  for (const [path, content] of [
+    ["k.rs", 'fn main() { println!("kept-rust"); }\n'],
+    ["k.go", 'package main\n\nimport "fmt"\n\nfunc main() { fmt.Println("kept-go") }\n'],
+  ]) {
+    const target = room([{ path, content }], path);
+    const first = await run(target);
+    const second = await run(target);
+
+    assert.equal(first.status, "ok", first.output);
+    assert.equal(second.compileCached, true, path);
+    assert.match(second.stdout, /kept-/);
+  }
+});
+
 test("sandbox: a fork bomb is contained and leaves nothing behind", options, async () => {
   const bomb = runC("  while (1) fork();");
   // Another room must still be served while the bomb is running.

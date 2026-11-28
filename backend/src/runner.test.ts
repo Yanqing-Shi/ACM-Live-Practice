@@ -5,6 +5,7 @@ import test from "node:test";
 import { findRunDetails } from "./runDetails";
 import { runCodeInRoom } from "./runner";
 import { runTestsInRoom } from "./runTests";
+import { findGoLibrary } from "./sandbox/languages";
 import { findOnPath, sanitizersAvailable } from "./sandbox/toolchain";
 import { prepareStressRun } from "./stressTest";
 import type { FileItem, Room, RunResultMessage, TestCaseResultMessage } from "./types";
@@ -484,6 +485,207 @@ fun main() {
   assertSuccessfulRun(result);
   assert.match(result.stdout, /17/);
 });
+
+/** Run `source` as `path` with `input`, and return the result. */
+async function runSource(path: string, source: string, input = ""): Promise<RunResultMessage> {
+  const room = createRoom([{ path, content: source }], path, { consoleInput: input });
+
+  return (await runRoom(room)).result;
+}
+
+test("runs JavaScript written for Codeforces' V8 (readline, print, write) or for Node", async () => {
+  const v8 = await runSource(
+    "a.js",
+    `const [a, b] = readline().split(" ").map(Number);
+print(a + b, [1, 2]);
+let line, rest = 0;
+while ((line = readline()) !== undefined) rest++;
+write("rest:", rest);
+print();
+`,
+    "2 3\nx\r\ny"
+  );
+
+  assertSuccessfulRun(v8);
+  assert.equal(v8.stdout, "5 1,2\nrest: 2\n");
+  assert.match(v8.output, /\[JavaScript, time limit/);
+
+  const node = await runSource(
+    "b.js",
+    `const lines = require("fs").readFileSync(0, "utf8").trim().split("\\n");
+console.log(lines.map(Number).reduce((x, y) => x + y));
+`,
+    "4\n5\n"
+  );
+
+  assertSuccessfulRun(node);
+  assert.equal(node.stdout.trim(), "9");
+});
+
+test("runs Perl", { skip: !commandExists("perl") }, async () => {
+  const result = await runSource("a.pl", 'my ($a, $b) = split " ", <STDIN>;\nprint $a + $b, "\\n";\n', "6 7\n");
+
+  assertSuccessfulRun(result);
+  assert.equal(result.stdout.trim(), "13");
+});
+
+test("runs Ruby", { skip: !commandExists("ruby") }, async () => {
+  const result = await runSource("a.rb", "a, b = gets.split.map(&:to_i)\nputs a * b\n", "6 7\n");
+
+  assertSuccessfulRun(result);
+  assert.equal(result.stdout.trim(), "42");
+});
+
+test("runs PHP, with warnings on stderr and no PHP memory limit", { skip: !commandExists("php") }, async () => {
+  const result = await runSource(
+    "a.php",
+    `<?php
+[$a, $b] = array_map("intval", explode(" ", trim(fgets(STDIN))));
+echo $a + $b, "\\n";
+echo $undefined;
+$big = str_repeat("x", 150 * 1024 * 1024);
+echo strlen($big) > 0 ? "big\\n" : "";
+`,
+    "6 7\n"
+  );
+
+  assertSuccessfulRun(result);
+  assert.equal(result.stdout, "13\nbig\n");
+  assert.match(result.stderr, /Undefined variable \$undefined/);
+});
+
+test("runs Pike", { skip: !commandExists("pike") }, async () => {
+  const result = await runSource(
+    "a.pike",
+    `int main() {
+  array(int) v = (array(int)) (Stdio.stdin->gets() / " ");
+  write("%d\\n", v[0] + v[1]);
+  return 0;
+}
+`,
+    "6 7\n"
+  );
+
+  assertSuccessfulRun(result);
+  assert.equal(result.stdout.trim(), "13");
+});
+
+test("runs Free Pascal, and reports compile errors", { skip: !commandExists("fpc") }, async () => {
+  const room = createRoom(
+    [{ path: "A/main.pas", content: "program a;\nvar x, y: longint;\nbegin\n  readln(x, y);\n  writeln(x + y);\nend.\n" }],
+    "A/main.pas",
+    { consoleInput: "6 7\n" }
+  );
+  const first = await runRoom(room);
+
+  room.consoleInput = "1 2\n";
+  const second = await runRoom(room);
+
+  assertSuccessfulRun(first.result);
+  assert.equal(first.result.stdout.trim(), "13");
+  assert.equal(second.result.compileCached, true);
+  assert.equal(second.result.stdout.trim(), "3");
+
+  const broken = await runSource("b.pas", "program b;\nbegin\n  writeln(nothing);\nend.\n");
+
+  assert.equal(broken.status, "compile_error");
+  assert.match(broken.output, /b\.pas\(3,\d+\) Error: Identifier not found "nothing"/);
+  assert.doesNotMatch(broken.output, /Free Pascal Compiler version/);
+});
+
+test("runs Rust, and reuses the build until a module changes", { skip: !commandExists("rustc") }, async () => {
+  const room = createRoom(
+    [
+      {
+        path: "R/main.rs",
+        content: `mod helper;
+use std::io::Read;
+fn main() {
+    let mut s = String::new();
+    std::io::stdin().read_to_string(&mut s).unwrap();
+    let v: Vec<i64> = s.split_whitespace().map(|x| x.parse().unwrap()).collect();
+    println!("{}", helper::combine(v[0], v[1]));
+}
+`,
+      },
+      { path: "R/helper.rs", content: "pub fn combine(a: i64, b: i64) -> i64 { a + b }\n" },
+    ],
+    "R/main.rs",
+    { consoleInput: "6 7\n" }
+  );
+
+  const first = await runRoom(room);
+  room.consoleInput = "10 20\n";
+  const second = await runRoom(room);
+  updateFileContent(room, "R/helper.rs", "pub fn combine(a: i64, b: i64) -> i64 { a * b }\n");
+  const third = await runRoom(room);
+
+  assertSuccessfulRun(first.result);
+  assert.equal(first.result.stdout.trim(), "13");
+  assert.match(first.result.output, /\[Rust 2021, time limit/);
+  assert.equal(second.result.compileCached, true);
+  assert.equal(second.result.stdout.trim(), "30");
+  assert.equal(third.result.compileCached, false);
+  assert.equal(third.result.stdout.trim(), "200");
+});
+
+const goSource = `package main
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"sort"
+)
+
+func main() {
+	in := bufio.NewReader(os.Stdin)
+	var a, b int
+	fmt.Fscan(in, &a, &b)
+	v := []int{b, a}
+	sort.Ints(v)
+	fmt.Println(a+b, v)
+}
+`;
+
+test("runs Go with go build on a machine without the precompiled library", { skip: !commandExists("go") }, async () => {
+  const saved = process.env.ICPC_GO_DIR;
+
+  // Point at a directory without importcfg, so go build is used.
+  process.env.ICPC_GO_DIR = "/nonexistent-icpc-go";
+
+  try {
+    const result = await runSource("a.go", goSource, "7 6\n");
+
+    assertSuccessfulRun(result);
+    assert.equal(result.stdout.trim(), "13 [6 7]");
+  } finally {
+    if (saved === undefined) delete process.env.ICPC_GO_DIR;
+    else process.env.ICPC_GO_DIR = saved;
+  }
+});
+
+test(
+  "runs Go against a precompiled standard library, as in the image (ICPC_GO_DIR)",
+  { skip: !findGoLibrary() || !process.env.ICPC_GO_DIR },
+  async () => {
+    const room = createRoom([{ path: "a.go", content: goSource }], "a.go", { consoleInput: "7 6\n" });
+    const first = await runRoom(room);
+    const second = await runRoom(room);
+
+    assertSuccessfulRun(first.result);
+    assert.equal(first.result.stdout.trim(), "13 [6 7]");
+    assert.equal(second.result.compileCached, true);
+
+    const missing = await runSource(
+      "b.go",
+      'package main\n\nimport "net/smtp"\n\nfunc main() { _ = smtp.PlainAuth }\n'
+    );
+
+    assert.equal(missing.status, "compile_error");
+    assert.match(missing.output, /could not import net\/smtp/);
+  }
+);
 
 test("uses input.in next to the active file", { skip: !commandExists("g++") }, async () => {
   const room = createRoom(

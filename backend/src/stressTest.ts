@@ -101,7 +101,8 @@ function inFolder(dir: string, name: string): string {
 
 /**
  * `gen.*` or `brute.*` directly next to the solution: the first that exists
- * of `<name>.cpp`, `.c`, `.py`, `.java` and `.kt`.
+ * of `<name>.cpp`, `.c`, `.py`, `.java`, `.kt` and the other runnable endings
+ * (see `findProgramNextTo`).
  */
 export function findStressProgram(
   files: ReadonlyArray<{ path: string }>,

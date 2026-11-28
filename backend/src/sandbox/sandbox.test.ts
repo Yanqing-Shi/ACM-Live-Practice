@@ -9,7 +9,7 @@ import { findRunDetails } from "../runDetails";
 import { runCodeInRoom } from "../runner";
 import type { FileItem, Room, RunConfig, RunResultMessage } from "../types";
 import { mergeSyncedFilesIntoRoom, scanWorkspace } from "../workspace";
-import { buildProgram, isCFamilyPath, parseDependencyFile } from "./build";
+import { buildProgram, isCFamilyPath, parseDependencyFile, parseRustDependencyFile } from "./build";
 import {
   createBuildCache,
   hashContent,
@@ -22,14 +22,19 @@ import { buildPrecompiledHeader, profilesNamed } from "./buildPch";
 import { DirectExecutor } from "./directExecutor";
 import type { ExecDirs, ExecRequest, ExecResult, Executor } from "./executor";
 import { createExecutorFromEnv, isKotlinEnabled, resolveRunnerMode } from "./index";
+import { JS_PRELUDE_URL } from "./jsPrelude";
 import {
   allCppProfiles,
   compileCommand,
   CPP_PROFILE,
   cppProfile,
+  DEFAULT_GO_LIBRARY_DIR,
   DEFAULT_RUN_CONFIG,
   describeProfile,
+  findGoLibrary,
   findPrecompiledHeader,
+  getLanguageFromPath,
+  PROGRAM_EXTENSIONS,
   pchRoot,
   precompileCommand,
   runCommand,
@@ -203,6 +208,154 @@ test("sandboxed commands use absolute tools and keep binaries out of the workspa
   const kotlin = context({ language: "kotlin", sourcePath: "/box/a.kt" });
   assert.equal(compileCommand(kotlin)?.argv[0], "/opt/kotlinc/bin/kotlinc");
   assert.deepEqual(runCommand(kotlin, "").argv.slice(-2), ["-jar", "/build/program.jar"]);
+});
+
+test("the languages added for Codeforces run with absolute tools in the jail", () => {
+  const interpreted: Array<[LanguageContext["language"], string, string[]]> = [
+    ["javascript", "/box/a.js", [process.execPath, "--import", JS_PRELUDE_URL, "/box/a.js"]],
+    ["perl", "/box/a.pl", ["/usr/bin/perl", "/box/a.pl"]],
+    ["ruby", "/box/a.rb", ["/usr/bin/ruby", "/box/a.rb"]],
+    [
+      "php",
+      "/box/a.php",
+      ["/usr/bin/php", "-n", "-d", "memory_limit=-1", "-d", "display_errors=stderr", "/box/a.php"],
+    ],
+    ["pike", "/box/a.pike", ["/usr/bin/pike", "/box/a.pike"]],
+  ];
+
+  for (const [language, sourcePath, argv] of interpreted) {
+    const target = context({ language, sourcePath });
+
+    assert.equal(compileCommand(target), null, language);
+    assert.deepEqual(runCommand(target, "").argv, argv, language);
+  }
+
+  const rust = context({ language: "rust", sourcePath: "/box/A/main.rs" });
+  assert.deepEqual(compileCommand(rust)?.argv, [
+    "/usr/bin/rustc",
+    "--edition=2021",
+    "-O",
+    "--out-dir",
+    "/build",
+    "--emit=link=/build/program,dep-info=/build/program.d",
+    "/box/A/main.rs",
+  ]);
+  assert.deepEqual(runCommand(rust, "").argv, ["/build/program"]);
+
+  // Without a library found on this machine, a sandboxed compile still uses the image's path.
+  const go = context({ language: "go", sourcePath: "/box/A/main.go", goDir: null });
+  const goCompile = compileCommand(go);
+  assert.deepEqual(goCompile?.argv.slice(0, 2), ["/bin/sh", "-c"]);
+  assert.deepEqual(goCompile?.argv.slice(3), [
+    `${DEFAULT_GO_LIBRARY_DIR}/tool/compile`,
+    `${DEFAULT_GO_LIBRARY_DIR}/importcfg`,
+    "/build/main.a",
+    "/box/A/main.go",
+    `${DEFAULT_GO_LIBRARY_DIR}/tool/link`,
+    "/build/program",
+  ]);
+  // Paths reach the shell as arguments, never inside its script.
+  assert.doesNotMatch(goCompile?.argv[2] ?? "", /\/(box|build|usr)/);
+  assert.deepEqual(runCommand(go, "").argv, ["/build/program"]);
+
+  const pascal = context({ language: "pascal", sourcePath: "/box/A/main.pas" });
+  const libDir = `/usr/lib/${process.arch === "arm64" ? "aarch64" : "x86_64"}-linux-gnu`;
+  assert.deepEqual(compileCommand(pascal)?.argv, [
+    "/usr/bin/fpc",
+    "-n",
+    `-Fu${libDir}/fpc/$fpcversion/units/$fpctarget/*`,
+    `-Fl${libDir}`,
+    "-O2",
+    "-vew",
+    "-l-",
+    "-FU/build",
+    "-o/build/program",
+    "/box/A/main.pas",
+  ]);
+  assert.deepEqual(runCommand(pascal, "").argv, ["/build/program"]);
+
+  assert.deepEqual(
+    (["javascript", "perl", "ruby", "php", "pike", "pascal", "rust", "go"] as const).map((language) =>
+      describeProfile(language)
+    ),
+    ["JavaScript", "Perl", "Ruby", "PHP", "Pike", "Free Pascal", "Rust 2021", "Go"]
+  );
+});
+
+test("on a development machine the added languages use the tools on PATH", () => {
+  const host = (overrides: Partial<LanguageContext>) =>
+    context({ sandboxed: false, buildDir: "/tmp/b", ...overrides });
+
+  assert.equal(compileCommand(host({ language: "rust", sourcePath: "/tmp/w/a.rs" }))?.argv[0], "rustc");
+  assert.deepEqual(compileCommand(host({ language: "go", sourcePath: "/tmp/w/a.go" })), {
+    argv: ["go", "build", "-o", "/tmp/b/program", "/tmp/w/a.go"],
+    env: { GOTOOLCHAIN: "local" },
+  });
+  // A precompiled library (ICPC_GO_DIR) is used where there is one.
+  assert.deepEqual(
+    compileCommand(host({ language: "go", sourcePath: "/tmp/w/a.go", goDir: "/opt/go-lib" }))?.argv.slice(3, 5),
+    ["/opt/go-lib/tool/compile", "/opt/go-lib/importcfg"]
+  );
+  assert.deepEqual(compileCommand(host({ language: "pascal", sourcePath: "/tmp/w/a.pas" }))?.argv, [
+    "fpc",
+    "-O2",
+    "-vew",
+    "-l-",
+    "-FU/tmp/b",
+    "-o/tmp/b/program",
+    "/tmp/w/a.pas",
+  ]);
+
+  for (const [language, tool] of [
+    ["perl", "perl"],
+    ["ruby", "ruby"],
+    ["php", "php"],
+    ["pike", "pike"],
+    ["javascript", process.execPath],
+  ] as const) {
+    assert.equal(runCommand(host({ language, sourcePath: "/tmp/w/x" }), "").argv[0], tool, language);
+  }
+});
+
+test("a file's ending decides its language, as in the clients", () => {
+  const cases: Array<[string, string | null]> = [
+    ["A/main.cpp", "cpp"],
+    ["a.c", "c"],
+    ["a.py", "python"],
+    ["Main.java", "java"],
+    ["a.kt", "kotlin"],
+    ["B/sol.js", "javascript"],
+    ["a.pl", "perl"],
+    ["a.rb", "ruby"],
+    ["a.php", "php"],
+    ["a.pike", "pike"],
+    ["a.pas", "pascal"],
+    ["src/main.rs", "rust"],
+    ["a.go", "go"],
+    [".cpp", "cpp"],
+    ["a.ts", null],
+    ["a.pp", null],
+    ["a.JS", null],
+    ["Makefile", null],
+    ["dir.go/README", null],
+    ["1.in", null],
+  ];
+
+  for (const [file, language] of cases) {
+    assert.equal(getLanguageFromPath(file), language, file);
+  }
+
+  // Helper programs (gen.*, brute.*, interactor.*) keep the old languages first.
+  assert.deepEqual(PROGRAM_EXTENSIONS.slice(0, 5), ["cpp", "c", "py", "java", "kt"]);
+  assert.equal(PROGRAM_EXTENSIONS.length, 13);
+});
+
+test("Go's precompiled library is found by its importcfg", () => {
+  const dir = fs.mkdtempSync(path.join(scratch, "go-lib-"));
+
+  assert.equal(findGoLibrary({ ICPC_GO_DIR: dir }), null);
+  fs.writeFileSync(path.join(dir, "importcfg"), "packagefile fmt=/x\n");
+  assert.equal(findGoLibrary({ ICPC_GO_DIR: dir }), dir);
 });
 
 test("a precompiled header is offered to g++ with the compile's own flags", () => {
@@ -884,6 +1037,21 @@ function writeFakeBuild(executor: Executor, req: ExecRequest, options: FakeOptio
       path.join(req.buildDir, "program.d"),
       options.dependencyFile ??
         `${view.build}/program: ${filesRead(view.ws, req.workspaceDir, source).join(" \\\n ")}\n`
+    );
+  }
+
+  if (source.endsWith(".rs")) {
+    // What rustc lists: the source and the module files its `mod x;` lines load.
+    const hostSource = path.join(req.workspaceDir, path.posix.relative(view.ws, source));
+    const modules = [...fs.readFileSync(hostSource, "utf8").matchAll(/^mod (\w+);/gm)].map(
+      ([, name]) => path.posix.join(path.posix.dirname(source), `${name}.rs`)
+    );
+    const read = [source, ...modules].join(" ");
+
+    fs.writeFileSync(
+      path.join(req.buildDir, "program.d"),
+      `${view.build}/program.d: ${read}\n\n${view.build}/program: ${read}\n\n` +
+        [source, ...modules].map((file) => `${file}:\n`).join("")
     );
   }
 }
@@ -1733,6 +1901,75 @@ test("Python has no compile step to cache", async () => {
   assert.doesNotMatch(result.output, cachedLine);
 });
 
+test("Rust builds are reused until a file rustc read, or the set of .rs files, changes", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith(
+    [
+      { path: "A/main.rs", content: "mod helper;\nfn main() { helper::go(); }\n" },
+      { path: "A/helper.rs", content: "pub fn go() {}\n" },
+      { path: "A/1.in", content: "1\n" },
+    ],
+    "A/main.rs"
+  );
+  const executor = fakeExecutor({}, seen);
+
+  await run(room, executor);
+  edit(room, "A/1.in", "2\n");
+  const cached = await run(room, executor);
+  edit(room, "A/helper.rs", "pub fn go() { println!(); }\n");
+  await run(room, executor);
+  edit(room, "A/other.rs", "pub fn x() {}\n");
+  await run(room, executor);
+
+  assert.deepEqual(steps(seen), ["compile", "run", "run", "compile", "run", "compile", "run"]);
+  assert.equal(cached.result.compileCached, true);
+});
+
+test("a Go build depends only on its own file", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith(
+    [
+      { path: "A/sol.go", content: "package main\nfunc main() {}\n" },
+      { path: "A/gen.go", content: "package main\nfunc main() {}\n" },
+    ],
+    "A/sol.go"
+  );
+  const executor = fakeExecutor({}, seen);
+
+  await run(room, executor);
+  edit(room, "A/gen.go", "package main\nfunc main() { println() }\n");
+  const cached = await run(room, executor);
+  edit(room, "A/sol.go", "package main\nfunc main() { println() }\n");
+  await run(room, executor);
+
+  assert.deepEqual(steps(seen), ["compile", "run", "run", "compile", "run"]);
+  assert.equal(cached.result.compileCached, true);
+});
+
+test("Free Pascal builds are reused until a Pascal source or include file changes", async () => {
+  const seen: ExecRequest[] = [];
+  const room = roomWith(
+    [
+      { path: "A/main.pas", content: "program a; uses util; begin end." },
+      { path: "A/util.pas", content: "unit util; interface implementation end." },
+      { path: "A/1.in", content: "1\n" },
+    ],
+    "A/main.pas"
+  );
+  const executor = fakeExecutor({}, seen);
+
+  await run(room, executor);
+  edit(room, "A/1.in", "2\n");
+  const cached = await run(room, executor);
+  edit(room, "A/util.pas", "unit util; interface implementation begin end.");
+  await run(room, executor);
+  edit(room, "A/defs.inc", "{ new include file }");
+  await run(room, executor);
+
+  assert.deepEqual(steps(seen), ["compile", "run", "run", "compile", "run", "compile", "run"]);
+  assert.equal(cached.result.compileCached, true);
+});
+
 test("dropping a room deletes its kept builds", async () => {
   const seen: ExecRequest[] = [];
   const room = cppRoom();
@@ -1813,6 +2050,31 @@ test("dependency files are parsed as GCC writes them", () => {
     "/build/program: /box/a.c\n/box/a.c:\n",
   ]) {
     assert.equal(parseDependencyFile(unreadable), null, JSON.stringify(unreadable));
+  }
+});
+
+test("rustc's dependency list is read: both rules, the empty rules and its comments", () => {
+  const written = [
+    "/build/program.d: /box/A/main.rs /box/A/helper.rs /box/A/data\\ file.txt",
+    "",
+    "/build/program: /box/A/main.rs /box/A/helper.rs /box/A/data\\ file.txt",
+    "",
+    "/box/A/main.rs:",
+    "/box/A/helper.rs:",
+    "/box/A/data\\ file.txt:",
+    "",
+    "# env-dep:HOME=/tmp",
+    "",
+  ].join("\n");
+
+  assert.deepEqual(parseRustDependencyFile(written), [
+    "/box/A/main.rs",
+    "/box/A/helper.rs",
+    "/box/A/data file.txt",
+  ]);
+
+  for (const unreadable of ["", "not a make rule\n", "/box/a.rs:\n", "/build/p: /box/a#b.rs\n", "#env-dep:X\n"]) {
+    assert.equal(parseRustDependencyFile(unreadable), null, JSON.stringify(unreadable));
   }
 });
 

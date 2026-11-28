@@ -13,6 +13,7 @@ import {
   compileCommand,
   cppProfile,
   DEPENDENCY_FILE,
+  findGoLibrary,
   findPrecompiledHeader,
   pchRoot,
   runCommand,
@@ -179,6 +180,47 @@ export function parseDependencyFile(text: string): string[] | null {
   return prerequisites;
 }
 
+/**
+ * The files rustc read, from the dependency list it writes with
+ * `--emit=dep-info`: one rule for the list itself and one for the program,
+ * both naming every source and include_str! file, then an empty rule per
+ * file, and comment lines (`# env-dep:`) for environment variables read.
+ * Null when the text is anything else. Each line is read like GCC's single
+ * rule (see `parseDependencyFile`), so the same escapes apply.
+ */
+export function parseRustDependencyFile(text: string): string[] | null {
+  const files = new Set<string>();
+
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === "" || line.startsWith("# ")) continue;
+
+    const rule = parseDependencyFile(line);
+
+    if (rule) {
+      for (const file of rule) files.add(file);
+      continue;
+    }
+
+    // An empty rule, such as "/box/main.rs:": a name and a colon, no prerequisites.
+    if (!/^(?:[^\s\\]|\\[ #])+:$/.test(line)) return null;
+  }
+
+  return files.size > 0 ? [...files] : null;
+}
+
+/**
+ * The workspace paths that can change a Rust build by merely existing: a new
+ * `x.rs` can be the file `mod x;` loads, or make it ambiguous.
+ */
+function isRustPath(workspacePath: string): boolean {
+  return workspacePath.endsWith(".rs");
+}
+
+/** The sources a Free Pascal compile can read: units and include files by name. */
+function isPascalPath(workspacePath: string): boolean {
+  return /\.(pas|pp|inc|lpr|dpr)$/i.test(workspacePath);
+}
+
 /** The workspace path of a file the compiler read, or null when it is outside the workspace. */
 function toWorkspacePath(dependency: string, viewWorkspace: string): string | null {
   if (!dependency.startsWith("/")) return null;
@@ -201,16 +243,23 @@ function isInFixedDir(dependency: string): boolean {
  */
 function describeInputs(
   language: SupportedLanguage,
+  sourcePath: string,
   files: readonly FileItem[],
   buildDir: string,
   view: ExecutorPaths
 ): BuildInputs | null {
-  if (language === "c" || language === "cpp") {
+  if (language === "c" || language === "cpp" || language === "rust") {
     const raw = readRegularFile(
       path.join(buildDir, DEPENDENCY_FILE),
       MAX_DEPENDENCY_FILE_BYTES
     );
-    const dependencies = raw ? parseDependencyFile(raw.toString("utf8")) : null;
+    const text = raw ? raw.toString("utf8") : null;
+    const dependencies =
+      text === null
+        ? null
+        : language === "rust"
+          ? parseRustDependencyFile(text)
+          : parseDependencyFile(text);
 
     if (!dependencies) return null;
 
@@ -234,17 +283,33 @@ function describeInputs(
       hashes.set(workspacePath, hashContent(content));
     }
 
+    const watches = language === "rust" ? isRustPath : isCFamilyPath;
+
+    return { hashes, watches, watchedPaths: watchedPaths(files, watches) };
+  }
+
+  if (language === "go") {
+    // The compiler is given this one file and reads nothing else from the
+    // workspace: the standard library comes from outside it.
+    const source = files.find((file) => file.path === sourcePath);
+
+    if (!source) return null;
+
     return {
-      hashes,
-      watches: isCFamilyPath,
-      watchedPaths: watchedPaths(files, isCFamilyPath),
+      hashes: new Map([[sourcePath, hashContent(source.content)]]),
+      watches: () => false,
+      watchedPaths: [],
     };
   }
 
-  // Without a dependency list, every source of the language counts: javac
-  // compiles other classes it finds next to the one it was given.
+  // Without a dependency list, every source the compiler might read counts:
+  // javac compiles other classes it finds next to the one it was given, and
+  // Free Pascal finds units and include files by name.
   const extension = language === "java" ? ".java" : ".kt";
-  const watches = (workspacePath: string): boolean => workspacePath.endsWith(extension);
+  const watches =
+    language === "pascal"
+      ? isPascalPath
+      : (workspacePath: string): boolean => workspacePath.endsWith(extension);
 
   return {
     hashes: new Map(
@@ -286,6 +351,8 @@ function languageContext(
     // The same path inside the jail, which sees it through its /usr mount.
     pchDir:
       request.language === "cpp" ? findPrecompiledHeader(cppProfile(request.config)) : null,
+    // Likewise under /usr in the image.
+    goDir: request.language === "go" ? findGoLibrary() : null,
     config: request.config,
   };
 }
@@ -412,7 +479,7 @@ export async function buildProgram(request: BuildRequest): Promise<BuildOutcome>
   };
 
   if (cache) {
-    const inputs = describeInputs(language, request.files, buildDir, view);
+    const inputs = describeInputs(language, request.sourcePath, request.files, buildDir, view);
     const lease = inputs && cache.store.store(cache.room, key, buildDir, { inputs, javaClassName });
 
     if (lease) program.release = lease.release;

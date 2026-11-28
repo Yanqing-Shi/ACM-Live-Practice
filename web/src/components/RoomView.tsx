@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { downloadSnapshot, downloadWorkspaceZip, importSnapshot } from "../lib/api";
 import { formatClock } from "../lib/contest";
-import { editorLanguageForPath, isRunnablePath } from "../lib/language";
+import { editorLanguageForPath, isRunnablePath, RUNNABLE_LANGUAGES } from "../lib/language";
 import {
   getActionAvailabilityState,
   getEditorDisplayState,
@@ -298,7 +298,7 @@ export function RoomView({
         : room.running
           ? "A run is in progress"
           : !isRunnablePath(room.activeFilePath)
-            ? `Open the solution (.cpp, .c, .py, .java or .kt) to stress test it. ${STRESS_HINT}`
+            ? `Open the solution to stress test it. Files that run: ${RUNNABLE_LANGUAGES}. ${STRESS_HINT}`
             : "Not connected";
 
   // Why Run tests is not available, or what it will do.
@@ -313,7 +313,7 @@ export function RoomView({
         : room.running
           ? "A run is in progress"
           : !isRunnablePath(room.activeFilePath)
-            ? `Open the solution (.cpp, .c, .py, .java or .kt) to run the tests next to it. ${TEST_NAMING_HINT}`
+            ? `Open the solution to run the tests next to it. Files that run: ${RUNNABLE_LANGUAGES}. ${TEST_NAMING_HINT}`
             : !hasTests
               ? `No tests next to ${room.activeFilePath} yet. ${TEST_NAMING_HINT}`
               : "Not connected";
@@ -618,7 +618,7 @@ export function RoomView({
                           : !room.activeFilePath
                             ? "Open a file to run it"
                             : !isRunnablePath(room.activeFilePath)
-                              ? "Only .cpp, .c, .py, .java and .kt files can be run"
+                              ? `Only ${RUNNABLE_LANGUAGES} files can be run`
                               : "Not connected"
                   }
                 >

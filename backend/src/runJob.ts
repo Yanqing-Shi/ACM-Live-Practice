@@ -127,7 +127,9 @@ export function languageFor(sourcePath: string, executor: Executor): SupportedLa
   const language = getLanguageFromPath(sourcePath);
 
   if (!language) {
-    throw new Error("Only C, C++, Python, Java, and Kotlin files can be run for now");
+    throw new Error(
+      "Only C, C++, Python, Java, Kotlin, JavaScript, Perl, Ruby, PHP, Pike, Pascal, Rust and Go files can be run"
+    );
   }
 
   if (language === "kotlin" && !isKotlinEnabled(executor)) {

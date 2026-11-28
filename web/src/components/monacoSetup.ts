@@ -7,6 +7,38 @@ self.MonacoEnvironment = {
   getWorker: () => new EditorWorker(),
 };
 
+// Monaco's JavaScript and JSON language services would ask that worker for
+// hints, completions and errors it cannot answer, and every request would
+// end as an error in the console. They are switched off; both keep their
+// syntax colouring, which runs without a worker.
+monaco.typescript.javascriptDefaults.setModeConfiguration({
+  completionItems: false,
+  hovers: false,
+  documentSymbols: false,
+  definitions: false,
+  references: false,
+  documentHighlights: false,
+  rename: false,
+  diagnostics: false,
+  documentRangeFormattingEdits: false,
+  signatureHelp: false,
+  onTypeFormattingEdits: false,
+  codeActions: false,
+  inlayHints: false,
+});
+monaco.json.jsonDefaults.setModeConfiguration({
+  documentFormattingEdits: false,
+  documentRangeFormattingEdits: false,
+  completionItems: false,
+  hovers: false,
+  documentSymbols: false,
+  tokens: true,
+  colors: false,
+  foldingRanges: false,
+  diagnostics: false,
+  selectionRanges: false,
+});
+
 const scheme = window.matchMedia("(prefers-color-scheme: dark)");
 
 /** Monaco's theme for the page's colour scheme. Themes are global in Monaco. */

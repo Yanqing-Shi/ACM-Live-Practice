@@ -37,7 +37,7 @@ import {
   DEFAULT_EDITOR_PREFS,
   sanitizeEditorPrefs,
 } from "./editorPrefs";
-import { editorLanguageForPath, isRunnablePath } from "./language";
+import { editorLanguageForPath, isRunnablePath, PROGRAM_EXTENSIONS } from "./language";
 import {
   getActionAvailabilityState,
   getEditorDisplayState,
@@ -1306,6 +1306,37 @@ describe("editor language", () => {
     expect(editorLanguageForPath("input.in")).toBe("plaintext");
     expect(isRunnablePath("A/main.cpp")).toBe(true);
     expect(isRunnablePath("input.in")).toBe(false);
+  });
+
+  test("the languages added for Codeforces are coloured and can be run", () => {
+    const cases: Array<[string, string]> = [
+      ["a.js", "javascript"],
+      ["a.pl", "perl"],
+      ["a.rb", "ruby"],
+      ["a.php", "php"],
+      ["a.pike", "c"],
+      ["a.pas", "pascal"],
+      ["unit.pp", "pascal"],
+      ["src/main.rs", "rust"],
+      ["a.go", "go"],
+    ];
+
+    for (const [path, language] of cases) {
+      expect(editorLanguageForPath(path)).toBe(language);
+    }
+
+    for (const path of ["a.js", "a.pl", "a.rb", "a.php", "a.pike", "a.pas", "a.rs", "a.go"]) {
+      expect(isRunnablePath(path)).toBe(true);
+    }
+
+    // As on the server: Free Pascal's .pp units and other endings are not run.
+    for (const path of ["unit.pp", "a.ts", "a.JS", "dir.go/README"]) {
+      expect(isRunnablePath(path)).toBe(false);
+    }
+
+    // The server's order for gen.*, brute.* and interactor.*: the old languages first.
+    expect(PROGRAM_EXTENSIONS.slice(0, 5)).toEqual(["cpp", "c", "py", "java", "kt"]);
+    expect(PROGRAM_EXTENSIONS).toHaveLength(13);
   });
 });
 

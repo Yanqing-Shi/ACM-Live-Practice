@@ -2,6 +2,7 @@
 
 ## 0.3.0
 
+- Runs, tests, stress tests and interactive runs work for `.js`, `.pl`, `.rb`, `.php`, `.pike`, `.pas`, `.rs` and `.go` files as well (JavaScript, Perl, Ruby, PHP, Pike, Pascal, Rust and Go), on servers that run them. An older server says it cannot run such a file.
 - Warns you when the contest clock reaches 60, 15, 5 and 1 minutes left and when time is up. Choose the minutes with the `icpcLive.clockAlerts` setting; an empty list turns the warnings off. The status-bar clock turns yellow in the last five minutes.
 - Tells the server its version and which optional protocol features it understands, so newer servers can add features without breaking this extension, and this extension can use them only where the server has them.
 - Each version's `.vsix` is published on the project's GitHub Releases page, so it no longer has to be built or passed around by hand.

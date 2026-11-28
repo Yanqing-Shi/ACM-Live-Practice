@@ -36,6 +36,9 @@ const files = (...paths: string[]) => paths.map((path) => ({ path }));
 
 test("gen.* and brute.* are found next to the solution, as the server finds them", () => {
   assert.equal(findStressProgram(files("A/sol.cpp", "A/gen.py", "A/gen.kt"), "A/sol.cpp", "gen"), "A/gen.py");
+  // The added languages come after the old ones.
+  assert.equal(findStressProgram(files("A/sol.go", "A/gen.rs", "A/gen.js"), "A/sol.go", "gen"), "A/gen.js");
+  assert.equal(findStressProgram(files("A/sol.go", "A/brute.go"), "A/sol.go", "brute"), "A/brute.go");
   assert.equal(findStressProgram(files("A/sol.cpp", "A/gen.py", "A/gen.cpp"), "A/sol.cpp", "gen"), "A/gen.cpp");
   assert.equal(findStressProgram(files("sol.py", "brute.java"), "sol.py", "brute"), "brute.java");
   assert.equal(findStressProgram(files("A/sol.py", "gen.py", "A/B/gen.py"), "A/sol.py", "gen"), undefined);

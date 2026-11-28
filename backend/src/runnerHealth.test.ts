@@ -6,6 +6,7 @@ import test from "node:test";
 import path from "path";
 import express from "express";
 import { registerRoomHttpRoutes } from "./roomHttpRoutes";
+import { DEFAULT_GO_LIBRARY_DIR } from "./sandbox/languages";
 import {
   checkOptionalRunnerHealth,
   checkRunnerHealth,
@@ -167,7 +168,7 @@ test("health endpoints return expected response shapes", async () => {
   });
 });
 
-test("PyPy is checked as an optional runner: missing, it does not make the server unhealthy", async () => {
+test("PyPy and the added languages' toolchains are optional: missing, they do not make the server unhealthy", async () => {
   const optional = await checkOptionalRunnerHealth(25, async (check) => ({
     output: "",
     error: `spawn ${check.command} ENOENT`,
@@ -177,7 +178,16 @@ test("PyPy is checked as an optional runner: missing, it does not make the serve
 
   assert.deepEqual(
     optional.map((runner) => [runner.id, runner.command, runner.available]),
-    [["pypy", "pypy3", false]]
+    [
+      ["pypy", "pypy3", false],
+      ["perl", "perl", false],
+      ["ruby", "ruby", false],
+      ["php", "php", false],
+      ["pike", "pike", false],
+      ["pascal", "fpc", false],
+      ["rust", "rustc", false],
+      ["go", "go", false],
+    ]
   );
 
   await withRouteServer(async (baseUrl) => {
@@ -187,7 +197,10 @@ test("PyPy is checked as an optional runner: missing, it does not make the serve
       optional: Array<{ id: string; available: boolean }>;
     };
 
-    assert.deepEqual(health.optional.map((runner) => runner.id), ["pypy"]);
+    assert.deepEqual(
+      health.optional.map((runner) => runner.id),
+      ["pypy", "perl", "ruby", "php", "pike", "pascal", "rust", "go"]
+    );
     // Whether the server is healthy depends on the required runners only.
     assert.equal(health.ok, health.runners.every((runner) => runner.available));
   });
@@ -245,6 +258,22 @@ test("deployment files keep the sandbox, health check and persistent data wired 
   assert.ok(jdkVersion, "the image installs an OpenJDK");
   assert.match(nsjailConfig, new RegExp(`src: "/etc/java-${jdkVersion}-openjdk"`));
   assert.match(nsjailConfig, new RegExp(`dst: "/etc/java-${jdkVersion}-openjdk"`));
+
+  // The toolchains of the languages added for Codeforces. Perl comes with
+  // build-essential and JavaScript runs on the image's own Node.
+  for (const name of ["golang-go", "rustc", "ruby", "php-cli", "pike8.0-core", "fp-compiler-3.2.2", "fp-units-rtl-3.2.2"]) {
+    assert.match(dockerfile, new RegExp(`^\\s+${name.replace(/[.+]/g, "\\$&")} \\\\$`, "m"), name);
+  }
+
+  // Go compiles in the jail against the standard library the image compiles
+  // once, where the runner looks for it.
+  assert.ok(dockerfile.includes(`ln -s "$(go env GOTOOLDIR)" ${DEFAULT_GO_LIBRARY_DIR}/tool`));
+  assert.ok(dockerfile.includes(`GOCACHE=${DEFAULT_GO_LIBRARY_DIR}/cache`));
+  assert.ok(dockerfile.includes(`> ${DEFAULT_GO_LIBRARY_DIR}/importcfg`));
+  assert.match(dockerfile, /CGO_ENABLED=0/);
+  // Both the library and the image's Node are under /usr, which the jail mounts.
+  assert.match(DEFAULT_GO_LIBRARY_DIR, /^\/usr\//);
+  assert.match(nsjailConfig, /src: "\/usr"\n\s+dst: "\/usr"/);
 
   assert.match(dockerignore, /\*\*\/node_modules/);
   assert.match(dockerignore, /\*\*\/dist/);

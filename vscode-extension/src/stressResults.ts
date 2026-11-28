@@ -1,16 +1,13 @@
 // Stress tests: finding the programs, merging what the server sends, and the
 // text the extension shows. No `vscode` import: this is unit-tested with
 // plain Node.
+import { isRunnablePath, PROGRAM_EXTENSIONS } from "./languages";
 import type { StressOutcome, StressProgressMessage, StressRun } from "./protocol";
 
 /** What the generator and the brute force are. */
 export const STRESS_HINT =
   "A stress test needs two more programs next to the solution: gen.py (or gen.cpp, …) prints one random input and uses its first argument as the random seed; brute.py (or brute.cpp, …) is a simple, slow solution you trust.";
 
-/** Tried in this order for `gen.*` and `brute.*`, as the server does. */
-const EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
-
-const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 
 function folderOf(path: string): string {
   const slash = path.lastIndexOf("/");
@@ -20,8 +17,8 @@ function folderOf(path: string): string {
 
 /**
  * The generator or brute force the server picks when none is named: the
- * first of `gen.cpp`, `gen.c`, `gen.py`, `gen.java`, `gen.kt` next to the
- * solution (and the same for `brute`).
+ * first of `gen.cpp`, `gen.c`, `gen.py`, `gen.java`, `gen.kt` and the other
+ * runnable endings next to the solution (and the same for `brute`).
  */
 export function findStressProgram(
   files: ReadonlyArray<{ path: string }>,
@@ -31,7 +28,7 @@ export function findStressProgram(
   const dir = folderOf(solutionPath);
   const paths = new Set(files.map((file) => file.path));
 
-  return EXTENSIONS.map((extension) => `${dir ? `${dir}/` : ""}${name}.${extension}`).find((path) =>
+  return PROGRAM_EXTENSIONS.map((extension) => `${dir ? `${dir}/` : ""}${name}.${extension}`).find((path) =>
     paths.has(path)
   );
 }
@@ -43,7 +40,7 @@ export function runnableFiles(files: ReadonlyArray<{ path: string }>, solutionPa
 
   return files
     .map((file) => file.path)
-    .filter((path) => RUNNABLE.test(path) && path !== solutionPath)
+    .filter((path) => isRunnablePath(path) && path !== solutionPath)
     .sort((a, b) => near(a) - near(b) || a.localeCompare(b));
 }
 

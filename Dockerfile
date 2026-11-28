@@ -31,17 +31,46 @@ RUN git clone --depth 1 --branch 3.6 --recurse-submodules --shallow-submodules \
 FROM node:22-trixie-slim
 
 # Compilers and interpreters for contest code, plus nsjail's runtime libraries.
+# Perl comes with build-essential, and JavaScript runs on the image's Node.
+# Free Pascal is its compiler and core units only (63 MB; `fpc` would add
+# its IDE and every unit, about 670 MB).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     build-essential \
     ca-certificates \
+    fp-compiler-3.2.2 \
+    fp-units-rtl-3.2.2 \
+    golang-go \
     libnl-route-3-200 \
     libprotobuf32t64 \
     openjdk-21-jdk-headless \
+    php-cli \
+    pike8.0-core \
     python3 \
     pypy3 \
+    ruby \
+    rustc \
     util-linux \
   && rm -rf /var/lib/apt/lists/*
+
+# Go's standard library, compiled once. In the jail a compile has no
+# writable build cache, so it links against these instead (see
+# DEFAULT_GO_LIBRARY_DIR in backend/src/sandbox/languages.ts). These are the
+# packages contest code uses, with what they need: 45 MB. For the whole
+# library (about 160 MB), list `std` instead of the packages.
+RUN mkdir -p /usr/local/lib/icpc-go \
+  && ln -s "$(go env GOTOOLDIR)" /usr/local/lib/icpc-go/tool \
+  && HOME=/tmp/go-home CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS= \
+    GOCACHE=/usr/local/lib/icpc-go/cache \
+    go list -deps -export -f '{{if .Export}}packagefile {{.ImportPath}}={{.Export}}{{end}}' \
+      bufio bytes cmp container/heap container/list container/ring encoding/binary \
+      encoding/json errors fmt hash/crc32 hash/fnv io io/ioutil iter log maps math \
+      math/big math/bits math/cmplx math/rand math/rand/v2 os reflect regexp runtime \
+      runtime/debug slices sort strconv strings sync sync/atomic text/tabwriter time \
+      unicode unicode/utf16 unicode/utf8 \
+    > /usr/local/lib/icpc-go/importcfg \
+  && rm -rf /tmp/go-home \
+  && chmod -R a+rX /usr/local/lib/icpc-go
 
 # Kotlin is optional: its compiler needs about 1 GB of memory per compile.
 # Build with `--build-arg KOTLIN_VERSION=2.1.0` and run with ENABLE_KOTLIN=1.

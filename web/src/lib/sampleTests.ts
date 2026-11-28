@@ -1,4 +1,5 @@
 import type { TestCaseResult, TestDifference, TestRun, TestVerdict } from "../protocol";
+import { PROGRAM_EXTENSIONS } from "./language";
 
 /** The Run button's input file, which is a test only together with an answer file. */
 const RUN_INPUT_NAME = "input";
@@ -11,8 +12,6 @@ export const TEST_NAMING_HINT =
 export const INTERACTIVE_HINT =
   "With an interactor next to the solution (interactor.py, interactor.cpp, …), the tests are interactive: the interactor gets each test's .in file as its first argument, talks to the solution through their standard input and output, and accepts with exit code 0.";
 
-/** Extensions an interactor may have, in the order the server looks for them. */
-const PROGRAM_EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
 
 /**
  * The interactor of a solution, `interactor.*` next to it, as the server

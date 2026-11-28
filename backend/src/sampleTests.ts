@@ -3,6 +3,7 @@
 // shared by the test runner and its tests.
 import path from "path";
 import type { TestDifference, TestVerdict } from "./protocol";
+import { PROGRAM_EXTENSIONS } from "./sandbox/languages";
 
 /** Tests run per run, at most; the rest of a larger folder is left out. */
 export const MAX_SAMPLE_TESTS = 50;
@@ -25,13 +26,10 @@ export type SampleTestSet = {
   found: number;
 };
 
-/** Extensions tried for a helper program next to a solution, in this order. */
-const PROGRAM_EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
-
 /**
  * A helper program such as `gen.*` or `interactor.*` directly next to the
- * solution: the first that exists of `<name>.cpp`, `.c`, `.py`, `.java` and
- * `.kt`.
+ * solution: the first that exists of `<name>.cpp`, `.c`, `.py`, `.java`,
+ * `.kt` and the other runnable endings, in the order of `PROGRAM_EXTENSIONS`.
  */
 export function findProgramNextTo(
   files: ReadonlyArray<{ path: string }>,

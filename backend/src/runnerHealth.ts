@@ -1,7 +1,20 @@
 import { spawn } from "child_process";
 
 export type RunnerHealthItem = {
-  id: "c" | "cpp" | "python" | "java" | "kotlin" | "pypy";
+  id:
+    | "c"
+    | "cpp"
+    | "python"
+    | "java"
+    | "kotlin"
+    | "pypy"
+    | "perl"
+    | "ruby"
+    | "php"
+    | "pike"
+    | "pascal"
+    | "rust"
+    | "go";
   label: string;
   command: string;
   args: string[];
@@ -61,9 +74,10 @@ const COMMAND_CHECKS: RunnerHealthCommand[] = [
 ];
 
 /**
- * Toolchains the server works without. The run settings offer them only
- * where they are installed, so a missing one does not make the server
- * unhealthy.
+ * Toolchains the server works without: the run settings offer PyPy only
+ * where it is installed, and a language whose toolchain is missing only
+ * fails its own runs. A missing one does not make the server unhealthy.
+ * (JavaScript runs on the server's own Node, so it needs no check.)
  */
 const OPTIONAL_CHECKS: RunnerHealthCommand[] = [
   {
@@ -72,6 +86,13 @@ const OPTIONAL_CHECKS: RunnerHealthCommand[] = [
     command: "pypy3",
     args: ["--version"],
   },
+  { id: "perl", label: "Perl", command: "perl", args: ["--version"] },
+  { id: "ruby", label: "Ruby", command: "ruby", args: ["--version"] },
+  { id: "php", label: "PHP", command: "php", args: ["-n", "--version"] },
+  { id: "pike", label: "Pike", command: "pike", args: ["--version"] },
+  { id: "pascal", label: "Free Pascal", command: "fpc", args: ["-iV"] },
+  { id: "rust", label: "Rust", command: "rustc", args: ["--version"] },
+  { id: "go", label: "Go", command: "go", args: ["version"] },
 ];
 
 function trimOutput(value: string): string {

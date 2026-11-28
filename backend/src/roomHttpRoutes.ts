@@ -173,7 +173,7 @@ export function registerRoomHttpRoutes({
   });
 
   app.get("/health/runners", async (_req, res) => {
-    // Each probe spawns six processes, so an unauthenticated caller must not
+    // Each probe spawns thirteen processes, so an unauthenticated caller must not
     // be able to trigger them on every request.
     if (!runnerHealthCache || Date.now() - runnerHealthCache.at > RUNNER_HEALTH_CACHE_MS) {
       const [runners, optional] = await Promise.all([

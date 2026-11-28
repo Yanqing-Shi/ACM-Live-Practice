@@ -1,6 +1,7 @@
 // Sample test results: merging what the server sends, and what the Tests
 // view shows. No `vscode` import: this is unit-tested with plain Node.
 import type { TestCaseResult, TestCaseResultMessage, TestRun, TestVerdict } from "./protocol";
+import { PROGRAM_EXTENSIONS } from "./languages";
 
 /** Scheme of the read-only documents that hold a test's actual output. */
 export const TEST_OUTPUT_SCHEME = "icpc-test-output";
@@ -10,9 +11,6 @@ export const TEST_NAMING_HINT =
 
 export const INTERACTIVE_HINT =
   "With interactor.py (or .cpp, …) next to the solution, each test's .in file goes to the interactor as its first argument; it talks to the solution and accepts with exit code 0.";
-
-/** Extensions an interactor may have, in the order the server looks for them. */
-const PROGRAM_EXTENSIONS = ["cpp", "c", "py", "java", "kt"];
 
 /**
  * The interactor of a solution, `interactor.*` next to it, as the server

@@ -71,6 +71,7 @@ import {
   runSettingChoices,
   runSettingsSummary,
 } from "./runSettings";
+import { isRunnablePath, RUNNABLE_LANGUAGES } from "./languages";
 import {
   formatRoomCode,
   INPUT_SCHEME,
@@ -121,7 +122,6 @@ import {
 const TYPING_SYNC_DELAY_MS = 80;
 /** How long before control passes from this idle window it saves what was typed. */
 const SAVE_BEFORE_HANDOVER_MS = 2000;
-const RUNNABLE = /\.(cpp|c|py|java|kt)$/;
 /** Optional protocol features this extension understands (see `Capability`). */
 const CAPABILITIES: Capability[] = [
   "handoff",
@@ -1118,8 +1118,8 @@ function runCode(): void {
     throw new Error("Open a file to run it.");
   }
 
-  if (!RUNNABLE.test(target)) {
-    throw new Error("Only .cpp, .c, .py, .java and .kt files can be run.");
+  if (!isRunnablePath(target)) {
+    throw new Error(`Only ${RUNNABLE_LANGUAGES} files can be run.`);
   }
 
   // The server runs what it has, so what was just typed goes first.
@@ -1321,7 +1321,7 @@ async function showReview(): Promise<vscode.TextDocument> {
 function runTarget(state: NonNullable<RoomClient["state"]>): string {
   const open = roomPathOf(vscode.window.activeTextEditor?.document.uri);
 
-  return open && RUNNABLE.test(open) ? open : state.activeFilePath;
+  return open && isRunnablePath(open) ? open : state.activeFilePath;
 }
 
 function runTests(): void {
@@ -1341,8 +1341,8 @@ function runTests(): void {
 
   const target = runTarget(state);
 
-  if (!target || !findFile(state, target) || !RUNNABLE.test(target)) {
-    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to run the tests next to it.");
+  if (!target || !findFile(state, target) || !isRunnablePath(target)) {
+    throw new Error(`Open the solution to run the tests next to it. Files that run: ${RUNNABLE_LANGUAGES}.`);
   }
 
   // With an interactor next to the solution the tests are interactive, as
@@ -1388,8 +1388,8 @@ function runInteractive(): void {
 
   const target = runTarget(state);
 
-  if (!target || !findFile(state, target) || !RUNNABLE.test(target)) {
-    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to run it against its interactor.");
+  if (!target || !findFile(state, target) || !isRunnablePath(target)) {
+    throw new Error(`Open the solution to run it against its interactor. Files that run: ${RUNNABLE_LANGUAGES}.`);
   }
 
   if (!findInteractor(state.files, target)) {
@@ -1475,8 +1475,8 @@ async function stressTest(): Promise<void> {
 
   const solution = runTarget(state);
 
-  if (!solution || !findFile(state, solution) || !RUNNABLE.test(solution)) {
-    throw new Error("Open the solution (.cpp, .c, .py, .java or .kt) to stress test it.");
+  if (!solution || !findFile(state, solution) || !isRunnablePath(solution)) {
+    throw new Error(`Open the solution to stress test it. Files that run: ${RUNNABLE_LANGUAGES}.`);
   }
 
   const generator =

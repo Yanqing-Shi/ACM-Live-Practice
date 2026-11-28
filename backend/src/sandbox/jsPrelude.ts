@@ -5,10 +5,16 @@
  * none of these, so they are defined here, next to everything Node offers:
  * programs written for Codeforces' "Node.js" option run unchanged.
  *
- * readline() reads standard input a chunk at a time, never further than the
- * line it returns needs, so it works in interactive problems, where the
- * next line only arrives after the program answered. It returns undefined
- * at the end of input, like V8's shell, and drops a line's "\r\n" or "\n".
+ * They behave as in V8's shell (d8, V8 4.8 on Codeforces), with no help that
+ * the judge does not give:
+ * - readline() reads one line, as d8 does with fgets: it never waits for
+ *   more input than that line. It returns undefined at the end of input and
+ *   drops a line's "\r\n" or "\n".
+ * - print() writes its arguments and a line break, then flushes.
+ * - write() writes without a line break and without flushing: its text waits
+ *   in standard output's 4 KiB buffer until a print(), until the buffer is
+ *   full, or until the program ends. In an interactive problem the
+ *   interactor sees nothing of it before then, as on Codeforces.
  */
 export const JS_PRELUDE = `import fs from "node:fs";
 
@@ -61,9 +67,52 @@ globalThis.readline = function readline() {
   }
 };
 
+// Standard output's buffer, as the C library keeps it for a pipe or a file.
+const BUFFER_SIZE = 4096;
+let buffered = "";
+
+// Written before returning, waiting while the pipe is full, like fflush.
+function writeOut(text) {
+  const bytes = Buffer.from(text);
+  let offset = 0;
+  while (offset < bytes.length) {
+    try {
+      offset += fs.writeSync(1, bytes, offset, bytes.length - offset);
+    } catch (error) {
+      if (error.code !== "EAGAIN") throw error;
+      Atomics.wait(pause, 0, 0, 5);
+    }
+  }
+}
+
 const joined = (values) => values.map(String).join(" ");
-globalThis.print = (...values) => void process.stdout.write(joined(values) + "\\n");
-globalThis.write = (...values) => void process.stdout.write(joined(values));
+
+globalThis.print = (...values) => {
+  const text = buffered + joined(values) + "\\n";
+  buffered = "";
+  writeOut(text);
+};
+
+globalThis.write = (...values) => {
+  buffered += joined(values);
+  if (buffered.length < BUFFER_SIZE) return;
+  const text = buffered;
+  buffered = "";
+  writeOut(text);
+};
+
+// The C library empties the buffer when a program ends, also after an
+// uncaught exception, but not when the program is killed.
+process.on("exit", () => {
+  if (!buffered) return;
+  const text = buffered;
+  buffered = "";
+  try {
+    writeOut(text);
+  } catch {
+    // Nobody reads any more, such as an interactor that already ended.
+  }
+});
 `;
 
 /** The prelude as a module URL for `node --import`: nothing to install or mount. */

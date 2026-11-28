@@ -249,7 +249,8 @@ test("guess the number: the solution and the interactor talk, and every test is 
   assert.match(result.output, /^\[Interactive tests by Alice: 2 of 2 passed\]\nSolution: G\/sol\.py\nInteractor: G\/interactor\.py\n/);
 });
 
-test("a JavaScript solution reads each reply with Codeforces' readline() as it arrives", options, async () => {
+/** Binary search in JavaScript; `send` is the statement that sends `guess`. */
+async function runJavaScriptGuess(send: string): Promise<TestRun> {
   const room = { ...roomWith([]), activeFilePath: "G/sol.js" };
 
   room.files = [
@@ -258,7 +259,7 @@ test("a JavaScript solution reads each reply with Codeforces' readline() as it a
       content: `let low = 1, high = 1000;
 for (;;) {
   const guess = (low + high) >> 1;
-  print(guess);
+  ${send};
   const reply = readline();
   if (reply === "correct") break;
   if (reply === "higher") low = guess + 1;
@@ -275,12 +276,24 @@ for (;;) {
   assert.ok(prepared.ok, prepared.ok ? "" : prepared.reason);
   await prepared.start({ onCase: () => {} });
 
-  const run = room.testRun as TestRun;
+  return room.testRun as TestRun;
+}
+
+test("a JavaScript solution reads each reply with Codeforces' readline() as it arrives", options, async () => {
+  const run = await runJavaScriptGuess("print(guess)");
 
   assert.deepEqual(
     run.cases.map((testCase) => [testCase.name, testCase.verdict]),
     [["1", "accepted"]]
   );
+});
+
+test("a JavaScript guess sent with write() stays in its buffer, as in V8's shell: both programs wait", options, async () => {
+  const run = await runJavaScriptGuess('write(guess + "\\n")');
+  const testCase = run.cases[0];
+
+  assert.equal(testCase.verdict, "time_limit");
+  assert.deepEqual(testCase.transcript, [], "nothing ever reached the interactor");
 });
 
 test("the interactor's complaint is the message of a wrong answer, whichever side ends first", options, async () => {

@@ -522,6 +522,19 @@ console.log(lines.map(Number).reduce((x, y) => x + y));
   assert.equal(node.stdout.trim(), "9");
 });
 
+test("JavaScript's write() keeps its text until print() or the end, as V8's shell does", async () => {
+  const atEnd = await runSource("a.js", 'write("a", 1);\nwrite("");\nwrite("b");\n');
+
+  assertSuccessfulRun(atEnd);
+  assert.equal(atEnd.stdout, "a 1b");
+
+  // The C library empties the buffer at exit, after an uncaught error too.
+  const crashed = await runSource("b.js", 'write("kept");\nthrow new Error("boom");\n');
+
+  assert.equal(crashed.status, "runtime_error");
+  assert.equal(crashed.stdout, "kept");
+});
+
 test("runs Perl", { skip: !commandExists("perl") }, async () => {
   const result = await runSource("a.pl", 'my ($a, $b) = split " ", <STDIN>;\nprint $a + $b, "\\n";\n', "6 7\n");
 
